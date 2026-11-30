@@ -1,0 +1,5 @@
+Japanese, Traditional Chinese and English OCR language data from:
+https://github.com/tesseract-ocr/tessdata_fast
+
+Copyright Tesseract OCR contributors. Distributed under Apache License 2.0
+(see LICENSE.txt).
