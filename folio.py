@@ -7,12 +7,12 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk, ImageOps, ImageGrab
 from continuous_reader import ContinuousReader
-from listing_ocr import parse_listing, screenshot_text
+from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
 
 root = tk.Tk()
-root.title("Folio · Comic library")
+root.title("JMFolio · Comic library")
 root.geometry("1060x740")
 root.minsize(820,520)
 settings = Path.home() / ".folio-library"
@@ -37,6 +37,7 @@ pool = ThreadPoolExecutor(max_workers=2)
 imports = ThreadPoolExecutor(max_workers=1)
 import_running = False
 readers = {}
+ocr_reviews = {}
 formats = {".webp",".jpg",".jpeg",".png",".gif"}
 def canon(s):
     m = re.fullmatch(r"(?:JM)?(\d+)", str(s).strip(), re.I)
@@ -202,11 +203,7 @@ def page_image(path,name,size,include_dimensions=False,fit=False):
 
 def prepare_screenshot(picture):
     bounds = cover_bounds(picture)
-    title, body, chips, warning = screenshot_text(picture, bounds)
-    key, fields = parse_listing(title, body, chips)
-    if not bounds and not ({"Pages", "Author", "Listed", "Uploader"} & fields.keys()):
-        key = None
-    return picture, bounds, key, fields, warning
+    return picture, bounds, verify_listing_metadata(picture, bounds)
 
 def prepare_clipboard(picture):
     with BytesIO() as stream:
@@ -232,16 +229,20 @@ def prepare_import(path):
     raise ValueError("Choose a ZIP, XLSX, PNG, JPEG or WebP file")
 
 def apply_screenshot(prepared, path=None, contents=None):
-    picture, bounds, detected, fields, warning = prepared
+    picture, bounds, listing = prepared
+    detected = listing.key
+    warning = listing.warning
+    fields = listing.fields.copy()
+    candidates = listing.candidates
     named = canon(path.stem) if path else None
-    key = detected
+    key = None if warning else detected
     if path or not key:
         if named and detected and named != detected:
             reason = "The filename and screenshot contain different JM numbers."
         elif path and detected:
             reason = f"Confirm the JM number for {path.name}."
         else:
-            reason = warning or "Folio could not identify a single JM number."
+            reason = warning or "JMFolio could not identify a single JM number."
         entry = simpledialog.askstring("Identify screenshot", f"{reason}\nJM number:",
                                        initialvalue=detected or named or "", parent=root)
         if entry is None:
@@ -249,8 +250,14 @@ def apply_screenshot(prepared, path=None, contents=None):
         key = canon(entry)
         if not key:
             raise ValueError("Enter the JM number using digits, optionally preceded by JM.")
-        if detected and key != detected:
-            fields = {}
+        if listing.numbers and listing.numbers != {key}:
+            numbers = ", ".join(sorted(listing.numbers))
+            if not messagebox.askyesno(
+                "Verify screenshot",
+                f"OCR read {numbers}. Does this screenshot belong to {key}?",
+                parent=root,
+            ):
+                return None
     crop = choose_crop(picture, bounds) if path else None
     extension = path.suffix.lower() if path else ".png"
     fingerprint = digest(path) if path else hashlib.sha256(contents).hexdigest()
@@ -268,19 +275,213 @@ def apply_screenshot(prepared, path=None, contents=None):
                 staging.unlink(missing_ok=True)
     with db:
         meta = book(key)
-        if meta.get("Tags"):
-            fields = {field: value for field, value in fields.items()
-                      if field not in ("Tags", "Tag coverage")}
         for field, value in fields.items():
             if not meta.get(field):
                 meta[field] = value
+        for field, candidate in candidates.items():
+            if candidate.verified and len(listing.numbers) <= 1 and not meta.get(field):
+                meta[field] = candidate.value
+                if field == "Tags":
+                    meta["Tag coverage"] = candidate.coverage
         save(key, meta)
         cover = db.execute("SELECT cover FROM books WHERE id=?", (key,)).fetchone()[0]
         if crop is not None:
             thumb(key, crop)
         elif not path and bounds and not (cover and (library / cover).is_file()):
             thumb(key, picture.crop(bounds))
+    queue_ocr_review(key, destination, candidates)
     return key
+
+def queue_ocr_review(key, screenshot, candidates):
+    meta = book(key)
+    pending = {}
+    for field, candidate in candidates.items():
+        current_value = meta.get(field, "")
+        same_value = comparable(current_value) == comparable(candidate.value)
+        same_coverage = field != "Tags" or meta.get("Tag coverage", "") == candidate.coverage
+        if not candidate.verified or not same_value or not same_coverage:
+            pending[field] = candidate
+    if pending:
+        ocr_reviews[key] = (screenshot, pending)
+    else:
+        ocr_reviews.pop(key, None)
+
+
+def review_ocr():
+    key = current()
+    if not key or key not in ocr_reviews:
+        return
+    screenshot, candidates = ocr_reviews[key]
+    before = book(key)
+    try:
+        with Image.open(screenshot) as source:
+            picture = ImageOps.exif_transpose(source).convert("RGB")
+    except (OSError, ValueError) as error:
+        messagebox.showerror("Screenshot unavailable", str(error), parent=root)
+        return
+
+    window = tk.Toplevel(root)
+    window.title(f"Review OCR · {key}")
+    window.geometry("720x480")
+    window.minsize(630, 420)
+    window.transient(root)
+    notebook = ttk.Notebook(window)
+    notebook.pack(expand=True, fill="both", padx=12, pady=12)
+    choices = {}
+    for field, candidate in candidates.items():
+        panel = ttk.Frame(notebook, padding=12)
+        notebook.add(panel, text=field)
+        crop = picture.crop(candidate.box)
+        scale = min(2, 640 / crop.width, 180 / crop.height)
+        crop = crop.resize((max(1, round(crop.width * scale)),
+                            max(1, round(crop.height * scale))), Image.Resampling.LANCZOS)
+        photo = ImageTk.PhotoImage(crop)
+        preview = ttk.Label(panel, image=photo)
+        preview.image = photo
+        preview.pack(anchor="w", pady=(0, 6))
+        if candidate.note:
+            ttk.Label(panel, text=candidate.note, wraplength=610).pack(anchor="w")
+        saved = before.get(field, "")
+        ttk.Label(panel, text=f"Saved: {saved or '—'}", wraplength=610).pack(anchor="w", pady=(4, 0))
+        ttk.Label(panel, text="Suggested value (editable)").pack(anchor="w")
+        entry = ttk.Entry(panel)
+        entry.insert(0, candidate.value)
+        entry.pack(fill="x", pady=4)
+        coverage = tk.StringVar(value=candidate.coverage)
+        if field == "Tags":
+            ttk.Label(panel, text=f"Tag coverage · saved: {before.get('Tag coverage') or '—'}").pack(anchor="w")
+            ttk.Combobox(panel, textvariable=coverage, values=("Partial", "All shown", "Full"),
+                         state="readonly").pack(anchor="w", pady=4)
+        apply = tk.BooleanVar(value=False)
+        ttk.Checkbutton(panel, text=f"Apply this {field.lower()} value", variable=apply).pack(anchor="w")
+        choices[field] = (apply, entry, coverage)
+
+    def close():
+        window.destroy()
+
+    def keep():
+        ocr_reviews.pop(key, None)
+        close()
+        set_actions()
+        status.set(f"Kept saved metadata for {key}")
+
+    def commit():
+        selected = {field: (entry.get().strip(), coverage.get())
+                    for field, (apply, entry, coverage) in choices.items() if apply.get()}
+        if not selected:
+            messagebox.showinfo("Choose a field", "Select Apply on each field you want to change.",
+                                parent=window)
+            return
+        if any(not value for value, _ in selected.values()):
+            messagebox.showinfo("Enter a value", "Enter the text from the screenshot for each selected field.",
+                                parent=window)
+            return
+        try:
+            # Read and update under one SQLite write transaction, including across instances.
+            db.execute("BEGIN IMMEDIATE")
+            with db:
+                row = db.execute("SELECT meta FROM books WHERE id=?", (key,)).fetchone()
+                metadata = json.loads(row[0]) if row else None
+                checked = set(selected)
+                if "Tags" in checked:
+                    checked.add("Tag coverage")
+                stale = metadata is None or any(metadata.get(field) != before.get(field) for field in checked)
+                if not stale:
+                    for field, (value, coverage) in selected.items():
+                        metadata[field] = value
+                        if field == "Tags":
+                            metadata["Tag coverage"] = coverage
+                    save(key, metadata)
+            if stale:
+                messagebox.showwarning("Metadata changed", "Open Review OCR again to see the latest values.",
+                                       parent=window)
+                close()
+                return
+        except sqlite3.Error as error:
+            messagebox.showerror("Could not save OCR changes", str(error), parent=window)
+            return
+        remaining = {field: candidate for field, candidate in candidates.items() if field not in selected}
+        if remaining:
+            ocr_reviews[key] = (screenshot, remaining)
+        else:
+            ocr_reviews.pop(key, None)
+        close()
+        refresh()
+        status.set(f"Updated OCR metadata for {key}")
+
+    actions = ttk.Frame(window, padding=(12, 0, 12, 12))
+    actions.pack(fill="x")
+    ttk.Button(actions, text="Keep saved values", command=keep).pack(side="left")
+    ttk.Button(actions, text="Later", command=close).pack(side="right")
+    ttk.Button(actions, text="Apply selected", command=commit).pack(side="right", padx=6)
+    window.bind("<Escape>", lambda _: close())
+    window.grab_set()
+
+
+def recheck_screenshot():
+    global import_running
+    key = current()
+    if not key or import_running:
+        return
+    sources = []
+    for path in (books / key).glob("listing-*"):
+        if path.suffix.lower() not in formats:
+            continue
+        try:
+            if path.is_file():
+                sources.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    sources = [path for _, path in sorted(sources, reverse=True)]
+    if not sources:
+        messagebox.showinfo("No saved screenshot", "Paste a listing screenshot to run OCR for this entry.",
+                            parent=root)
+        return
+    screenshot = sources[0]
+    if len(sources) > 1:
+        chosen = filedialog.askopenfilename(title="Choose a saved listing screenshot",
+                                            initialdir=screenshot.parent, initialfile=screenshot.name,
+                                            filetypes=[("Listing screenshots", "listing-*")],
+                                            parent=root)
+        if not chosen:
+            return
+        screenshot = Path(chosen)
+        if screenshot not in sources:
+            messagebox.showinfo("Choose a saved listing", "Select a listing screenshot saved for this entry.",
+                                parent=root)
+            return
+    import_running = True
+    set_actions()
+    status.set(f"Rechecking screenshot for {key}…")
+    future = imports.submit(prepare_import, screenshot)
+
+    def finish():
+        global import_running
+        if not future.done():
+            root.after(45, finish)
+            return
+        import_running = False
+        try:
+            _, _, listing = future.result()
+            if listing.numbers != {key} and not messagebox.askyesno(
+                "Verify screenshot", f"OCR read {', '.join(sorted(listing.numbers)) or 'no JM number'}. "
+                f"Does this screenshot belong to {key}?", parent=root,
+            ):
+                status.set("Screenshot recheck canceled")
+                return
+            if listing.candidates:
+                queue_ocr_review(key, screenshot, listing.candidates)
+                status.set(f"Screenshot checked for {key}" + (" · OCR review available"
+                           if key in ocr_reviews else " · metadata agrees"))
+            else:
+                status.set(listing.warning or "No author or tag text found in the screenshot.")
+        except (OSError, RuntimeError, ValueError) as error:
+            messagebox.showerror("Could not recheck screenshot", str(error), parent=root)
+        finally:
+            set_actions()
+
+    root.after(30, finish)
+
 
 def paste_screenshot(event=None):
     if root.grab_current() is not None:
@@ -296,7 +497,7 @@ def paste_screenshot(event=None):
             status.set("Copy a screenshot to the clipboard, then paste it here.")
         return
     if import_running:
-        status.set("Folio is importing. Paste again when it finishes.")
+        status.set("JMFolio is importing. Paste again when it finishes.")
         return "break"
     ingest([], picture=picture.convert("RGB"))
     return "break"
@@ -362,7 +563,7 @@ def ingest(paths, picture=None):
                 if tree.exists(pasted_key):
                     tree.selection_set(pasted_key)
                     tree.see(pasted_key)
-                status.set(f"Cataloged {pasted_key} · use Edit metadata to review OCR")
+                status.set(f"Cataloged {pasted_key}" + (" · OCR review available" if pasted_key in ocr_reviews else ""))
             elif picture is not None:
                 status.set("Screenshot import canceled" if not problems else "Screenshot could not be imported")
             else:
@@ -549,10 +750,11 @@ def move_entry_to_trash(key):
             try:
                 (destination / key).rename(source)
             except OSError as error:
-                raise OSError(f"Folio kept the catalog entry. Its files are in {destination}.") from error
+                raise OSError(f"JMFolio kept the catalog entry. Its files are in {destination}.") from error
         manifest.unlink(missing_ok=True)
         destination.rmdir()
         raise
+    ocr_reviews.pop(key, None)
 
 def delete_entry(event=None):
     key = current()
@@ -566,7 +768,7 @@ def delete_entry(event=None):
     if not messagebox.askyesno(
         "Delete entry",
         f"Remove {label} from the catalog?\n\n"
-        "Folio will move its metadata and library files to Recently Deleted.",
+        "JMFolio will move its metadata and library files to Recently Deleted.",
         parent=root,
         default="no",
     ):
@@ -942,13 +1144,14 @@ def set_actions():
     selected=current()
     for button in selection_buttons:
         button.configure(state="normal" if selected and not import_running else "disabled")
+    review_button.configure(state="normal" if selected in ocr_reviews and not import_running else "disabled")
     if selected and not import_running:
         has_edition=db.execute("SELECT 1 FROM editions WHERE id=? LIMIT 1",(selected,)).fetchone()
         selection_buttons[0].configure(state="normal" if has_edition else "disabled")
 
 style=ttk.Style(); style.theme_use("clam"); style.configure("Treeview",rowheight=34)
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
-ttk.Label(header,text="Folio",font=("Georgia",26,"bold")).pack(side="left")
+ttk.Label(header,text="JMFolio",font=("Georgia",26,"bold")).pack(side="left")
 import_buttons=[]
 for title,func in [("Export Excel",export),("Discover",discover),("Open inbox",lambda:open_folder(inbox)),("Scan inbox",scan_inbox),("Import files",choose),("Paste screenshot",paste_screenshot)]:
     button=ttk.Button(header,text=title,command=func)
@@ -970,10 +1173,12 @@ search_box.bind("<Control-v>", paste_into_search)
 body=ttk.Frame(root,padding=14); body.pack(fill="both",expand=True)
 side=ttk.Frame(body,width=240,padding=8); side.pack(side="right",fill="y"); side.pack_propagate(False)
 selection_buttons=[]
-for title,func in [("Open / Resume",read),("Edit metadata",edit),("Open folder",lambda:current() and open_folder(directory(current()))),("Delete entry",delete_entry)]:
+for title,func in [("Open / Resume",read),("Edit metadata",edit),("Recheck screenshot",recheck_screenshot),("Open folder",lambda:current() and open_folder(directory(current()))),("Delete entry",delete_entry)]:
     button=ttk.Button(side,text=title,command=func)
     button.pack(fill="x",pady=2)
     selection_buttons.append(button)
+review_button = ttk.Button(side, text="Review OCR", command=review_ocr)
+review_button.pack(fill="x", pady=2)
 cover_label=ttk.Label(side); cover_label.pack(pady=(10,0))
 ttk.Label(side,textvariable=details,wraplength=220).pack(anchor="w",pady=8)
 tree=ttk.Treeview(body,columns=("JM","Title","Author","Status"),show="headings",selectmode="browse")
@@ -1000,7 +1205,7 @@ try:
 except (OSError,ValueError):pass
 def request_close():
     if import_running:
-        messagebox.showinfo("Import in progress","Wait for the current import to finish before closing Folio.",parent=root)
+        messagebox.showinfo("Import in progress","Wait for the current import to finish before closing JMFolio.",parent=root)
         return
     root.destroy()
 root.protocol("WM_DELETE_WINDOW",request_close)
