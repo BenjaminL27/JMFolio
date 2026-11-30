@@ -1,0 +1,38 @@
+# Local Python environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Folio library and local settings
+.folio-library
+Books/
+Inbox/
+Recently Deleted/
+*.sqlite*
+*.db
+*.db-*
+discovery.json
+discovery-cache.json
+
+# Personal imports, exports, screenshots and release archives
+*.zip
+*.cbz
+*.cbr
+*.xlsx
+*.xls
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+
+# Local credentials and editor files
+.env
+.env.*
+*.pem
+*.key
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
