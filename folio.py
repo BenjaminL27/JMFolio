@@ -16,7 +16,12 @@ from openpyxl.drawing.image import Image as ExcelImage
 
 root = tk.Tk()
 SWITCH_CHILD = "--switch" in sys.argv[1:]
-if SWITCH_CHILD:
+# Hidden options for automated checks of a built package (see run_self_test).
+SELF_TEST = "--self-test" in sys.argv[1:]
+SELF_TEST_CHILD = "--self-test-child" in sys.argv[1:]
+FLAGS = ("--create", "--switch", "--self-test", "--self-test-child")
+self_test_status = 0
+if SWITCH_CHILD or SELF_TEST:
     root.withdraw()
 root.title(f"JMFolio {VERSION} · Comic library")
 root.geometry("1060x740")
@@ -30,7 +35,7 @@ LEGACY_POINTER = Path.home() / ".folio-library"
 def requested_library():
     """Return a library folder named on the command line and whether creating it was confirmed."""
     arguments = sys.argv[1:]
-    paths = [argument for argument in arguments if argument not in ("--create", "--switch")]
+    paths = [argument for argument in arguments if argument not in FLAGS]
     if not paths:
         return None, False
     folder = Path(paths[0]).expanduser()
@@ -38,7 +43,7 @@ def requested_library():
         folder = Path.cwd() / folder
     if folder.name.casefold() == CATALOG and folder.is_file():
         folder = folder.parent
-    return folder, "--create" in arguments
+    return folder, "--create" in arguments or SELF_TEST
 
 def choose_library_folder(path):
     while path is not None:
@@ -99,6 +104,8 @@ def open_library():
             if SWITCH_CHILD:
                 reply_to_switch(str(error))
                 raise SystemExit(1)
+            if SELF_TEST:
+                raise SystemExit(f"Self-test could not open {folder}: {error}")
             if isinstance(error, LibraryInUse):
                 messagebox.showwarning("Library in use", f"{folder}\n\n{error}", parent=root)
             else:
@@ -135,6 +142,11 @@ def report_callback_error(kind, value, trace):
         saved = ERROR_LOG
     except (OSError, UnicodeError):
         pass
+    if SELF_TEST or SELF_TEST_CHILD:
+        global self_test_status
+        self_test_status = 1
+        root.destroy()
+        return
     try:
         messagebox.showerror("Unexpected error", f"{value}" + (f"\n\nDetails were saved to {saved}" if saved else ""),
                              parent=root)
@@ -757,6 +769,14 @@ def choose():
 def export():
     name=filedialog.asksaveasfilename(defaultextension=".xlsx",initialfile="Comic catalog.xlsx")
     if not name: return
+    target=Path(name)
+    try:
+        write_workbook(target)
+    except (OSError,ValueError) as error:
+        messagebox.showerror("Export failed",str(error),parent=root)
+        return
+    status.set("Exported "+target.name)
+def write_workbook(target):
     w=Workbook(); s=w.active; s.title="Catalog"; s.append(HEAD)
     for n,(key,m,cover) in enumerate(db.execute("SELECT id,meta,cover FROM books ORDER BY id"),2):
         data=json.loads(m); data["JM number"]=key
@@ -769,21 +789,16 @@ def export():
             s.add_image(im,"D"+str(n)); s.row_dimensions[n].height=84
     s.freeze_panes="A2"; s.auto_filter.ref=s.dimensions
     for c,width in zip("ABCDEFGHIJKLMNO",[16,44,22,18,55,15,10,18,18,20,65,50,35,40,35]): s.column_dimensions[c].width=width
-    target=Path(name)
     pending=None
     try:
         with tempfile.NamedTemporaryFile(dir=target.parent,delete=False,suffix=".xlsx") as temp:
             pending=Path(temp.name)
         w.save(pending)
         pending.replace(target)
-    except (OSError,ValueError) as error:
-        messagebox.showerror("Export failed",str(error),parent=root)
-        return
     finally:
         if pending is not None:
             pending.unlink(missing_ok=True)
         w.close()
-    status.set("Exported "+target.name)
 def current():
     sel=tree.selection()
     return sel[0] if sel else None
@@ -1382,15 +1397,106 @@ def request_close():
         return
     root.destroy()
 root.protocol("WM_DELETE_WINDOW",request_close)
-if SWITCH_CHILD:
+
+def run_self_test():
+    """--self-test <folder>: exercise a built package without dialogs.
+
+    The folder becomes a test library; the result goes to <folder>/self-test.json and
+    the exit status. Nothing is written outside the folder, and no pointer is saved.
+    """
+    global self_test_status
+    from PIL import ImageDraw, ImageFont
+    from listing_ocr import tessdata_dir
+
+    def import_archive():
+        source = temp_dir / "123456.zip"
+        with zipfile.ZipFile(source, "w") as archive:
+            for index in (1, 2):
+                page = BytesIO()
+                Image.new("RGB", (60, 90), (90 * index, 40, 140)).save(page, "PNG")
+                archive.writestr(f"{index:03d}.png", page.getvalue())
+        try:
+            apply_import(source, prepare_import(source))
+        finally:
+            source.unlink(missing_ok=True)
+        path, pages = db.execute("SELECT path, pages FROM editions WHERE id='JM123456'").fetchone()
+        names = json.loads(pages)
+        return f"{len(names)} pages; first page decodes to {page_image(library / path, names[0], (60, 90)).size}"
+
+    def recognize():
+        picture = Image.new("RGB", (900, 260), "white")
+        draw = ImageDraw.Draw(picture)
+        font = ImageFont.load_default(size=48)
+        draw.text((30, 40), "JM123456", fill="black", font=font)
+        draw.text((30, 150), "Pages: 38", fill="black", font=font)
+        listing = verify_listing_metadata(picture, None)
+        if not listing.numbers:
+            raise RuntimeError(listing.warning or "No JM number was recognized.")
+        return sorted(listing.numbers)
+
+    def export_workbook():
+        target = library / "self-test.xlsx"
+        write_workbook(target)
+        workbook = load_workbook(target, read_only=True)
+        try:
+            return f"{workbook.active.max_row} rows"
+        finally:
+            workbook.close()
+
+    def switch_handshake():
+        target = library / "switch-target"
+        target.mkdir(exist_ok=True)
+        command = ([sys.executable] + ([] if FROZEN else [str(Path(__file__).resolve())])
+                   + ["--switch", str(target), "--create", "--self-test-child"])
+        child = subprocess.Popen(command, stdout=subprocess.PIPE)
+        try:
+            output, _ = child.communicate(timeout=180)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            raise
+        lines = output.splitlines()
+        reply = json.loads(lines[0]) if lines else "The new window sent no reply."
+        if reply is not None:
+            raise RuntimeError(reply)
+        return f"ready; the new window exited with {child.returncode}"
+
+    def temp_is_empty():
+        leftovers = sorted(path.name for path in temp_dir.iterdir())
+        if leftovers:
+            raise RuntimeError(f"Left in {temp_dir}: {leftovers}")
+        return "empty"
+
+    checks = {}
+    for name, step in (("import", import_archive), ("ocr", recognize), ("export", export_workbook),
+                       ("switch", switch_handshake), ("temp", temp_is_empty)):
+        try:
+            checks[name] = {"ok": True, "detail": step()}
+        except Exception as error:
+            checks[name] = {"ok": False, "detail": f"{type(error).__name__}: {error}"}
+    report = {"version": VERSION, "frozen": FROZEN, "platform": sys.platform, "program_dir": str(program_dir()),
+              "pointer": str(POINTER), "tessdata": str(tessdata_dir()), "checks": checks,
+              "ok": all(check["ok"] for check in checks.values())}
+    (library / "self-test.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    self_test_status = 0 if report["ok"] else 1
+    root.destroy()
+
+if SWITCH_CHILD and not SELF_TEST_CHILD:
     root.deiconify()
     root.update_idletasks()
-if POINTER is not None:
+if POINTER is not None and not (SELF_TEST or SELF_TEST_CHILD):
     write_pointer(POINTER, library, legacy)
 if SWITCH_CHILD:
     reply_to_switch()
-root.mainloop()
+if SELF_TEST:
+    root.after(100, run_self_test)
+if SELF_TEST_CHILD:
+    root.destroy()
+else:
+    root.mainloop()
 imports.shutdown(wait=False,cancel_futures=True)
 pool.shutdown(wait=False,cancel_futures=True)
 db.close()
 library_lock.release()
+if SELF_TEST or SELF_TEST_CHILD:
+    sys.exit(self_test_status)
