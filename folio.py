@@ -2409,6 +2409,18 @@ def run_self_test():
             raise RuntimeError(f"The new window did not open in Chinese: {title!r}")
         return f"ready in Chinese; the new window exited with {child.returncode}"
 
+    def manage_edition():
+        # Rename the edition, move it to Recently Deleted and restore it; it keeps its name and page.
+        fingerprint = db.execute("SELECT hash FROM editions WHERE id='JM123456'").fetchone()[0]
+        with db:
+            db.execute("UPDATE editions SET position=1 WHERE id='JM123456'")
+        renamed = rename_edition(db, library, "JM123456", fingerprint, "自检 Self-test")
+        restore(db, library, trash_file(db, library, "JM123456", fingerprint=fingerprint))
+        row = db.execute("SELECT path, position FROM editions WHERE id='JM123456'").fetchone()
+        if row != (stored_path(library, renamed), 1) or not renamed.is_file() or trash_items(library):
+            raise RuntimeError(f"After restoring: {row}; file present={renamed.is_file()}")
+        return f"renamed to {renamed.name}, deleted and restored"
+
     def temp_is_empty():
         leftovers = sorted(path.name for path in temp_dir.iterdir())
         if leftovers:
@@ -2417,8 +2429,8 @@ def run_self_test():
 
     checks = {}
     for name, step in (("import", import_archive), ("ocr", recognize), ("export", export_workbook),
-                       ("excel", excel_round_trip), ("chinese", chinese_text), ("switch", switch_handshake),
-                       ("temp", temp_is_empty)):
+                       ("excel", excel_round_trip), ("files", manage_edition), ("chinese", chinese_text),
+                       ("switch", switch_handshake), ("temp", temp_is_empty)):
         try:
             checks[name] = {"ok": True, "detail": step()}
         except Exception as error:
