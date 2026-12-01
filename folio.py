@@ -791,12 +791,16 @@ def apply_import(path,prepared,confirmed=None,details=None):
                 touch(key)
             if cover and not db.execute("SELECT cover FROM books WHERE id=?", (key,)).fetchone()[0]:
                 thumb(key, cover)
-        if note is not None:
-            note.unlink(missing_ok=True)
     except Exception:
         if installed is not None:
             installed.unlink(missing_ok=True)
         raise
+    else:
+        if note is not None:
+            try:
+                note.unlink(missing_ok=True)
+            except OSError:
+                pass  # The catalog is committed. The next library open cleans up the note.
     finally:
         staged.unlink(missing_ok=True)
     return "" if cover is not None else tr("The first page did not decode. The other pages can still be opened.")
