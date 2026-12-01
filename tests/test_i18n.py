@@ -10,7 +10,7 @@ import i18n
 SOURCES = ("folio.py", "dialogs.py", "continuous_reader.py", "library_store.py", "library_files.py", "listing_ocr.py",
            "updater.py")
 # Texts the code passes to tr() through a variable.
-DYNAMIC = ("Read", "Edit details…", "Recognize screenshot again", "Manage files…", "Move to Recently Deleted",
+DYNAMIC = ("Read", "Edit details…", "Verify details", "Manage files…", "Move to Recently Deleted",
            "JM number", "Title", "Author", "Status", "Date added", "Date updated", "Last read",
            "Partial", "All shown", "Full",
            "{count} running", "{count} waiting", "{count} failed", "{count} finished", "{count} canceled")

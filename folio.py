@@ -743,70 +743,87 @@ def review_ocr():
     window.grab_set()
 
 
-def recheck_screenshot():
-    global import_running
-    key = current()
-    if not key or import_running:
-        return
-    sources = []
-    for path in (books / key).glob("listing-*"):
-        if path.suffix.lower() not in formats:
-            continue
+class VerifyProblem(Exception):
+    """Why a comic's details could not be verified; the text is already in the interface language."""
+
+
+def newest_screenshot(key):
+    """The comic's saved listing screenshot that was added last, or None."""
+    found = []
+    for path in (books / key).glob(SCREENSHOT + "*"):
         try:
-            if path.is_file():
-                sources.append((path.stat().st_mtime, path))
+            if path.suffix.lower() in formats and path.is_file():
+                found.append((path.stat().st_mtime, path))
         except OSError:
             continue
-    sources = [path for _, path in sorted(sources, reverse=True)]
-    if not sources:
-        messagebox.showinfo(tr("No saved screenshot"), tr("This comic has no saved screenshot yet. Copy its listing screenshot and click Recognize screenshot."),
-                            parent=root)
+    return max(found)[1] if found else None
+
+
+def apply_jm_details(key, details, cover=None):
+    """Replace the details of key with what JMComic says, and its cover with JMComic's picture.
+
+    Fields JMComic leaves empty stay, and so do the notes, the uploader, the files and the reading
+    progress. The old cover goes to Recently Deleted. Returns the changes as (field, old, new).
+    """
+    before = book(key)
+    after = {**before, **catalog_fields(details, details.get("pages"))}
+    changes = [(field, before.get(field, ""), value) for field, value in after.items() if before.get(field, "") != value]
+    if changes:
+        with db:
+            save(key, after)
+    if cover:
+        with Image.open(BytesIO(cover)) as picture:
+            picture.load()
+            previous = current_cover(db, library, key)
+            # The same picture again is not a change, and would only fill Recently Deleted.
+            if previous is None or previous.read_bytes() != cover_jpeg(picture):
+                replace_cover_image(key, picture, previous)
+                changes.append(("Cover", "", tr("replaced; the old one is in Recently Deleted") if previous else tr("added")))
+    # What a screenshot suggested is settled by JMComic's own details.
+    ocr_reviews.pop(key, None)
+    return changes
+
+
+def apply_listing(key, screenshot, listing):
+    """Update key from its recognized screenshot, when JMComic gave nothing.
+
+    Readings that were confirmed replace what is saved; the other readings only fill empty fields, and
+    what could not be confirmed waits in Review recognition. Returns the changes as (field, old, new).
+    """
+    if listing.numbers and listing.numbers != {key}:
+        raise VerifyProblem(tr("the saved screenshot shows {numbers}", numbers=", ".join(sorted(listing.numbers))))
+    before = book(key)
+    after = dict(before)
+    for field, value in listing.fields.items():
+        if not after.get(field):
+            after[field] = value
+    for field, candidate in listing.candidates.items():
+        if candidate.verified and candidate.value:
+            after[field] = candidate.value
+            if field == "Tags":
+                after["Tag coverage"] = candidate.coverage
+    changes = [(field, before.get(field, ""), value) for field, value in after.items() if before.get(field, "") != value]
+    if changes:
+        with db:
+            save(key, after)
+    queue_ocr_review(key, screenshot, listing.candidates)
+    return changes
+
+
+def verify_selected():
+    """Verify details: bring the selected comics' details up to what JMComic has, or else to their screenshots."""
+    keys = selected_keys()
+    if not keys or switch_pending or root.grab_current() is not None:
         return
-    screenshot = sources[0]
-    if len(sources) > 1:
-        chosen = filedialog.askopenfilename(title=tr("Choose a saved screenshot"),
-                                            initialdir=screenshot.parent, initialfile=screenshot.name,
-                                            filetypes=[(tr("Screenshots"), "listing-*")],
-                                            parent=root)
-        if not chosen:
-            return
-        screenshot = Path(chosen)
-        if screenshot not in sources:
-            messagebox.showinfo(tr("Choose a saved screenshot"), tr("Choose one of this comic's saved screenshots."),
-                                parent=root)
-            return
-    import_running = True
-    set_actions()
-    status.set(tr("Recognizing the screenshot of {key} again…", key=key))
-    future = imports.submit(prepare_import, screenshot)
-
-    def finish():
-        global import_running
-        if not future.done():
-            root.after(45, finish)
-            return
-        import_running = False
-        try:
-            _, _, listing = future.result()
-            if listing.numbers != {key} and not messagebox.askyesno(
-                tr("Verify screenshot"),
-                tr("The screenshot shows {numbers}. Does it belong to {key}?",
-                   numbers=", ".join(sorted(listing.numbers)) or tr("no JM number"), key=key), parent=root,
-            ):
-                status.set(tr("Screenshot recheck canceled"))
-                return
-            if listing.candidates:
-                queue_ocr_review(key, screenshot, listing.candidates)
-                status.set(tr("Recognized the screenshot of {key} again", key=key) + " · "
-                           + (tr("recognition to review") if key in ocr_reviews else tr("details match")))
-            else:
-                status.set(listing.warning or tr("No author or tag text found in the screenshot."))
-        except (OSError, RuntimeError, ValueError) as error:
-            messagebox.showerror(tr("Could not recheck screenshot"), str(error), parent=root)
-        finally:
-            set_actions()
-
-    root.after(30, finish)
+    if len(keys) > 1 and not messagebox.askyesno(
+            tr("Verify details"),
+            tr("Verify the details of the {count} selected comics?\n\nTheir titles, authors, tags, covers and other details "
+               "are replaced with what JMComic has; a comic JMComic does not give is updated from its saved screenshot. "
+               "Notes and reading progress stay as they are.", count=len(keys)), parent=root, default="no"):
+        return
+    queued = tasks.verify(keys)
+    status.set(tr("Verifying the details of {count} comics · see the task list", count=queued) if queued != 1 else
+               tr("Verifying the details of {key} · see the task list", key=keys[0]))
 
 
 def paste_screenshot(event=None):
@@ -1444,8 +1461,8 @@ def delete_entry(event=None):
                             parent=root)
         return "break"
     if tasks.pending(key):
-        messagebox.showinfo(tr("Download in progress"),
-                            tr("Cancel the download of {key} first; otherwise it comes back when the download finishes.", key=key),
+        messagebox.showinfo(tr("Task in progress"),
+                            tr("{key} still has a task running or waiting. Cancel it in the task list first.", key=key),
                             parent=root)
         return "break"
     title = book(key).get("Clean title") or key
@@ -1480,8 +1497,8 @@ def delete_entries(keys):
         return
     queued = [key for key in keys if tasks.pending(key)]
     if queued:
-        messagebox.showinfo(tr("Download in progress"), tr("Cancel the downloads of {keys} first; otherwise they come back "
-                                                           "when the downloads finish.", keys=", ".join(queued[:8])), parent=root)
+        messagebox.showinfo(tr("Task in progress"), tr("{keys} still have tasks running or waiting. Cancel them in the task list "
+                                                       "first.", keys=", ".join(queued[:8])), parent=root)
         return
     open_ = [key for key in keys if any(entry == key for entry, _ in readers)]
     if open_:
@@ -2057,10 +2074,11 @@ def comic_title(key):
     return title
 
 class Tasks:
-    """Work that takes long and may fail, one task for each comic: downloads, one at a time, for the library
-    that was open when they were queued. The details beside the list and JM results read the same tasks."""
+    """Work that takes long and may fail, one task for each comic: downloads and checks of details, one of
+    each kind at a time, for the library that was open when they were queued. The task list, the details
+    beside the list and JM results read the same tasks."""
 
-    KINDS=("download",)
+    KINDS=("download","verify")
 
     def __init__(self):
         # id -> task, in the order they were added. A task is a dict: kind, key, title, state (waiting,
@@ -2086,7 +2104,7 @@ class Tasks:
             self.rows.pop(old["id"],None)
         self.last+=1
         task={"id":self.last,"kind":kind,"key":key,"title":comic_title(key),"state":"waiting","report":None,"since":0.0,
-              "error":None,"pages":0,"left":None,"control":None}
+              "error":None,"pages":0,"left":None,"control":None,"source":None,"changes":[],"why":None,"screenshots only":False}
         self.rows[task["id"]]=self.newest[(kind,key)]=task
         return task
 
@@ -2109,6 +2127,9 @@ class Tasks:
         if task["kind"]=="download":
             self.paused=""
             self.download([task["key"]])
+        elif task["kind"]=="verify":
+            self.paused=""
+            self.verify([task["key"]])
         elif task["kind"]=="problem" and task["retry"] is not None:
             try:
                 task["retry"]()
@@ -2167,13 +2188,48 @@ class Tasks:
             task_list.show(first)
         return queued
 
+    def verify(self,keys):
+        """Queue checks of the details of keys; comics whose check waits or runs are skipped. Returns how many
+        were queued."""
+        if self.stopping:
+            return 0
+        first=None
+        queued=0
+        for key in keys:
+            if self.state(key,"verify") in ("waiting","running"):
+                continue
+            task=self.new("verify",key)
+            first=first or task
+            queued+=1
+        self.start_next()
+        show_tasks()
+        if first is not None:
+            task_list.show(first)
+        return queued
+
+    def screenshots_only(self):
+        """While the site cannot be reached: let the waiting checks go on with the saved screenshots alone."""
+        for task in self.waiting("verify"):
+            task["screenshots only"]=True
+        self.start_next()
+        show_tasks()
+
+    def earlier(self,task):
+        """Whether the comic has an earlier task that is not over: a comic gets one thing done at a time."""
+        return any(other["key"]==task["key"] and other["id"]<task["id"] and other["state"] in ("waiting","running")
+                   for other in self.rows.values())
+
     def start_next(self):
-        if switch_pending or self.stopping or self.paused:
+        if switch_pending or self.stopping:
             return
         for kind in self.KINDS:
-            waiting=self.waiting(kind)
-            if self.running[kind] is None and waiting:
-                getattr(self,"run_"+kind)(waiting[0])
+            if self.running[kind] is not None:
+                continue
+            # While the site cannot be reached, only what does not need it starts.
+            task=next((task for task in self.waiting(kind) if not self.earlier(task)
+                       and (not self.paused or task["screenshots only"])),None)
+            if task is not None:
+                getattr(self,"run_"+kind)(task)
         self.tick()
 
     def tick(self):
@@ -2263,6 +2319,80 @@ class Tasks:
             self.report()
         show_tasks()
 
+    def run_verify(self,task):
+        key=task["key"]
+        task.update(state="running",report={"step":"screenshot" if task["screenshots only"] else "jm"},error=None,
+                    source=None,changes=[],why=None)
+        self.running["verify"]=task
+        control=task["control"]=jm_source.new_control()
+        session=JM
+        result={}
+        def work():
+            try:
+                if not task["screenshots only"]:
+                    try:
+                        result["details"]=session.lookup(key[2:])
+                    except jm_source.JmError as error:
+                        # Without JMComic's details the saved screenshot is read again.
+                        result["why"]=error
+                    else:
+                        try:
+                            result["cover"]=session.cover(key[2:],small=False)
+                        except jm_source.JmError:
+                            # The details are worth having without the picture.
+                            pass
+                        return
+                if control.is_cancelled:
+                    return
+                task["report"]={"step":"screenshot"}
+                screenshot=newest_screenshot(key)
+                if screenshot is None:
+                    raise VerifyProblem(tr("this comic has no saved screenshot"))
+                # One recognition at a time, also with the imports.
+                result.update(screenshot=screenshot,listing=imports.submit(prepare_import,screenshot).result()[2])
+            except Exception as error:
+                result["error"]=error
+        worker=threading.Thread(target=work,daemon=True)
+        self.workers.add(worker)
+        worker.start()
+        def watch():
+            if worker.is_alive():
+                root.after(200,watch)
+                return
+            self.workers.discard(worker)
+            self.finish_verify(task,result)
+        root.after(200,watch)
+
+    def finish_verify(self,task,result):
+        """In the main thread, once the check's thread is over: save what it found, or say why nothing changed."""
+        key=task["key"]
+        if self.running["verify"] is task:
+            self.running["verify"]=None
+        why=task["why"]=result.get("why")
+        try:
+            if task["state"]=="cancelling":
+                raise jm_source.Cancelled()
+            if not in_library(key):
+                raise VerifyProblem(tr("{key} is no longer in the library.",key=key))
+            if "error" in result:
+                raise result["error"]
+            if "details" in result:
+                task.update(source="jm",changes=apply_jm_details(key,result["details"],result.get("cover")))
+            else:
+                task.update(source="screenshot",changes=apply_listing(key,result["screenshot"],result["listing"]))
+            task["state"]="done"
+        except jm_source.Cancelled:
+            task["state"]="cancelled"
+        except Exception as error:
+            task.update(state="failed",error=error)
+        if why is not None and (isinstance(why,jm_source.Unreachable) or why.no_response) and not self.paused:
+            # The next ones would wait for the same time-out: they stay waiting until the user decides.
+            self.paused=verify_reason(why)
+        refresh()
+        try_new_component()
+        self.start_next()
+        show_tasks()
+
     def report(self):
         added,failed,cancelled=(self.summary[name] for name in ("added","failed","cancelled"))
         if not added and not failed and not cancelled:
@@ -2308,7 +2438,9 @@ class Tasks:
     def retry_failed(self):
         """Queue the failed comics again, and continue a paused queue."""
         self.paused=""
-        self.download([task["key"] for task in list(self.rows.values()) if task["kind"]=="download" and task["state"]=="failed"])
+        failed=[task for task in list(self.rows.values()) if task["state"]=="failed"]
+        self.download([task["key"] for task in failed if task["kind"]=="download"])
+        self.verify([task["key"] for task in failed if task["kind"]=="verify"])
         self.start_next()
         show_tasks()
 
@@ -2335,6 +2467,41 @@ def failure_reason(error):
         return jm_message(error)
     return str(error)
 
+def verify_reason(error):
+    """Why JMComic gave no details, in a few words."""
+    if isinstance(error,jm_source.NotFound):
+        return tr("JMComic has no such comic for this account") if JM.user else tr("JMComic has no such comic, or it needs a login")
+    if isinstance(error,jm_source.Unavailable):
+        return tr("JM features are not available")
+    return tr("JMComic did not respond") if error.no_response else tr("JMComic could not be reached")
+
+def changed_fields(task):
+    """The names of the fields a check changed, for one line."""
+    return tr("、").join(dict.fromkeys(field_name(field) for field,_,_ in task["changes"] if field!="Tag coverage"))
+
+def verify_status(task):
+    """What a check of details is doing or how it ended."""
+    state,why=task["state"],task["why"]
+    if state=="running":
+        return tr("Recognizing the screenshot…") if task["report"]["step"]=="screenshot" else tr("Getting the details from JMComic…")
+    if state=="cancelled":
+        return tr("Canceled · the details are as they were")
+    because=verify_reason(why) if why is not None else tr("Screenshots only")
+    if state=="failed":
+        error=task["error"]
+        if isinstance(error,VerifyProblem) and (why is not None or task["screenshots only"]):
+            return tr("{reason}, and {problem} · the details are as they were",reason=because,problem=error)
+        if isinstance(error,VerifyProblem):
+            return str(error)
+        return tr("Could not verify the details: {error}",error=error)
+    waiting=len(ocr_reviews.get(task["key"],(None,{}))[1])
+    review=" · "+tr("{count} to review",count=waiting) if waiting else ""
+    if task["source"]=="jm":
+        return tr("Updated from JMComic: {fields}",fields=changed_fields(task)) if task["changes"] else tr("No changes · the details match JMComic")
+    if task["changes"]:
+        return tr("{reason} · updated from the screenshot: {fields}",reason=because,fields=changed_fields(task))+review
+    return tr("{reason} · the screenshot gives nothing new",reason=because)+review
+
 def task_status(task):
     """What a task is doing or how it ended, in one line. The same words go wherever the task is shown."""
     state=task["state"]
@@ -2344,6 +2511,8 @@ def task_status(task):
         return tr("Waiting, number {position} in line",position=[each["id"] for each in tasks.waiting(task["kind"])].index(task["id"])+1)
     if state=="cancelling":
         return tr("Canceling…")
+    if task["kind"]=="verify":
+        return verify_status(task)
     if state=="running":
         report=task["report"]
         if report["step"]=="details":
@@ -2373,7 +2542,7 @@ def task_detail(task):
     return text
 
 def task_operation(task):
-    return task["operation"] if task["kind"]=="problem" else tr("Download")
+    return task["operation"] if task["kind"]=="problem" else tr("Verify details") if task["kind"]=="verify" else tr("Download")
 
 def task_item(task):
     """The comic or file of a task, for the list."""
@@ -2385,9 +2554,16 @@ def task_explanation(task):
     """Everything known about a task, for the area below the task list."""
     text=f"{task_operation(task)} · {task_item(task)}\n{task_detail(task)}"
     error=task.get("error")
-    if task["state"]=="failed" and task["kind"]!="problem" and str(error or "") and str(error) not in text:
+    if task["state"]=="failed" and task["kind"]=="download" and str(error or "") and str(error) not in text:
         # What jmcomic or the system said, for whoever has to find out more.
         text+="\n"+tr("Details: {error}",error=f"{type(error).__name__}: {error}")
+    if task["kind"]=="verify" and task["state"]=="done":
+        # Each changed field, as it was and as it is.
+        for field,old,new in task["changes"]:
+            if field=="Tag coverage":
+                old,new=coverage_label(old),coverage_label(new)
+            text+="\n"+(tr("{field}: {new}",field=field_name(field),new=new) if field=="Cover" else
+                        tr("{field}: {old} → {new}",field=field_name(field),old=old or "—",new=new))
     return text
 
 def task_choices(task):
@@ -2396,12 +2572,13 @@ def task_choices(task):
     if task["kind"]=="problem":
         return [(tr("Try again"),lambda:tasks.retry(task))] if state=="failed" and task["retry"] is not None else []
     if state in ("running","waiting"):
-        return [(tr("Cancel this download"),lambda:tasks.cancel(task))]
+        return [(tr("Cancel this download") if task["kind"]=="download" else tr("Cancel this check"),lambda:tasks.cancel(task))]
     if state=="cancelled":
         return [(tr("Try again"),lambda:tasks.retry(task))]
     if state!="failed":
         return []
-    error=task["error"]
+    # For a check, what matters is why JMComic gave nothing.
+    error=task["why"] if task["kind"]=="verify" else task["error"]
     if isinstance(error,jm_source.NotFound) and not JM.user:
         # It may be a comic that only accounts can see.
         return [(tr("Log in and try again"),lambda:log_in(then=lambda:tasks.retry(task)))]
@@ -2495,7 +2672,9 @@ class TaskList:
         table.bind("<Double-1>",self.go)
         self.paused=tk.StringVar(master=window)
         ttk.Button(self.banner,text=tr("Try again"),command=tasks.retry_failed).pack(side="right")
-        ttk.Label(self.banner,textvariable=self.paused,foreground="#a13a2b",wraplength=560,justify="left").pack(side="left")
+        # For checks that wait: go on without JMComic.
+        self.screenshots_button=ttk.Button(self.banner,text=tr("Verify from screenshots only"),command=tasks.screenshots_only)
+        ttk.Label(self.banner,textvariable=self.paused,foreground="#a13a2b",wraplength=420,justify="left").pack(side="left")
         self.running=tk.StringVar(master=window)
         ttk.Label(self.progress,textvariable=self.running).pack(side="left")
         self.bar=ttk.Progressbar(self.progress,mode="determinate")
@@ -2593,7 +2772,7 @@ class TaskList:
             ("running","{count} running"),("waiting","{count} waiting"),("failed","{count} failed"),
             ("done","{count} finished"),("cancelled","{count} canceled")) if counts[state]))
         running=tasks.running["download"]
-        if running is not None:
+        if running is not None and running["state"]=="running":
             report=running["report"]
             self.running.set(f"{running['key']} · {task_status(running)}")
             self.bar.configure(maximum=max(report["total"],1),value=report["pages"] if report["total"] else 0)
@@ -2601,10 +2780,15 @@ class TaskList:
                 self.progress.pack(side="bottom",fill="x",before=self.frame)
         else:
             self.progress.pack_forget()
-        if tasks.paused and tasks.waiting():
+        held=[task for kind in tasks.KINDS for task in tasks.waiting(kind) if not task["screenshots only"]]
+        if tasks.paused and held:
             self.paused.set(tr("Waiting tasks do not start: {reason}",reason=tasks.paused))
             if not self.banner.winfo_manager():
                 self.banner.pack(side="top",fill="x",before=self.frame)
+            if any(task["kind"]=="verify" for task in held):
+                self.screenshots_button.pack(side="right",padx=6)
+            else:
+                self.screenshots_button.pack_forget()
         else:
             self.banner.pack_forget()
         self.selected()
@@ -3690,6 +3874,8 @@ def show_multi_detail(keys):
                       readable=can_read,missing=missing,queued=queued))
     multi_download.configure(text=tr("Download the missing ones ({count})",count=missing),
                              state="normal" if missing and not (switch_pending or tasks.stopping) else "disabled")
+    multi_verify.configure(text=tr("Verify selected details ({count})",count=len(keys)),
+                           state="disabled" if switch_pending or tasks.stopping else "normal")
     for button in (multi_export,multi_trash):
         button.configure(state="disabled" if import_running or switch_pending else "normal")
 
@@ -3961,7 +4147,7 @@ side=ttk.Frame(body,width=240,padding=8); side.pack(side="right",fill="y"); side
 # and below them the cover and the details, which scroll when they do not fit.
 single_panel=ttk.Frame(side)
 selection_buttons=[]
-for action,func in [("Read",read),("Edit details…",edit),("Recognize screenshot again",recheck_screenshot),("Manage files…",manage_files),("Move to Recently Deleted",delete_entry)]:
+for action,func in [("Read",read),("Edit details…",edit),("Verify details",verify_selected),("Manage files…",manage_files),("Move to Recently Deleted",delete_entry)]:
     button=ttk.Button(single_panel,text=tr(action),command=func)
     button.pack(fill="x",pady=2)
     selection_buttons.append(button)
@@ -3980,6 +4166,8 @@ ttk.Label(multi_panel,textvariable=multi_text,wraplength=220,justify="left").pac
 # Each batch action takes the selection of the moment it is clicked.
 multi_download=ttk.Button(multi_panel,command=lambda:download_selected())
 multi_download.pack(fill="x",pady=2)
+multi_verify=ttk.Button(multi_panel,command=verify_selected)
+multi_verify.pack(fill="x",pady=2)
 multi_export=ttk.Button(multi_panel,text=tr("Export selected to Excel…"),command=lambda:export(selected_keys()))
 multi_export.pack(fill="x",pady=2)
 multi_trash=ttk.Button(multi_panel,text=tr("Move selected to Recently Deleted"),command=lambda:delete_entries(selected_keys()))
