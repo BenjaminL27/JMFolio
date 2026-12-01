@@ -10,8 +10,19 @@ import time
 
 CATALOG = "catalog.sqlite"
 CHECK_PREFIX = "jmfolio-check-"
+
+
+def system_temp():
+    """The system temp folder, found without tempfile.gettempdir(), which writes a probe file."""
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        value = os.environ.get(name)
+        if value and os.path.isdir(value):
+            return Path(value)
+    return Path(tempfile.gettempdir())
+
+
 # Captured at import, before JMFolio points tempfile at the library's own temp folder.
-SYSTEM_TEMP = Path(tempfile.gettempdir())
+SYSTEM_TEMP = system_temp()
 LOCK = ".jmfolio-lock"
 # Only JMFolio writes here, so the whole folder can be emptied when the library opens.
 TEMP = ".jmfolio-temp"
