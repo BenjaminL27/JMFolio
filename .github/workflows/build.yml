@@ -1,10 +1,11 @@
 name: Build packages
 
 # Trial builds: run this workflow by hand (Actions > Build packages > Run workflow).
-# The four packages are kept as workflow artifacts for 14 days; no release is made.
+# The packages (four zip or tar.gz files, the Windows installer and two macOS disk images) are
+# kept as workflow artifacts for 14 days; no release is made.
 #
 # Releases: push a tag vX.Y.Z on the chosen commit; the tag must match app_paths.VERSION.
-# A draft GitHub Release with all four packages is created only after every package
+# A draft GitHub Release with all packages is created only after every package
 # has passed its self-test. Publish the draft by hand after checking it.
 
 on:
@@ -101,20 +102,57 @@ jobs:
           cat "$dir/self-test.json" || true
           exit $status
 
+      - name: Installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Inno Setup from its official release, checked against the published hash.
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile $setup
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne '8A5A6711C3766A6E5FB74F280BA0E3551E719CE94538D901FDBD1F8F9920B3F0') {
+            Write-Error 'The Inno Setup download does not match its published hash.'; exit 1
+          }
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/NOICONS' -Wait
+          $iscc = Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 7\ISCC.exe'
+          $version = python -c "import app_paths; print(app_paths.VERSION)"
+          $name = "${{ steps.name.outputs.file }}-setup"
+          New-Item -ItemType Directory -Force upload | Out-Null
+          & $iscc /Q "/DAppVersion=$version" "/DSourceDir=..\dist\JMFolio" "/DOutputDir=..\upload" "/DOutputName=$name" installer\JMFolio.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Install it into a temporary folder and run the installed copy's self-test.
+          $app = Join-Path $env:RUNNER_TEMP 'installed'
+          $process = Start-Process "upload\$name.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$app`"", '/TASKS=""' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { exit 1 }
+          $dir = Join-Path $env:RUNNER_TEMP 'installed-self-test'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $process = Start-Process "$app\JMFolio.exe" -ArgumentList @('--self-test', "`"$dir`"") -Wait -PassThru
+          Get-Content (Join-Path $dir 'self-test.json') -ErrorAction SilentlyContinue
+          if ($process.ExitCode -ne 0) { exit 1 }
+
       - name: Package
         run: |
           name="${{ steps.name.outputs.file }}"
+          mkdir -p upload
           case "$RUNNER_OS" in
-            Windows) (cd dist && 7z a -tzip "../$name.zip" JMFolio > /dev/null); package="$name.zip" ;;
-            macOS) ditto -c -k --keepParent dist/JMFolio.app "$name.zip"; package="$name.zip" ;;
-            Linux) tar -czf "$name.tar.gz" -C dist JMFolio; package="$name.tar.gz" ;;
+            Windows) (cd dist && 7z a -tzip "../upload/$name.zip" JMFolio > /dev/null) ;;
+            macOS)
+              ditto -c -k --keepParent dist/JMFolio.app "upload/$name.zip"
+              # The disk image holds a JMFolio folder to drag to Applications: the library pointer
+              # and updates live next to the app in that folder, never inside the app.
+              mkdir -p dmg/JMFolio
+              ditto dist/JMFolio.app dmg/JMFolio/JMFolio.app
+              ln -s /Applications dmg/Applications
+              cp installer/dmg-readme.txt "dmg/安装说明 Install.txt"
+              hdiutil create -volname JMFolio -srcfolder dmg -ov -format UDZO "upload/$name.dmg"
+              ;;
+            Linux) tar -czf "upload/$name.tar.gz" -C dist JMFolio ;;
           esac
-          echo "PACKAGE=$package" >> "$GITHUB_ENV"
+          ls -l upload
 
       - uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.name.outputs.file }}
-          path: ${{ env.PACKAGE }}
+          path: upload/*
           if-no-files-found: error
           retention-days: 14
 
@@ -130,7 +168,7 @@ jobs:
           path: packages
           merge-multiple: true
 
-      - name: Create a draft release with all four packages
+      - name: Create a draft release with all packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: >

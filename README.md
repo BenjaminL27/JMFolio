@@ -6,19 +6,23 @@ JMFolio 是一个本地JMcomic书库：给电脑里的本本 ZIP 一个能搜索
 
 ## 下载
 
-在[发布页](https://github.com/BenjaminL27/JMFolio/releases)下载对应系统的压缩包，解压即可使用，不用安装 Python。
+在[发布页](https://github.com/BenjaminL27/JMFolio/releases)下载对应系统的安装包，不用安装 Python。
 
-| 系统 | 文件 | 启动 |
+| 系统 | 文件 | 安装 |
 | --- | --- | --- |
-| Windows 10 及以上，64 位 | `JMFolio-版本号-windows-x64.zip` | 解压后运行 `JMFolio\JMFolio.exe` |
-| macOS 15 及以上，Apple 芯片 | `JMFolio-版本号-macos-arm64.zip` | 解压后打开 `JMFolio.app` |
-| macOS 15 及以上，Intel | `JMFolio-版本号-macos-x86_64.zip` | 同上 |
+| Windows 10 及以上，64 位 | `JMFolio-版本号-windows-x64-setup.exe` | 运行安装程序，选安装位置 |
+| macOS 15 及以上，Apple 芯片 | `JMFolio-版本号-macos-arm64.dmg` | 打开后把 JMFolio 文件夹拖到「应用程序」，再打开里面的 JMFolio |
+| macOS 15 及以上，Intel | `JMFolio-版本号-macos-x86_64.dmg` | 同上 |
 | Linux x64（glibc 2.39 及以上，如 Ubuntu 24.04、Debian 13） | `JMFolio-版本号-linux-x64.tar.gz` | 解压后运行 `JMFolio/JMFolio` |
+
+- **Windows 安装程序**默认装在 `%LOCALAPPDATA%\Programs\JMFolio`，也可以选别的文件夹，不需要管理员权限。可以勾选创建桌面快捷方式和开始菜单快捷方式。除了勾选的快捷方式，只往所选文件夹里写，不写注册表，所以系统「应用」列表里看不到 JMFolio。卸载时运行程序文件夹里的 `unins000.exe`，书库不受影响。不建议装进 Program Files：程序在那里记不住书库，也不能自动更新。
+- **macOS** 请拖整个 JMFolio 文件夹，不要只拖 `JMFolio.app`：书库位置和更新都存在这个文件夹里，卸载时把文件夹移到废纸篓即可。
+- 想免安装的话，Windows 和 macOS 也有 `.zip`：Windows 解压后运行 `JMFolio\JMFolio.exe`；macOS 把 `JMFolio.app` 放进一个你自己建的文件夹（例如「文稿」里的「JMFolio」）再打开。
 
 **第一次运行**：JMFolio 没有做代码签名，系统会拦一下。
 
-- Windows：出现「Windows 已保护你的电脑」时，点「更多信息」，再点「仍要运行」。
-- macOS：先把 `JMFolio.app` 放进一个你自己建的文件夹（例如「文稿」里的「JMFolio」），再打开。被拦截后，到「系统设置 → 隐私与安全性」，在页面下方点「仍要打开」并确认。直接在「下载」里运行时，系统可能把它放在只读位置，或者它放在「应用程序」文件夹里时，JMFolio 每次启动都会问书库在哪里。
+- Windows：运行安装程序或 `JMFolio.exe` 时出现「Windows 已保护你的电脑」，点「更多信息」，再点「仍要运行」。
+- macOS：被拦截后，到「系统设置 → 隐私与安全性」，在页面下方点「仍要打开」并确认。直接在 dmg 或「下载」里运行时，系统会把它放在只读位置；`JMFolio.app` 直接放在「应用程序」里时，JMFolio 不在那里保存书库位置。这两种情况下每次启动都会问书库在哪里。
 - Linux：粘贴截图需要 `wl-clipboard`（Wayland）或 `xclip`（X11），用软件包管理器安装其中一个即可。
 
 ## 书库
@@ -70,19 +74,23 @@ JMFolio is a local comic library. Give the comic ZIPs on your computer a searcha
 
 ### Download
 
-Get the package for your system from the [releases page](https://github.com/BenjaminL27/JMFolio/releases) and extract it. Python is not required.
+Get the package for your system from the [releases page](https://github.com/BenjaminL27/JMFolio/releases). Python is not required.
 
-| System | File | Start |
+| System | File | Install |
 | --- | --- | --- |
-| Windows 10 or later, 64-bit | `JMFolio-version-windows-x64.zip` | Run `JMFolio\JMFolio.exe` |
-| macOS 15 or later, Apple silicon | `JMFolio-version-macos-arm64.zip` | Open `JMFolio.app` |
-| macOS 15 or later, Intel | `JMFolio-version-macos-x86_64.zip` | Same as above |
-| Linux x64 (glibc 2.39 or later, such as Ubuntu 24.04 or Debian 13) | `JMFolio-version-linux-x64.tar.gz` | Run `JMFolio/JMFolio` |
+| Windows 10 or later, 64-bit | `JMFolio-version-windows-x64-setup.exe` | Run the installer and choose a folder |
+| macOS 15 or later, Apple silicon | `JMFolio-version-macos-arm64.dmg` | Open it, drag the JMFolio folder to Applications, then open JMFolio inside it |
+| macOS 15 or later, Intel | `JMFolio-version-macos-x86_64.dmg` | Same as above |
+| Linux x64 (glibc 2.39 or later, such as Ubuntu 24.04 or Debian 13) | `JMFolio-version-linux-x64.tar.gz` | Extract it and run `JMFolio/JMFolio` |
+
+- **The Windows installer** suggests `%LOCALAPPDATA%\Programs\JMFolio`; you can choose another folder, and no administrator rights are needed. You can tick a desktop shortcut and a Start menu shortcut. Apart from the shortcuts you tick, it writes only to the chosen folder and nothing to the registry, so JMFolio is not listed under Settings > Apps. To uninstall, run `unins000.exe` in the program folder; your library is not touched. Avoid Program Files: JMFolio cannot remember the library or update itself there.
+- **On macOS**, drag the whole JMFolio folder, not just `JMFolio.app`: JMFolio keeps the library location and its updates in that folder. To uninstall, move the folder to the Trash.
+- To skip installing, Windows and macOS also have a `.zip`. On Windows, extract it and run `JMFolio\JMFolio.exe`; on macOS, put `JMFolio.app` in a folder of its own (for example, a "JMFolio" folder in Documents) and open it.
 
 **First start.** JMFolio is not code-signed, so the system asks first.
 
-- Windows: when "Windows protected your PC" appears, click **More info**, then **Run anyway**.
-- macOS: move `JMFolio.app` into a folder of its own first (for example, a "JMFolio" folder in Documents), then open it. When macOS blocks it, open **System Settings → Privacy & Security** and click **Open Anyway** near the bottom. If you run it straight from Downloads, macOS may run it from a read-only location, and from the Applications folder JMFolio cannot remember the library, so it asks for it at every start.
+- Windows: when "Windows protected your PC" appears for the installer or `JMFolio.exe`, click **More info**, then **Run anyway**.
+- macOS: when macOS blocks it, open **System Settings → Privacy & Security** and click **Open Anyway** near the bottom. Run straight from the disk image or from Downloads, JMFolio runs from a read-only location, and as a bare `JMFolio.app` in Applications it saves no library location there; either way it asks for the library at every start.
 - Linux: pasting screenshots needs `wl-clipboard` (Wayland) or `xclip` (X11). Install one with your package manager.
 
 ### Your library
