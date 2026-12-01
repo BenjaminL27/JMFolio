@@ -1,4 +1,4 @@
-; Windows installer for JMFolio, built with Inno Setup 7 after PyInstaller:
+﻿; Windows installer for JMFolio, built with Inno Setup 7 after PyInstaller:
 ;   ISCC /DAppVersion=1.2.3 /DSourceDir=dist\JMFolio /DOutputDir=. /DOutputName=JMFolio-1.2.3-windows-x64-setup installer\JMFolio.iss
 ;
 ; It installs for the current user into a folder the user chooses, with no administrator rights.
