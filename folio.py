@@ -1,7 +1,7 @@
 from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
-import datetime, urllib.request, webbrowser, xml.etree.ElementTree as ET
+import datetime, webbrowser
 import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, traceback, zipfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -132,7 +132,6 @@ if os.name == "nt":
         os.chdir(program_dir())
     except OSError:
         pass
-inbox = library / "Inbox"
 books = library / "Books"
 # Import copies, cover and screenshot staging and openpyxl's worksheet files stay in the
 # library. Whatever a crash left there is removed now.
@@ -651,7 +650,7 @@ def paste_screenshot(event=None):
             hint = tr("Pasting screenshots on Linux needs wl-clipboard (Wayland) or xclip (X11). "
                       "Install one of them with your package manager.")
             if event is None:
-                messagebox.showinfo(tr("Paste screenshot"), hint, parent=root)
+                messagebox.showinfo(tr("Recognize screenshot"), hint, parent=root)
             else:
                 status.set(hint)
         elif event is None:
@@ -758,55 +757,6 @@ def ingest(paths, picture=None):
             root.after_idle(advance)
         root.after(30, finish)
     advance()
-
-def discover():
-    win=tk.Toplevel(root); win.title(tr("Discover")); win.geometry("660x430")
-    ttk.Label(win,text=tr("Discover comics"),font=("Georgia",20)).pack(anchor="w",padx=14,pady=8)
-    ttk.Label(win,text=tr("Publisher feed: xkcd. Rank new strips by your own keywords.")).pack(anchor="w",padx=14)
-    prefs=library/"discovery.json"; cache=library/"discovery-cache.json"
-    try: config=json.loads(prefs.read_text(encoding="utf-8"))
-    except (OSError,ValueError): config={}
-    # The cadence is saved in English and shown in the interface language.
-    cadences=("Manual","Daily","Weekly")
-    saved_cadence=config.get("cadence","Manual")
-    terms=tk.StringVar(value=config.get("terms","")); cadence=tk.StringVar(value=tr(saved_cadence if saved_cadence in cadences else "Manual"))
-    def chosen_cadence():
-        return next((value for value in cadences if cadence.get()==tr(value)),"Manual")
-    frame=ttk.Frame(win,padding=12); frame.pack(fill="x")
-    ttk.Entry(frame,textvariable=terms).pack(side="left",expand=True,fill="x")
-    ttk.Combobox(frame,textvariable=cadence,values=[tr(value) for value in cadences],state="readonly",width=9).pack(side="left")
-    msg=tk.StringVar(); ttk.Label(win,textvariable=msg).pack(anchor="w",padx=12)
-    results=tk.Listbox(win); results.pack(fill="both",expand=True,padx=12,pady=6)
-    links=[]
-    def draw(items):
-        results.delete(0,"end"); links.clear()
-        words=[w.strip().casefold() for w in terms.get().split(",") if w.strip()]
-        def score(item):return sum(w in (item[0]+" "+item[2]).casefold() for w in words)
-        for title,url,description in sorted(items,key=score,reverse=True):
-            links.append(url); results.insert("end",title)
-    def fetch():
-        with urllib.request.urlopen("https://xkcd.com/rss.xml",timeout=12) as response:
-            feed=ET.fromstring(response.read(1024*1024))
-        return [(i.findtext("title",""),i.findtext("link",""),i.findtext("description","")) for i in feed.findall("./channel/item") if re.fullmatch(r"https://(?:www\.)?xkcd\.com/\d+/?",i.findtext("link",""))]
-    def update():
-        config.update(terms=terms.get(),cadence=chosen_cadence())
-        prefs.write_text(json.dumps(config),encoding="utf-8"); msg.set(tr("Fetching publisher feed…"))
-        f=pool.submit(fetch)
-        def receive():
-            if not win.winfo_exists():return
-            if not f.done():win.after(100,receive);return
-            try:
-                items=f.result(); cache.write_text(json.dumps(items),encoding="utf-8")
-                config["checked"]=datetime.date.today().toordinal(); prefs.write_text(json.dumps(config),encoding="utf-8")
-                draw(items);msg.set(tr("{count} recent strips · double-click to open",count=len(items)))
-            except Exception as e:msg.set(str(e))
-        receive()
-    results.bind("<Double-1>",lambda _:results.curselection() and webbrowser.open(links[results.curselection()[0]]))
-    ttk.Button(win,text=tr("Save preferences and check feed"),command=update).pack(pady=8)
-    if cache.exists():
-        try:draw(json.loads(cache.read_text(encoding="utf-8")))
-        except (OSError,ValueError):pass
-    if chosen_cadence()!="Manual" and datetime.date.today().toordinal()-config.get("checked",0)>=(7 if chosen_cadence()=="Weekly" else 1):update()
 
 def choose():
     paths=filedialog.askopenfilenames(filetypes=[(tr("Catalog files"),"*.zip *.xlsx *.png *.jpg *.jpeg *.webp"),(tr("All files"),"*.*")])
@@ -1345,9 +1295,6 @@ def sort_catalog(column=None):
         indicator=(" ▼" if sort_descending else " ▲") if name==sort_column else ""
         tree.heading(name,text=tr(name)+indicator)
 
-def scan_inbox():
-    ingest(p for p in sorted(inbox.iterdir()) if p.is_file() and p.suffix.lower() in formats | {".zip",".xlsx"})
-
 def switch_library():
     """Keep this session until the next JMFolio window reports a usable catalog."""
     global switch_pending
@@ -1475,7 +1422,8 @@ def open_folder(path):
 
 def set_actions():
     busy = import_running or switch_pending
-    switch_button.configure(state="disabled" if switch_pending else "normal")
+    library_menu.entryconfigure(MENU_SWITCH, state="disabled" if switch_pending else "normal")
+    library_menu.entryconfigure(MENU_EXPORT, state="disabled" if busy else "normal")
     language_box.configure(state="disabled" if busy else "readonly")
     for button in import_buttons:
         button.configure(state="disabled" if busy else "normal")
@@ -1488,16 +1436,24 @@ def set_actions():
         selection_buttons[0].configure(state="normal" if has_edition else "disabled")
 
 style=ttk.Style(); style.theme_use("clam"); style.configure("Treeview",rowheight=34)
+# Occasional library actions live in the Library menu; the toolbar keeps the two ways to add comics.
+menubar=tk.Menu(root)
+library_menu=tk.Menu(menubar,tearoff=False)
+library_menu.add_command(label=tr("Switch library…"),command=switch_library)
+library_menu.add_command(label=tr("Export to Excel…"),command=export)
+library_menu.add_separator()
+library_menu.add_command(label=tr("Show in folder"),command=lambda:open_folder(library))
+MENU_SWITCH,MENU_EXPORT=0,1
+menubar.add_cascade(label=tr("Library"),menu=library_menu)
+root.configure(menu=menubar)
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
 ttk.Label(header,text="JMFolio",font=("Georgia",26,"bold")).pack(side="left")
-import_buttons=[]
-for action,func in [("Export Excel",export),("Discover",discover),("Open inbox",lambda:open_folder(inbox)),("Scan inbox",scan_inbox),("Import files",choose),("Paste screenshot",paste_screenshot),("Switch library",switch_library)]:
-    button=ttk.Button(header,text=tr(action),command=func)
-    button.pack(side="right",padx=3)
-    if action == "Switch library":
-        switch_button = button
-    elif action in ("Import files","Paste screenshot","Scan inbox","Export Excel"):
-        import_buttons.append(button)
+# Packed from the right, so the first button ends up rightmost.
+recognize_button=ttk.Button(header,text=tr("Recognize screenshot"),command=paste_screenshot)
+recognize_button.pack(side="right",padx=3)
+import_button=ttk.Button(header,text=tr("Import files…"),command=choose)
+import_button.pack(side="right",padx=3)
+import_buttons=[import_button,recognize_button]
 query=tk.StringVar(); status=tk.StringVar(); details=tk.StringVar()
 search=ttk.Frame(root,padding=(14,0)); search.pack(fill="x")
 ttk.Label(search,text=tr("Search titles, authors, tags or JM number")).pack(side="left")
@@ -1548,11 +1504,6 @@ language_box=ttk.Combobox(footer,textvariable=language_choice,values=list(LANGUA
 language_box.pack(side="right",padx=(0,10))
 language_box.bind("<<ComboboxSelected>>",change_language)
 query.trace_add("write",refresh); refresh()
-try:
-    cfg=json.loads((library/"discovery.json").read_text(encoding="utf-8"))
-    interval={"Daily":1,"Weekly":7}.get(cfg.get("cadence"))
-    if interval and datetime.date.today().toordinal()-cfg.get("checked",0)>=interval:root.after(500,discover)
-except (OSError,ValueError):pass
 def request_close():
     if import_running:
         messagebox.showinfo(tr("Import in progress"),tr("Wait for the current import to finish before closing JMFolio."),parent=root)
@@ -1631,10 +1582,10 @@ def run_self_test():
         interface = i18n.language
         try:
             set_language("zh")
-            sample = (tr("Import files"), field_name("JM number"))
+            sample = (tr("Import files…"), field_name("JM number"))
         finally:
             set_language(interface)
-        if sample != ("导入文件", "JM号"):
+        if sample != ("导入文件…", "JM号"):
             raise RuntimeError(f"Chinese text is missing: {sample}")
         return f"interface {interface}; Chinese text available"
 

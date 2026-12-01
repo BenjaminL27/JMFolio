@@ -9,9 +9,8 @@ import i18n
 
 SOURCES = ("folio.py", "dialogs.py", "continuous_reader.py", "library_store.py", "listing_ocr.py")
 # Texts the code passes to tr() through a variable.
-DYNAMIC = ("Export Excel", "Discover", "Open inbox", "Scan inbox", "Import files", "Paste screenshot",
-           "Switch library", "Open / Resume", "Edit metadata", "Recheck screenshot", "Open folder", "Delete entry",
-           "Title", "Author", "Status", "Partial", "All shown", "Full", "Manual", "Daily", "Weekly")
+DYNAMIC = ("Open / Resume", "Edit metadata", "Recheck screenshot", "Open folder", "Delete entry",
+           "Title", "Author", "Status", "Partial", "All shown", "Full")
 
 
 def translated_texts():

@@ -212,7 +212,8 @@ def open_catalog(folder, create=False, *, initialize_temp=False):
             db.executescript("BEGIN;\n" + SCHEMA + "COMMIT;")
         else:
             validate_schema(db)
-        for name in ("Inbox", "Books"):
+        # Libraries from earlier versions may also have an Inbox folder; it is left alone.
+        for name in ("Books",):
             directory = folder / name
             if not directory.is_dir():
                 directory.mkdir()
