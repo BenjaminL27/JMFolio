@@ -10,8 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import library_store
-from library_store import (CATALOG, CHECK_PREFIX, TEMP, LibraryError, LibraryLock, check_catalog, open_catalog,
-                           read_pointer, remove_abandoned_check_copies, write_pointer)
+from library_store import (CATALOG, CHECK_PREFIX, TEMP, LibraryError, LibraryLock, check_catalog, library_file,
+                           open_catalog, read_pointer, remove_abandoned_check_copies, stored_path, write_pointer)
 
 # Dirty more pages than SQLite's cache, then end the writer without a commit.
 WRITE_AND_EXIT = """
@@ -34,6 +34,12 @@ def interrupt_a_write(folder):
 
 
 class LibraryStoreTests(unittest.TestCase):
+    def test_catalog_paths_work_across_systems(self):
+        library = Path(tempfile.gettempdir()) / "library"
+        self.assertEqual(stored_path(library, library / "Books" / "JM1" / "cover.jpg"), "Books/JM1/cover.jpg")
+        for saved in ("Books/JM1/a.zip", "Books\\JM1\\a.zip"):
+            self.assertEqual(library_file(library, saved), library / "Books" / "JM1" / "a.zip")
+
     def test_only_a_successfully_migrated_pointer_is_removed(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

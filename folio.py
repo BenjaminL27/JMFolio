@@ -9,7 +9,8 @@ from PIL import Image, ImageTk, ImageOps, ImageGrab
 from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir
 from continuous_reader import ContinuousReader
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
-                           open_catalog, read_pointer, remove_abandoned_check_copies, write_pointer)
+                           library_file, open_catalog, read_pointer, remove_abandoned_check_copies, stored_path,
+                           write_pointer)
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
@@ -206,7 +207,7 @@ def thumb(key,image):
         staging.replace(f)
     finally:
         staging.unlink(missing_ok=True)
-    db.execute("UPDATE books SET cover=? WHERE id=?",(str(f.relative_to(library)),key))
+    db.execute("UPDATE books SET cover=? WHERE id=?",(stored_path(library,f),key))
 def cover_bounds(image):
     """Find the left cover panel in a wide desktop listing screenshot."""
     width, height = image.size
@@ -410,7 +411,7 @@ def apply_screenshot(prepared, path=None, contents=None):
         cover = db.execute("SELECT cover FROM books WHERE id=?", (key,)).fetchone()[0]
         if crop is not None:
             thumb(key, crop)
-        elif not path and bounds and not (cover and (library / cover).is_file()):
+        elif not path and bounds and not (cover and library_file(library, cover).is_file()):
             thumb(key, picture.crop(bounds))
     queue_ocr_review(key, destination, candidates)
     return key
@@ -656,7 +657,7 @@ def apply_import(path,prepared):
     with db:
         save(key,book(key))
         db.execute("INSERT INTO editions(id,hash,path,pages) VALUES(?,?,?,?) ON CONFLICT(id,hash) DO UPDATE SET path=excluded.path,pages=excluded.pages",
-                   (key,fingerprint,str(destination.relative_to(library)),json.dumps(pages)))
+                   (key,fingerprint,stored_path(library,destination),json.dumps(pages)))
         if cover and not db.execute("SELECT cover FROM books WHERE id=?",(key,)).fetchone()[0]:
             thumb(key,cover)
     return "" if cover is not None else "The first page did not decode. The other pages can still be opened."
@@ -783,8 +784,8 @@ def write_workbook(target):
         s.append([data.get(k,"") for k in HEAD])
         for cell in s[n]:
             if cell.data_type=='f': cell.data_type='s'
-        if cover and (library/cover).is_file():
-            im=ExcelImage(library/cover); factor=min(106/im.width,106/im.height)
+        if cover and library_file(library,cover).is_file():
+            im=ExcelImage(library_file(library,cover)); factor=min(106/im.width,106/im.height)
             im.width=round(im.width*factor); im.height=round(im.height*factor)
             s.add_image(im,"D"+str(n)); s.row_dimensions[n].height=84
     s.freeze_panes="A2"; s.auto_filter.ref=s.dimensions
@@ -819,9 +820,9 @@ def detail(*_):
     set_actions()
     if not key: return
     m=book(key); row=db.execute("SELECT cover FROM books WHERE id=?",(key,)).fetchone()
-    if row and row[0] and (library/row[0]).is_file():
+    if row and row[0] and library_file(library,row[0]).is_file():
         try:
-            with Image.open(library/row[0]) as im:
+            with Image.open(library_file(library,row[0])) as im:
                 im.thumbnail((210,220)); photo=ImageTk.PhotoImage(im)
             cover_label.config(image=photo); cover_label.image=photo
         except (OSError,ValueError):
@@ -918,7 +919,7 @@ def read():
         idx=simpledialog.askinteger("Choose edition","\n".join(f"{i+1}. {h[:12]} · {len(json.loads(pg))} pages" for i,(h,_,pg,_) in enumerate(editions)),minvalue=1,maxvalue=len(editions))
         if not idx:return
     fingerprint,path,names,pos=editions[idx-1]
-    path=library/path
+    path=library_file(library,path)
     if not path.is_file():
         messagebox.showerror("Archive missing","Reimport the same ZIP to restore this edition and its reading position.",parent=root)
         return
@@ -1421,7 +1422,7 @@ def run_self_test():
             source.unlink(missing_ok=True)
         path, pages = db.execute("SELECT path, pages FROM editions WHERE id='JM123456'").fetchone()
         names = json.loads(pages)
-        return f"{len(names)} pages; first page decodes to {page_image(library / path, names[0], (60, 90)).size}"
+        return f"{len(names)} pages; first page decodes to {page_image(library_file(library, path), names[0], (60, 90)).size}"
 
     def recognize():
         picture = Image.new("RGB", (900, 260), "white")

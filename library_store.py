@@ -81,6 +81,17 @@ def is_library(folder):
         return False
 
 
+def stored_path(folder, path):
+    """A file inside the library as the catalog saves it: relative, with forward slashes,
+    so a library copied between Windows, macOS and Linux still finds its files."""
+    return Path(path).relative_to(folder).as_posix()
+
+
+def library_file(folder, stored):
+    """Resolve a path saved in the catalog. Earlier Windows versions saved backslashes."""
+    return Path(folder) / stored.replace("\\", "/")
+
+
 def validate_schema(db):
     for table, required, key in (
         ("books", {"id", "meta", "cover"}, {"id": 1}),
