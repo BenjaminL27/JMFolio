@@ -616,12 +616,23 @@ def paste_screenshot(event=None):
         return
     if event is not None and getattr(event.widget, "winfo_toplevel", lambda: None)() != root:
         return
+    missing_tool = False
     try:
         picture = ImageGrab.grabclipboard()
-    except (OSError, NotImplementedError):
+    except NotImplementedError:
+        # On Linux, Pillow reads clipboard images through wl-paste (Wayland) or xclip (X11).
+        picture, missing_tool = None, True
+    except OSError:
         picture = None
     if not isinstance(picture, Image.Image):
-        if event is None:
+        if missing_tool and (event is None or event.widget is not search_box):
+            hint = ("Pasting screenshots on Linux needs wl-clipboard (Wayland) or xclip (X11). "
+                    "Install one of them with your package manager.")
+            if event is None:
+                messagebox.showinfo("Paste screenshot", hint, parent=root)
+            else:
+                status.set(hint)
+        elif event is None:
             status.set("Copy a screenshot to the clipboard, then paste it here.")
         return
     if import_running:
