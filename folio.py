@@ -1370,6 +1370,8 @@ def show_empty_state():
 def detail(*_):
     result=next((item for item in tree.selection() if item.startswith("jm:")),None)
     keys=selected_keys()
+    if result is None:
+        result_selected(None)
     if result is not None:
         show_panel(result_panel)
         set_actions()
@@ -3020,6 +3022,7 @@ def set_search_mode():
     else:
         search_button.pack_forget()
         result_bar.pack_forget()
+        forget_covers()
     refresh()
     search_box.focus_set()
 
@@ -3129,6 +3132,73 @@ def show_jm_results():
         more_button.pack_forget()
     show_empty_state()
     detail()
+
+# The cover of a JM result is fetched when the result is selected, shown from memory and never written to
+# disk. The covers seen last stay, so going back to a result does not ask the site again.
+COVERS_KEPT=20
+# A selected result is looked up once the selection has rested this long, in milliseconds: stepping through
+# the rows with the arrow keys asks the site about none of them.
+DWELL=300
+jm_covers={}
+cover_state={"generation":0,"loading":set(),"failed":set(),"selected":None,"job":None}
+
+def forget_covers():
+    """On leaving the JM results or changing the account: drop every cover, and those still on their way."""
+    jm_covers.clear()
+    cover_state["generation"]+=1
+    cover_state["loading"].clear()
+    cover_state["failed"].clear()
+    result_selected(None)
+
+def result_selected(number):
+    """Note which JM result is selected, None for none, and look it up after it stayed selected for a moment."""
+    if cover_state["selected"]==number:
+        return
+    cover_state["selected"]=number
+    if cover_state["job"] is not None:
+        root.after_cancel(cover_state["job"])
+        cover_state["job"]=None
+    if number is None:
+        return
+    # A cover that failed gets another try when its result is selected again.
+    cover_state["failed"].discard(number)
+    def load():
+        cover_state["job"]=None
+        if tree.selection()==("jm:"+number,):
+            fetch_details(number)
+            fetch_cover(number)
+            detail()
+    if number not in jm_results["details"] or number not in jm_covers:
+        cover_state["job"]=root.after(DWELL,load)
+
+def fetch_cover(number):
+    """Read the small cover of a search result into memory, in the background."""
+    if number in jm_covers or number in cover_state["loading"]:
+        return
+    cover_state["loading"].add(number)
+    generation=cover_state["generation"]
+    future=jm_call(JM.cover,number)
+    def finish():
+        if not future.done():
+            root.after(150,finish)
+            return
+        jm_futures.discard(future)
+        if generation!=cover_state["generation"]:
+            return
+        cover_state["loading"].discard(number)
+        try:
+            with Image.open(BytesIO(future.result())) as picture:
+                picture.thumbnail((210,220))
+                jm_covers[number]=ImageTk.PhotoImage(picture)
+        except Exception:
+            # The text and the download do not depend on the picture.
+            cover_state["failed"].add(number)
+        while len(jm_covers)>COVERS_KEPT:
+            del jm_covers[next(iter(jm_covers))]
+        # A cover that arrives late belongs to its own result: it shows only if that one is still selected.
+        if tree.selection()==("jm:"+number,):
+            detail()
+    root.after(150,finish)
 
 def fetch_details(number):
     """Look a search result up in the background, once, for its tags and the rest."""
@@ -3275,7 +3345,9 @@ def show_result_detail(number):
     found=jm_results["details"].get(number)
     lines=[f"{key}\n{item.get('title','')}"]
     if found is None:
-        fetch_details(number)
+        # What the search itself gave shows at once; the rest follows once the result stayed selected.
+        if item.get("author"):
+            lines.append(f"{field_name('Author')}\n{item['author']}")
         lines.append(tr("Loading details…"))
     elif "error" in found:
         lines.append(found["error"])
@@ -3286,7 +3358,15 @@ def show_result_detail(number):
             if value:
                 lines.append(f"{label}\n{value}")
     result_details.set("\n\n".join(lines))
-    show_info("jm:"+number,result_details.get())
+    photo=jm_covers.get(number)
+    if photo is not None:
+        # Shown last, dropped last.
+        jm_covers[number]=jm_covers.pop(number)
+        show_info("jm:"+number,result_details.get(),("jm",number),lambda:photo)
+    else:
+        show_info("jm:"+number,result_details.get(),
+                  note=tr("Cover unavailable for now") if number in cover_state["failed"] else tr("Loading the cover…"))
+    result_selected(number)
     update_result_actions(number)
 
 def show_multi_detail(keys):
@@ -3321,6 +3401,8 @@ def use_jm_session(session):
     global JM,jm_results
     JM=session
     jm_results=empty_jm_results()
+    # Another account may see other covers.
+    forget_covers()
     update_jm_menu()
     if search_mode.get()=="jm":
         show_jm_results()

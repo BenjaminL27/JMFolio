@@ -486,6 +486,8 @@ ZH = {
     "Try again": "重试",
     "Cancel this download": "取消下载",
     "Loading details…": "正在读取详情…",
+    "Loading the cover…": "正在加载封面…",
+    "Cover unavailable for now": "封面暂不可用",
     "Chapters": "章节",
     "There is no ZIP for this comic yet.": "还没有这部作品的 ZIP。",
     "The ZIP is missing from the library folder.": "书库文件夹里找不到这部作品的 ZIP。",
