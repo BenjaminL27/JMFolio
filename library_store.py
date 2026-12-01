@@ -36,12 +36,25 @@ def read_pointer(file):
     return path if path.is_absolute() else None
 
 
-def write_pointer(file, folder):
-    """Save the library path. Return False when the pointer file cannot be written."""
+def write_pointer(file, folder, legacy=None):
+    """Remember the library, then retire the legacy pointer actually used to open it."""
+    file, folder = Path(file), Path(folder)
     try:
-        Path(file).write_text(str(folder), encoding="utf-8")
+        if read_pointer(file) != folder:
+            with ExitStack() as cleanup:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=file.parent,
+                                                 prefix=".folio-library-", delete=False) as out:
+                    pending = Path(out.name)
+                    cleanup.callback(pending.unlink, missing_ok=True)
+                    out.write(str(folder))
+                pending.replace(file)
     except OSError:
         return False
+    if legacy is not None and legacy != file and read_pointer(legacy) == folder:
+        try:
+            legacy.unlink()
+        except OSError:
+            pass
     return True
 
 

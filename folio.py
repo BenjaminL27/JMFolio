@@ -51,13 +51,16 @@ def open_library():
     """Open the requested or remembered library, asking for a folder when neither works."""
     folder, confirmed = requested_library()
     chosen = folder is not None
+    legacy = None
     if not chosen:
         folder = read_pointer(POINTER)
-        if folder is None and LEGACY_POINTER != POINTER:
+        if folder is None and not POINTER.exists() and LEGACY_POINTER != POINTER:
             folder = read_pointer(LEGACY_POINTER)
+            legacy = LEGACY_POINTER
     hint = folder
     while True:
         if folder is None:
+            legacy = None
             picked = filedialog.askdirectory(parent=root, title="Choose or create a JMFolio library folder",
                                              initialdir=nearest_folder(hint), mustexist=True)
             if not picked:
@@ -80,7 +83,7 @@ def open_library():
                 if not create:
                     check_catalog(folder)  # before anything is written into the folder
                 lock.acquire()
-                return folder, lock, open_catalog(folder, create)
+                return folder, lock, open_catalog(folder, create), legacy
             except LibraryInUse:
                 messagebox.showwarning("Library in use", f"{folder}\n\nThis library is already open in another "
                                        "JMFolio window.", parent=root)
@@ -89,24 +92,15 @@ def open_library():
             lock.release()
         hint, folder = folder, None
 
-def remember_library(folder):
-    """Save the pointer next to the app, then remove the one earlier versions left in the home folder."""
-    saved = read_pointer(POINTER) == folder or write_pointer(POINTER, folder)
-    if saved and LEGACY_POINTER != POINTER and LEGACY_POINTER.exists():
-        try:
-            LEGACY_POINTER.unlink()
-        except OSError:
-            pass
-
 # library_lock stays referenced for the whole session; the lock ends with the process.
-library, library_lock, db = open_library()
+library, library_lock, db, legacy = open_library()
 inbox = library / "Inbox"
 books = library / "Books"
 # Import copies, cover and screenshot staging and openpyxl's worksheet files stay in the
 # library. Whatever a crash left there is removed now.
 temp_dir = prepare_temp(library)
 tempfile.tempdir = str(temp_dir)
-remember_library(library)
+write_pointer(POINTER, library, legacy)
 HEAD = ["JM number","Clean title","Author","Cover","Tags","Tag coverage","Pages","Listed","Updated","Uploader","Listing title","Description","Work / series","Notes","Characters"]
 pool = ThreadPoolExecutor(max_workers=2)
 imports = ThreadPoolExecutor(max_workers=1)
