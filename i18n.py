@@ -70,8 +70,11 @@ def set_language(code):
     language = code if code in LANGUAGES else "en"
 
 
-def tr(text, **values):
-    """The interface text in the current language, with {name} placeholders filled in."""
+def tr(text, /, **values):
+    """The interface text in the current language, with {name} placeholders filled in.
+
+    text is positional-only, so a placeholder may itself be called {text}.
+    """
     if language == "zh":
         text = ZH.get(text, text)
     return text.format(**values) if values else text
@@ -106,6 +109,22 @@ ZH = {
     "Search library: title, author, tag, JM number": "在书库中搜索：标题、作者、标签、车牌号",
     "JM number": "车牌号",
     "Select a comic to see its details": "选中一部作品查看信息",
+    "Your library is empty. Drag ZIPs, an Excel catalog or listing screenshots here, or click Import files….":
+        "书库还是空的。把 ZIP、Excel 目录或作品页截图拖进窗口，或点「导入文件…」。",
+    "Nothing in your library matches “{text}”.": "书库里没有和「{text}」匹配的作品。",
+    "Importing. Try again when it finishes.": "正在导入，完成后再试。",
+    "Opening the other window. Please wait.": "正在打开新窗口，请稍候。",
+    "Select a comic first": "先选中一部作品",
+    "No ZIP for this comic yet": "还没有这部作品的 ZIP",
+    "Copy a listing screenshot first. You can also press {shortcut} in the main window.":
+        "先复制作品页截图，也可以在主窗口按 {shortcut}。",
+    "Shortcut: F11. Press Esc to leave full screen.": "快捷键 F11，按 Esc 退出全屏。",
+    "Welcome to JMFolio": "欢迎使用 JMFolio",
+    "A library is a folder where JMFolio keeps copies of your comics, their covers and your reading progress. "
+    "Choose an empty folder to start a new library, or choose an existing one.":
+        "书库是一个文件夹，JMFolio 把作品的副本、封面和阅读进度都存在里面。选一个空文件夹新建书库，或选已有的书库。",
+    "Choose library folder…": "选择书库文件夹…",
+    "Quit": "退出",
     "Language:": "语言：",
     "Sort:": "排序：",
     "Date added": "添加时间",

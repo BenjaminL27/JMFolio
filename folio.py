@@ -8,7 +8,7 @@ from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageTk, ImageOps, ImageGrab
 from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir
 from continuous_reader import ContinuousReader
-from dialogs import ask_number, ask_text
+from dialogs import Tooltip, ask_number, ask_text, explain_library
 import i18n
 from i18n import LANGUAGES, field_for_header, field_name, set_language, system_language, tr, variants
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
@@ -87,9 +87,15 @@ def open_library():
             folder = read_pointer(LEGACY_POINTER)
             legacy = LEGACY_POINTER
     hint = folder
+    # A true first start (nothing requested or remembered yet) first explains what a library is.
+    first_start = folder is None and not chosen and POINTER is not None and not POINTER.exists()
     while True:
         if folder is None:
             legacy = None
+            if first_start:
+                first_start = False
+                if not explain_library(root):
+                    raise SystemExit
             folder = choose_library_folder(hint)
             if folder is None:
                 raise SystemExit
@@ -825,6 +831,17 @@ def refresh(*_):
     if old and tree.exists(old): tree.selection_set(old)
     sort_catalog()
     status.set(tr("Library “{name}” · {count} comics",name=library.name,count=len(tree.get_children()))); detail()
+    show_empty_state()
+def show_empty_state():
+    """Say what to do when the list is empty, either because the library is or because of the search."""
+    if tree.get_children():
+        empty_label.place_forget()
+        return
+    text=query.get().strip()
+    empty_label.configure(text=tr("Nothing in your library matches “{text}”.",text=text) if text else
+                          tr("Your library is empty. Drag ZIPs, an Excel catalog or listing screenshots here, "
+                             "or click Import files…."))
+    empty_label.place(in_=tree,relx=0.5,rely=0.4,anchor="center")
 def detail(*_):
     key=current()
     cover_label.config(image="",text=""); cover_label.image=None
@@ -1310,6 +1327,7 @@ def read():
     larger.pack(side="left")
     ttk.Button(tools_bar,style="Reader.TButton",text=tr("Fit to window"),command=lambda:set_zoom(1.0)).pack(side="left",padx=8)
     screen_button=ttk.Button(tools_bar,style="Reader.TButton",text=tr("Full screen"),command=toggle_fullscreen)
+    Tooltip(screen_button,tr("Shortcut: F11. Press Esc to leave full screen."))
     screen_button.pack(side="right")
     for key_event in ("plus","equal","KP_Add"):
         win.bind(f"<{MOD}-{key_event}>",lambda _:zoom_step(1))
@@ -1602,8 +1620,12 @@ def copy_jm(event):
 
 tree.pack(fill="both",expand=True); tree.bind("<ButtonRelease-1>",copy_jm,add="+"); tree.bind("<<TreeviewSelect>>",detail); tree.bind("<Double-1>",lambda event:read() if tree.identify_row(event.y) else None); tree.bind("<Return>",lambda _:read())
 tree.bind("<Delete>",delete_entry)
+# Shown over the list when it is empty (see show_empty_state).
+style.configure("Empty.TLabel",background=style.lookup("Treeview","fieldbackground") or "white",foreground="#5b6762")
+empty_label=ttk.Label(body,style="Empty.TLabel",anchor="center",justify="center",wraplength=440,padding=12)
 footer=ttk.Frame(root); footer.pack(fill="x")
-ttk.Label(footer,textvariable=status,padding=8).pack(side="left")
+status_label=ttk.Label(footer,textvariable=status,padding=8)
+status_label.pack(side="left")
 # Updates are manual: this only opens the download page in the browser.
 update_button=ttk.Button(footer,text=tr("Check for updates"),command=lambda:webbrowser.open(RELEASES_URL))
 update_button.pack(side="right",padx=8,pady=4)
@@ -1614,6 +1636,28 @@ language_box=ttk.Combobox(footer,textvariable=language_choice,values=list(LANGUA
 language_box.pack(side="right",padx=(0,10))
 ttk.Label(footer,text=tr("Language:")).pack(side="right",padx=(0,4))
 language_box.bind("<<ComboboxSelected>>",change_language)
+# Hover hints say why a button cannot be used right now, or how to use it.
+def busy_reason():
+    if import_running:
+        return tr("Importing. Try again when it finishes.")
+    if switch_pending:
+        return tr("Opening the other window. Please wait.")
+    return ""
+def selection_reason():
+    return busy_reason() or ("" if current() else tr("Select a comic first"))
+def read_reason():
+    reason=selection_reason()
+    if reason or str(read_button["state"])!="disabled":
+        return reason
+    return tr("No ZIP for this comic yet")
+Tooltip(import_button,busy_reason)
+Tooltip(recognize_button,lambda:busy_reason() or tr("Copy a listing screenshot first. You can also press {shortcut} in the main window.",
+                                                    shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"))
+Tooltip(read_button,read_reason)
+for button in selection_buttons[1:]:
+    Tooltip(button,selection_reason)
+Tooltip(language_box,busy_reason)
+Tooltip(status_label,lambda:str(library))
 query.trace_add("write",refresh); refresh()
 def request_close():
     if import_running:

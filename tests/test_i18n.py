@@ -58,6 +58,9 @@ class LanguageTests(unittest.TestCase):
         i18n.set_language("zh")
         self.assertEqual(i18n.tr("Not translated {count}", count=3), "Not translated 3")
 
+    def test_a_placeholder_may_be_called_text(self):
+        self.assertEqual(i18n.tr("Matches “{text}”", text="zzz"), "Matches “zzz”")
+
     def test_unknown_language_means_english(self):
         i18n.set_language("fr")
         self.assertEqual(i18n.language, "en")
