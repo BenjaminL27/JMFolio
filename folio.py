@@ -16,6 +16,9 @@ from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
 
 root = tk.Tk()
+WINDOWING = root.tk.call("tk", "windowingsystem")
+# Shortcuts use Command on macOS and Control elsewhere.
+MOD = "Command" if WINDOWING == "aqua" else "Control"
 SWITCH_CHILD = "--switch" in sys.argv[1:]
 # Hidden options for automated checks of a built package (see run_self_test).
 SELF_TEST = "--self-test" in sys.argv[1:]
@@ -1205,12 +1208,12 @@ def read():
     ttk.Button(tools_bar,style="Reader.TButton",text="Reset zoom",command=lambda:set_zoom(1.0)).pack(side="left",padx=8)
     screen_button=ttk.Button(tools_bar,style="Reader.TButton",text="Full screen",command=toggle_fullscreen)
     screen_button.pack(side="right")
-    for key_event in ("<Control-plus>","<Control-equal>","<Control-KP_Add>"):
-        win.bind(key_event,lambda _:zoom_step(1))
-    for key_event in ("<Control-minus>","<Control-KP_Subtract>"):
-        win.bind(key_event,lambda _:zoom_step(-1))
-    win.bind("<Control-0>",lambda _:set_zoom(1.0))
-    win.bind("<Control-MouseWheel>",lambda e:zoom_step(1 if e.delta>0 else -1))
+    for key_event in ("plus","equal","KP_Add"):
+        win.bind(f"<{MOD}-{key_event}>",lambda _:zoom_step(1))
+    for key_event in ("minus","KP_Subtract"):
+        win.bind(f"<{MOD}-{key_event}>",lambda _:zoom_step(-1))
+    win.bind(f"<{MOD}-0>",lambda _:set_zoom(1.0))
+    win.bind(f"<{MOD}-MouseWheel>",lambda e:zoom_step(1 if e.delta>0 else -1))
     win.bind("<F11>",lambda _:toggle_fullscreen())
     viewport.bind("<space>",lambda _:scroll_strip(max(1,viewport.winfo_height()-48)) if continuous.enabled else turn(1))
     viewport.bind("<ButtonPress-1>",start_pan)
@@ -1314,7 +1317,7 @@ def open_folder(path):
         if os.name=="nt":
             os.startfile(path)
         else:
-            subprocess.Popen(["xdg-open",str(path)])
+            subprocess.Popen(["open" if sys.platform=="darwin" else "xdg-open",str(path)])
     except OSError as error:
         messagebox.showerror("Could not open folder",str(error),parent=root)
 
@@ -1347,13 +1350,13 @@ search=ttk.Frame(root,padding=(14,0)); search.pack(fill="x")
 ttk.Label(search,text="Search titles, authors, tags or JM number").pack(side="left")
 search_box=ttk.Entry(search,textvariable=query)
 search_box.pack(side="left",fill="x",expand=True,padx=12)
-root.bind("<Control-v>", paste_screenshot)
+root.bind(f"<{MOD}-v>", paste_screenshot)
 def paste_into_search(event):
     if paste_screenshot(event) != "break":
         search_box.event_generate("<<Paste>>")
     return "break"
 
-search_box.bind("<Control-v>", paste_into_search)
+search_box.bind(f"<{MOD}-v>", paste_into_search)
 body=ttk.Frame(root,padding=14); body.pack(fill="both",expand=True)
 side=ttk.Frame(body,width=240,padding=8); side.pack(side="right",fill="y"); side.pack_propagate(False)
 selection_buttons=[]
@@ -1398,6 +1401,9 @@ def request_close():
         return
     root.destroy()
 root.protocol("WM_DELETE_WINDOW",request_close)
+if WINDOWING == "aqua":
+    # Command-Q and the app menu's Quit go through the same check as the close button.
+    root.createcommand("::tk::mac::Quit", request_close)
 
 def run_self_test():
     """--self-test <folder>: exercise a built package without dialogs.
