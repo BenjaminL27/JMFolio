@@ -48,7 +48,10 @@ class LibraryStoreTests(unittest.TestCase):
             with closing(open_catalog(root, create=True, initialize_temp=True)) as db, db:
                 db.execute("INSERT INTO books(id) VALUES ('JM1')")
                 db.execute("INSERT INTO editions(id,hash,path,pages) VALUES ('JM1',?,?,'[]')",
-                           (hashlib.sha256(b"kept").hexdigest(), "Books/JM1/kept.zip"))
+                           (hashlib.sha256(b"kept").hexdigest(), r"Books\JM1\kept.zip"))
+                # A repair moved a second copy, but the catalog still points at the old path.
+                db.execute("INSERT INTO editions(id,hash,path,pages) VALUES ('JM1',?,?,'[]')",
+                           (hashlib.sha256(b"orphan").hexdigest(), "Books/JM1/original.zip"))
             (root / "Books" / "JM1").mkdir()
             files = {}
             for name, data in (("kept", b"kept"), ("orphan", b"orphan"), ("other", b"other")):

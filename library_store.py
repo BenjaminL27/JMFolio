@@ -304,18 +304,24 @@ def install_note(folder, key, fingerprint, stored):
 def finish_interrupted_installs(db, folder):
     """Remove ZIPs that an import or download put into Books/ but never registered because JMFolio stopped
     in between. Only a file whose contents match its note goes; returns the removed paths."""
+    notes = sorted((Path(folder) / TEMP).glob(INSTALL_NOTE.format(hash="*")))
+    if not notes:
+        return []
+    registered = {library_file(folder, stored) for (stored,) in db.execute("SELECT path FROM editions") if stored}
     removed = []
-    for note in sorted((Path(folder) / TEMP).glob(INSTALL_NOTE.format(hash="*"))):
+    for note in notes:
         try:
             data = json.loads(note.read_text(encoding="utf-8"))
-            key, fingerprint, stored = str(data["key"]), str(data["hash"]), str(data["path"])
+            if not data["key"]:
+                continue
+            fingerprint, stored = str(data["hash"]), str(data["path"])
         except (OSError, ValueError, KeyError, TypeError):
             continue
         if not stored.replace("\\", "/").startswith("Books/") or ".." in Path(stored.replace("\\", "/")).parts:
             continue
-        if db.execute("SELECT 1 FROM editions WHERE id=? AND hash=?", (key, fingerprint)).fetchone():
-            continue
         path = library_file(folder, stored)
+        if path in registered:
+            continue
         try:
             hasher = hashlib.sha256()
             with open(path, "rb") as stream:
