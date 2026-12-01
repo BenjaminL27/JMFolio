@@ -23,20 +23,22 @@ JMFolio 是一个本地JMcomic书库：给电脑里的本本 ZIP 一个能搜索
 
 ## 书库
 
-第一次启动时选一个文件夹作为书库；它还不是书库时，确认后会在那里新建。数据库、漫画副本、封面、截图、阅读进度和设置都保存在书库里，原始文件留在原处。JMFolio 会在程序文件夹里记下上次的书库（`.folio-library`），下次直接打开；点「切换书库」可以换到另一个书库。同一个书库同时只能在一个窗口里打开。
+第一次启动时选一个文件夹作为书库；它还不是书库时，确认后会在那里新建。数据库、漫画副本、封面、截图、阅读进度和设置都保存在书库里，原始文件留在原处。JMFolio 会在程序文件夹里记下上次的书库（`.folio-library`），下次直接打开；在「书库 → 切换书库…」可以换到另一个书库。同一个书库同时只能在一个窗口里打开。
 
 JMFolio 只在书库和程序文件夹里留下文件，用完的临时文件会删掉。所以删掉程序文件夹就能完整卸载；书库是你的数据，留不留由你决定。要备份书库和阅读进度，关闭 JMFolio 后复制整个书库文件夹。
 
 ## 使用
 
-- **导入**：点「导入文件」添加 ZIP、Excel 目录或作品页截图（PNG、JPEG、WebP），也可以把文件放进书库的 `Inbox` 文件夹，再点「扫描 Inbox」。文件名里有编号的 ZIP 会自动匹配，否则 JMFolio 会问 JM 号。同一编号的不同 ZIP 作为不同版本保存。
-- **粘贴截图**：复制一张能看到标题、JM 号和详情的作品页截图，在主窗口按 Ctrl+V（macOS 为 Command+V）或点「粘贴截图」。JMFolio 在本机识别文字（包含日文、繁体中文和英文的识别数据，不联网），补全对应条目，能认出版面时会裁剪封面。已有的内容不会被覆盖；识别结果和现有内容不一致时，选中条目后点「核对识别结果」逐项确认。「重新识别截图」会对已保存的截图再识别一次，不会自动改动信息。
-- **搜索**：按标题、作者、标签或 JM 号搜索。点表头排序，再点一次反向。点第一列的 JM 号可以复制。
-- **阅读**：选中条目后点「打开 / 续读」。阅读器有「单页」和「连续」两种模式，切换时停在同一页。单页模式下滚轮、触控板或点击页面左右半边翻页；连续模式下用滚轮、触控板、滚动条或 Page Up / Page Down 滚动。←/→ 和「上一页 / 下一页」按页移动，Home / End 到开头和结尾，「跳到页」输入页码，空格前进一页或一屏。Ctrl+加号 / 减号（macOS 为 Command）或 Ctrl+滚轮缩放，Ctrl+0 还原；放大后可拖动页面。F11 全屏，Esc 退出全屏。每个版本的阅读进度会自动保存。
-- **导出 Excel**：生成带封面缩略图和筛选的工作簿。表头跟随界面语言，导入时中英文表头都认，旧版本导出的表格也能导入。
-- **删除条目**：选中后点「删除条目」或按 Delete，确认后条目的信息和库内文件会移到书库里的 `Recently Deleted` 文件夹。先关闭它的阅读窗口。
-- **语言**：在窗口右下角选择「中文」或「English」，窗口会重新打开。选择保存在书库里。
-- **发现**：「发现」会按你的关键词给 xkcd 的公开订阅排序。只在你打开它或到了你设定的检查时间时联网，不会发送书库或关键词。其他功能都离线工作。
+- **导入**：点「导入文件…」选择 ZIP、Excel 目录或作品页截图（PNG、JPEG、WebP），文件先列在「导入预览」里：ZIP 显示车牌号和页数，Excel 显示条数，截图显示识别出的车牌号和标题，损坏或不支持的文件写明原因。勾选后点「导入所选」才写入书库，原件留在原处。文件名里有车牌号的 ZIP 会自动匹配，缺车牌号的行双击填写。同一车牌号的不同 ZIP 作为不同版本保存，书库里已有的版本会标出来。
+- **识别截图**：复制一张能看到标题、车牌号和详情的作品页截图，点「识别截图」或在主窗口按 Ctrl+V（macOS 为 Command+V）。JMFolio 在本机识别文字（包含日文、繁体中文和英文的识别数据，不联网），补全对应作品，能认出版面时会裁剪封面。已有的内容不会被覆盖；识别结果和现有内容不一致时，详情里会出现「核对识别结果」，逐项确认。「重新识别截图」会对已保存的截图再识别一次，不会自动改动信息。
+- **搜索和排序**：顶部搜索栏按标题、作者、标签或车牌号筛选书库，只搜本地。旁边的「排序」可选添加时间、更新时间、最近阅读、车牌号、标题或作者，再选一次就反过来；点表头也能排序。选择保存在书库里。点第一列的车牌号可以复制。
+- **阅读**：选中作品后点「阅读」，读过的作品显示「继续阅读 · 第 N 页」。阅读器有「单页」和「连续滚动」两种模式，切换时停在同一页。翻页栏依次是「首页」「上一页」、页码框、「下一页」「末页」，在页码框输入页码按回车即可跳转。单页模式下滚轮、触控板或点击页面左右半边翻页；连续模式下用滚轮、触控板、滚动条或 Page Up / Page Down 滚动。←/→ 按页移动，Home / End 到开头和结尾，空格前进一页或一屏。Ctrl+加号 / 减号（macOS 为 Command）或 Ctrl+滚轮缩放，「适应窗口」或 Ctrl+0 还原；放大后可拖动页面。F11 全屏，Esc 退出全屏。每个版本的阅读进度会自动保存。
+- **管理文件**：详情里的「管理文件…」列出这部作品的版本、封面和截图。版本可以改名，阅读时按名字选版本；版本和截图可以移到别的车牌号，阅读进度跟着版本走。「替换…」换封面图片，或把版本换成新的 ZIP 并保留名字和进度。用不着的文件点「移到最近删除」。
+- **最近删除**：整部作品或单个文件「移到最近删除」后，放在书库里的 `Recently Deleted` 文件夹。在「书库 → 最近删除…」里可以还原，作品信息和阅读进度一起回来。删除整部作品前先关闭它的阅读窗口。
+- **书库菜单**：「切换书库…」「导出到 Excel…」「最近删除…」「在文件夹中显示」。导出的工作簿带封面缩略图和筛选，表头跟随界面语言。导入时中英文表头都认，旧版本导出的「JM号」「JM number」表头也能导入。
+- **语言**：在窗口右下角的「语言」里选择「中文」或「English」，窗口会重新打开。选择保存在书库里。
+
+JMFolio 的功能都在本机完成，不联网；「检查更新」只是在浏览器里打开发布页。
 
 ## 更新
 
@@ -85,20 +87,22 @@ Get the package for your system from the [releases page](https://github.com/Benj
 
 ### Your library
 
-On first start, choose a folder for your library; if it is not a library yet, JMFolio creates one there after you confirm. The database, comic copies, covers, screenshots, reading progress and settings all stay in the library, and your original files stay where they are. JMFolio remembers the last library in `.folio-library` in its program folder; **Switch library** opens another one. A library can be open in one JMFolio window at a time.
+On first start, choose a folder for your library; if it is not a library yet, JMFolio creates one there after you confirm. The database, comic copies, covers, screenshots, reading progress and settings all stay in the library, and your original files stay where they are. JMFolio remembers the last library in `.folio-library` in its program folder; **Library → Switch library…** opens another one. A library can be open in one JMFolio window at a time.
 
 JMFolio writes only to the library and its program folder, and deletes its temporary files after use, so deleting the program folder removes it completely; the library is your data to keep or delete. To back up your collection and reading progress, close JMFolio and copy the whole library folder.
 
 ### Using JMFolio
 
-- **Import**: **Import files** adds ZIPs, Excel catalogs or listing screenshots (PNG, JPEG, WebP). You can also put files in the library's `Inbox` folder and click **Scan inbox**. A ZIP named with its number matches automatically; otherwise JMFolio asks for the JM number. Different ZIPs for one number are kept as editions.
-- **Paste a screenshot**: copy a listing screenshot showing the title, JM number and details, then press Ctrl+V (Command+V on macOS) in the main window or click **Paste screenshot**. JMFolio reads it on your computer (Japanese, Traditional Chinese and English recognition data are included; nothing is sent online), completes the matching entry and crops the cover when it recognizes the layout. Filled fields are kept. When a reading disagrees with saved values, select the entry and click **Review OCR**. **Recheck screenshot** reads a saved screenshot again without changing anything automatically.
-- **Find**: search by title, author, tag or JM number. Click a column heading to sort, again to reverse. Click a JM number in the first column to copy it.
-- **Read**: select an entry and click **Open / Resume**. Choose **Single page** or **Continuous**; the page carries over when you switch. In Single page, the wheel, the touchpad or a click on the left or right half turns the page. In Continuous, scroll with the wheel, touchpad, scrollbar or Page Up/Page Down. Left/Right and **Previous**/**Next** move by page, Home and End go to the start and end, **Go to page** jumps to a number, and Space advances one page or one screen. Ctrl+plus/minus (Command on macOS) or Ctrl+wheel zooms and Ctrl+0 resets; drag an enlarged page to pan. F11 toggles full screen and Escape leaves it. The page is saved per edition.
-- **Export Excel**: writes a workbook with cover thumbnails and filters. Headers follow the interface language, and importing accepts English or Chinese headers, including workbooks from earlier versions.
-- **Delete an entry**: select it and click **Delete entry** or press Delete, then confirm. Its metadata and library files move to `Recently Deleted` in the library. Close its reader first.
-- **Language**: choose 中文 or English at the bottom right; the window reopens in that language. The choice is saved in the library.
-- **Discover**: ranks the public xkcd feed by your keywords. It goes online only when you open it or when your chosen check is due, and sends no catalog or keyword data. Everything else works offline.
+- **Import**: **Import files…** lets you choose ZIPs, Excel catalogs or listing screenshots (PNG, JPEG, WebP), and lists them in the Import preview first: a ZIP shows its JM number and page count, a catalog its rows, a screenshot the JM number and title it recognized, and a damaged or unsupported file says why. Nothing is written until you click **Import selected**, and your originals stay where they are. A ZIP named with its number matches automatically; double-click a row to enter a missing JM number. Different ZIPs for one number are kept as editions, and an edition already in the library is marked.
+- **Recognize a screenshot**: copy a listing screenshot showing the title, JM number and details, then click **Recognize screenshot** or press Ctrl+V (Command+V on macOS) in the main window. JMFolio reads it on your computer (Japanese, Traditional Chinese and English recognition data are included; nothing is sent online), completes the matching comic and crops the cover when it recognizes the layout. Filled fields are kept. When a reading disagrees with saved values, **Review recognition** appears in the details to go through them. **Recognize screenshot again** reads a saved screenshot again without changing anything automatically.
+- **Search and sort**: the search bar at the top filters your library by title, author, tag or JM number; it searches only your library. **Sort** offers date added, date updated, last read, JM number, title or author; choose the same order again to reverse it, or click a column heading. The choice is saved in the library. Click a JM number in the first column to copy it.
+- **Read**: select a comic and click **Read**; a comic you have read shows **Continue · page N**. Choose **Single page** or **Scroll**; the page carries over when you switch. The page bar has **First**, **Previous**, a page box, **Next** and **Last**; type a number in the page box and press Enter to jump. In Single page, the wheel, the touchpad or a click on the left or right half turns the page. In Scroll, use the wheel, touchpad, scrollbar or Page Up/Page Down. Left/Right move by page, Home and End go to the start and end, and Space advances one page or one screen. Ctrl+plus/minus (Command on macOS) or Ctrl+wheel zooms, and **Fit to window** or Ctrl+0 resets; drag an enlarged page to pan. F11 toggles full screen and Escape leaves it. The page is saved per edition.
+- **Manage files**: **Manage files…** in the details lists the comic's editions, cover and screenshots. Rename an edition to choose it by name when reading. Move an edition or a screenshot to another JM number; the reading position goes with the edition. **Replace…** sets a new cover image, or swaps an edition's ZIP and keeps its name and position. **Move to Recently Deleted** removes a file you don't need.
+- **Recently Deleted**: a whole comic or a single file you move to Recently Deleted goes to the `Recently Deleted` folder in the library. **Library → Recently Deleted…** restores it, with its details and reading positions. Close a comic's reader before moving it there.
+- **Library menu**: **Switch library…**, **Export to Excel…**, **Recently Deleted…** and **Show in folder**. Exported workbooks have cover thumbnails and filters, and their headers follow the interface language. Importing accepts English or Chinese headers, including the "JM号" and "JM number" headers of earlier versions.
+- **Language**: choose 中文 or English next to **Language** at the bottom right; the window reopens in that language. The choice is saved in the library.
+
+Everything in JMFolio works on your computer without going online; **Check for updates** only opens the releases page in your browser.
 
 ### Updating
 
