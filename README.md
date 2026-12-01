@@ -1,8 +1,8 @@
 # JMFolio
 
-*记得编号，就能找到。* · [English](#english)
+*记得车牌号号，就能找到。* · [English](#english)
 
-JMFolio 是一个本地漫画书库：给电脑里的漫画 ZIP 一个能搜索的家，导入导出 Excel 目录，粘贴作品页截图在本机识别信息，并记住每个版本读到哪一页。界面支持简体中文和英文，Windows、macOS、Linux 都能用。
+JMFolio 是一个本地JMcomic书库：给电脑里的本本 ZIP 一个能搜索的家，导入导出 Excel 目录，粘贴作品页截图在本机识别信息，并记住每个版本读到哪一页。界面支持简体中文和英文，Windows、macOS、Linux 都能用。
 
 ## 下载
 
