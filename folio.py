@@ -66,7 +66,10 @@ if not (AFTER_UPDATE or SWITCH_CHILD or SELF_TEST or SELF_TEST_CHILD):
 self_test_status = 0
 if SWITCH_CHILD or SELF_TEST:
     root.withdraw()
-root.title(tr("JM Library"))
+def window_title():
+    """The main window's title, which the taskbar shows too: the program's name first."""
+    return "JMFolio · "+tr("JM Library")
+root.title(window_title())
 root.geometry("1060x740")
 root.minsize(820,520)
 # The last library is remembered next to the program, so deleting the program folder
@@ -187,7 +190,7 @@ def open_library():
 library, library_lock, db, legacy = open_library()
 # A language chosen in this library wins over the system language.
 set_language(read_settings(library).get("language") or system_language())
-root.title(tr("JM Library"))
+root.title(window_title())
 if os.name == "nt":
     # OCR then reaches its language data by an ASCII-only relative path (listing_ocr.tessdata_dir).
     try:
@@ -4176,7 +4179,10 @@ JM_LOGIN,JM_TEST=0,1
 menubar.add_cascade(label="JM",menu=jm_menu)
 root.configure(menu=menubar)
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
-ttk.Label(header,text="JMFolio",font=("Georgia",26,"bold")).pack(side="left")
+# The name is set in Comic Sans MS where the system has it, as Windows and macOS do, else in the serif it had.
+heading_family="Comic Sans MS" if "Comic Sans MS" in tkfont.families() else "Georgia"
+heading=ttk.Label(header,text="JMFolio",font=(heading_family,26,"bold"))
+heading.pack(side="left")
 # Packed from the right, so the first button ends up rightmost.
 recognize_button=ttk.Button(header,text=tr("Recognize screenshot"),command=paste_screenshot)
 recognize_button.pack(side="right",padx=3)
@@ -4683,9 +4689,9 @@ def run_self_test():
         reply = json.loads(lines[0]) if lines else "The new window sent no reply."
         if reply is not None:
             raise RuntimeError(reply)
-        title = json.loads(lines[1]) if len(lines) > 1 else ""
-        if title != "JM书库":
-            raise RuntimeError(f"The new window did not open in Chinese: {title!r}")
+        language = json.loads(lines[1]) if len(lines) > 1 else ""
+        if language != "zh":
+            raise RuntimeError(f"The new window did not open in Chinese: {language!r}")
         return f"ready in Chinese; the new window exited with {child.returncode}"
 
     def manage_edition():
@@ -4843,7 +4849,7 @@ if SWITCH_CHILD:
 if SELF_TEST_CHILD:
     # Tell the self-test which language this window was built in.
     try:
-        sys.stdout.buffer.write(json.dumps(root.title()).encode("ascii") + b"\n")
+        sys.stdout.buffer.write(json.dumps(i18n.language).encode("ascii") + b"\n")
         sys.stdout.buffer.flush()
     except OSError:
         pass
