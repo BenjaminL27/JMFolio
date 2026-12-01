@@ -20,6 +20,8 @@ APP_DIR = Path(__file__).resolve().parent
 # The last library is remembered next to the program, so deleting the
 # program folder and the library leaves nothing behind.
 POINTER = APP_DIR / ".folio-library"
+# Earlier versions kept the pointer in the home folder.
+LEGACY_POINTER = Path.home() / ".folio-library"
 
 def requested_library():
     """Return a library folder named on the command line and whether creating it was confirmed."""
@@ -50,6 +52,8 @@ def open_library():
     chosen = folder is not None
     if not chosen:
         folder = read_pointer(POINTER)
+        if folder is None and LEGACY_POINTER != POINTER:
+            folder = read_pointer(LEGACY_POINTER)
     hint = folder
     while True:
         if folder is None:
@@ -76,12 +80,20 @@ def open_library():
                 messagebox.showerror("Could not open library", f"{folder}\n\n{error}", parent=root)
         hint, folder = folder, None
 
+def remember_library(folder):
+    """Save the pointer next to the app, then remove the one earlier versions left in the home folder."""
+    saved = read_pointer(POINTER) == folder or write_pointer(POINTER, folder)
+    if saved and LEGACY_POINTER != POINTER and LEGACY_POINTER.exists():
+        try:
+            LEGACY_POINTER.unlink()
+        except OSError:
+            pass
+
 library, db = open_library()
 inbox = library / "Inbox"
 books = library / "Books"
-if read_pointer(POINTER) != library:
-    write_pointer(POINTER, library)
-HEAD =["JM number","Clean title","Author","Cover","Tags","Tag coverage","Pages","Listed","Updated","Uploader","Listing title","Description","Work / series","Notes","Characters"]
+remember_library(library)
+HEAD = ["JM number","Clean title","Author","Cover","Tags","Tag coverage","Pages","Listed","Updated","Uploader","Listing title","Description","Work / series","Notes","Characters"]
 pool = ThreadPoolExecutor(max_workers=2)
 imports = ThreadPoolExecutor(max_workers=1)
 import_running = False
