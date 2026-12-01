@@ -1,3 +1,4 @@
+from datetime import datetime
 import json
 import sqlite3
 import tempfile
@@ -249,7 +250,8 @@ class LibraryFileTests(unittest.TestCase):
 
     def test_recently_deleted_lists_only_what_jmfolio_put_there(self):
         trash = self.folder / files.TRASH
-        for name, note_name, note in (("JM5-old", "entry.json", {"id": "JM5", "metadata": {"Clean title": "Old"}}),
+        for name, note_name, note in (("JM5-old", "entry.json", {"id": "JM5", "metadata": {"Clean title": "Old"},
+                                                                  "deleted": "not a time"}),
                                       ("JM6-x", "entry.json", {"id": "../JM6", "metadata": {}}),
                                       ("JM7-x", "file.json", {"id": "JM7", "kind": "edition", "name": "../escape.zip"})):
             (trash / name).mkdir(parents=True)
@@ -258,7 +260,8 @@ class LibraryFileTests(unittest.TestCase):
         (trash / "stray.txt").write_text("x", encoding="utf-8")
         [old] = files.trash_items(self.folder)
         self.assertEqual((old["kind"], old["id"], old["title"]), ("comic", "JM5", "Old"))
-        self.assertTrue(old["deleted"])
+        # A note without a usable time is dated by its file.
+        self.assertEqual(datetime.fromisoformat(old["deleted"]).year, datetime.now().year)
 
 
 if __name__ == "__main__":

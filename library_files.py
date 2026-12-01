@@ -8,6 +8,7 @@ Moving something to Recently Deleted gives it a folder of its own there, holding
 that says where they came from: entry.json for a whole comic, file.json for one file. Restoring reads
 the note and puts everything back, also into a comic that was added to the library again meanwhile.
 """
+from datetime import datetime
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -342,15 +343,19 @@ def trash_items(folder):
             if found is None:
                 continue
             kind, note = found
-            # Earlier versions did not note when something was deleted; the note was written then.
-            deleted = note.get("deleted") or timestamp((item / (COMIC_NOTE if kind == "comic" else FILE_NOTE)).stat().st_mtime)
+            deleted = note.get("deleted")
+            try:
+                datetime.fromisoformat(deleted)
+            except (TypeError, ValueError):
+                # Earlier versions did not note when something was deleted; the note was written then.
+                deleted = timestamp((item / (COMIC_NOTE if kind == "comic" else FILE_NOTE)).stat().st_mtime)
         except (OSError, ValueError):
             continue
         comic = kind == "comic"
         details = note.get("metadata") if comic and isinstance(note.get("metadata"), dict) else {}
         items.append({"path": item, "kind": kind, "id": note["id"], "name": note["id"] if comic else note["name"],
                       "title": str(details.get("Clean title", "") if comic else note.get("title", "")),
-                      "deleted": str(deleted)})
+                      "deleted": deleted})
     items.sort(key=lambda entry: entry["deleted"], reverse=True)
     return items
 

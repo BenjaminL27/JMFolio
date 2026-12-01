@@ -14,8 +14,8 @@ from i18n import LANGUAGES, field_for_header, field_name, set_language, system_l
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            library_file, open_catalog, read_pointer, read_settings, remove_abandoned_check_copies,
                            stored_path, timestamp, write_pointer, write_settings)
-from library_files import (SCREENSHOT, current_cover, edition_label, move_to_comic, rename_edition, replace_edition,
-                           trash_comic, trash_file)
+from library_files import (SCREENSHOT, TRASH, current_cover, edition_label, move_to_comic, rename_edition,
+                           replace_edition, restore, trash_comic, trash_file, trash_items)
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
@@ -1144,17 +1144,17 @@ def edit():
 
 def delete_entry(event=None):
     key = current()
-    if not key or import_running or root.grab_current() is not None:
+    if not key or import_running or switch_pending or root.grab_current() is not None:
         return "break"
     if any(entry == key for entry, _ in readers):
-        messagebox.showinfo(tr("Entry is open"), tr("Close its reader window before deleting the entry."), parent=root)
+        messagebox.showinfo(tr("Comic is open"), tr("Close its reader window before moving it to Recently Deleted."),
+                            parent=root)
         return "break"
     title = book(key).get("Clean title") or key
     label = key if title == key else f"{key} · {title}"
     if not messagebox.askyesno(
-        tr("Delete entry"),
-        tr("Remove {entry} from the catalog?\n\n"
-           "JMFolio will move its metadata and library files to Recently Deleted.", entry=label),
+        tr("Move to Recently Deleted"),
+        tr("Move {name} to Recently Deleted?\n\nYou can restore it later from Library → Recently Deleted.", name=label),
         parent=root,
         default="no",
     ):
@@ -1162,12 +1162,99 @@ def delete_entry(event=None):
     try:
         trash_comic(db, library, key)
     except (OSError, ValueError, sqlite3.Error) as error:
-        messagebox.showerror(tr("Could not delete entry"), str(error), parent=root)
+        messagebox.showerror(tr("Could not move to Recently Deleted"), str(error), parent=root)
         return "break"
     ocr_reviews.pop(key, None)
     refresh()
-    status.set(tr("Deleted {key} · files and metadata are in Recently Deleted", key=key))
+    status.set(tr("Moved {name} to Recently Deleted", name=label))
     return "break"
+
+
+def recently_deleted():
+    """What was moved to Recently Deleted, with a way to put it back."""
+    if import_running or switch_pending or root.grab_current() is not None:
+        return
+    window = tk.Toplevel(root)
+    window.title(tr("Recently Deleted"))
+    window.geometry("720x400")
+    window.minsize(520, 280)
+    window.transient(root)
+    actions = ttk.Frame(window, padding=(12, 0, 12, 12))
+    actions.pack(side="bottom", fill="x")
+    frame = ttk.Frame(window, padding=(12, 12, 12, 8))
+    frame.pack(fill="both", expand=True)
+    table = ttk.Treeview(frame, columns=("item", "kind", "deleted"), show="headings", selectmode="extended")
+    for column, label, width in (("item", tr("Item"), 400), ("kind", tr("Kind"), 110), ("deleted", tr("Deleted on"), 120)):
+        table.heading(column, text=label)
+        table.column(column, width=width, minwidth=80, stretch=column == "item")
+    scrollbar = ttk.Scrollbar(frame, command=table.yview)
+    table.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    table.pack(fill="both", expand=True)
+    empty = ttk.Label(frame, text=tr("Recently Deleted is empty."), style="Empty.TLabel", padding=12)
+    kinds = {"comic": tr("Comic"), "edition": tr("Edition"), "cover": tr("Cover"), "screenshot": tr("Screenshot")}
+    items = {}
+
+    def describe(item):
+        if item["kind"] == "comic":
+            return f"{item['id']} · {item['title']}" if item["title"] else item["id"]
+        return f"{item['id']} · {item['name']}"
+
+    def fill():
+        table.delete(*table.get_children())
+        items.clear()
+        for number, item in enumerate(trash_items(library)):
+            items[f"item{number}"] = item
+            table.insert("", "end", iid=f"item{number}",
+                         values=(describe(item), kinds[item["kind"]], local_date(item["deleted"])))
+        if items:
+            empty.place_forget()
+        else:
+            empty.place(in_=table, relx=0.5, rely=0.4, anchor="center")
+        update()
+
+    def update(*_):
+        restore_button.configure(state="normal" if table.selection() else "disabled")
+
+    def put_back():
+        # Comics first, so a file restored with its comic goes into the comic with its details.
+        chosen = sorted((items[iid] for iid in table.selection()), key=lambda item: item["kind"] != "comic")
+        restored = []
+        for item in chosen:
+            try:
+                restored.append(restore(db, library, item["path"]))
+            except (OSError, ValueError, sqlite3.Error) as error:
+                messagebox.showerror(tr("Could not restore"), f"{describe(item)}\n\n{error}", parent=window)
+                break
+        fill()
+        refresh()
+        if restored:
+            if tree.exists(restored[0]):
+                tree.selection_set(restored[0])
+                tree.see(restored[0])
+            status.set(tr("Restored {name}", name=describe(chosen[0])) if len(restored) == 1
+                       else tr("Restored {count} items", count=len(restored)))
+
+    def show():
+        chosen = table.selection()
+        if len(chosen) == 1:
+            reveal(items[chosen[0]]["path"])
+        else:
+            (library / TRASH).mkdir(exist_ok=True)
+            open_folder(library / TRASH)
+
+    restore_button = ttk.Button(actions, text=tr("Restore"), command=put_back)
+    restore_button.pack(side="left")
+    Tooltip(restore_button, lambda: "" if table.selection() else tr("Select what to restore first"))
+    ttk.Button(actions, text=tr("Show in folder"), command=show).pack(side="left", padx=6)
+    ttk.Button(actions, text=tr("Close"), command=window.destroy).pack(side="right")
+    table.bind("<<TreeviewSelect>>", update)
+    window.bind("<Escape>", lambda _: window.destroy())
+    fill()
+    try:
+        window.grab_set()
+    except tk.TclError:
+        pass
 
 
 def reveal(path):
@@ -2086,6 +2173,7 @@ def set_actions():
     busy = import_running or switch_pending
     library_menu.entryconfigure(MENU_SWITCH, state="disabled" if switch_pending else "normal")
     library_menu.entryconfigure(MENU_EXPORT, state="disabled" if busy else "normal")
+    library_menu.entryconfigure(MENU_TRASH, state="disabled" if busy else "normal")
     language_box.configure(state="disabled" if busy else "readonly")
     for button in import_buttons:
         button.configure(state="disabled" if busy else "normal")
@@ -2113,9 +2201,10 @@ menubar=tk.Menu(root)
 library_menu=tk.Menu(menubar,tearoff=False)
 library_menu.add_command(label=tr("Switch library…"),command=switch_library)
 library_menu.add_command(label=tr("Export to Excel…"),command=export)
+library_menu.add_command(label=tr("Recently Deleted…"),command=recently_deleted)
 library_menu.add_separator()
 library_menu.add_command(label=tr("Show in folder"),command=lambda:open_folder(library))
-MENU_SWITCH,MENU_EXPORT=0,1
+MENU_SWITCH,MENU_EXPORT,MENU_TRASH=0,1,2
 menubar.add_cascade(label=tr("Library"),menu=library_menu)
 root.configure(menu=menubar)
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
@@ -2150,7 +2239,7 @@ search_box.bind(f"<{MOD}-v>", paste_into_search)
 body=ttk.Frame(root,padding=14); body.pack(fill="both",expand=True)
 side=ttk.Frame(body,width=240,padding=8); side.pack(side="right",fill="y"); side.pack_propagate(False)
 selection_buttons=[]
-for action,func in [("Read",read),("Edit details…",edit),("Recognize screenshot again",recheck_screenshot),("Manage files…",manage_files),("Delete entry",delete_entry)]:
+for action,func in [("Read",read),("Edit details…",edit),("Recognize screenshot again",recheck_screenshot),("Manage files…",manage_files),("Move to Recently Deleted",delete_entry)]:
     button=ttk.Button(side,text=tr(action),command=func)
     button.pack(fill="x",pady=2)
     selection_buttons.append(button)
