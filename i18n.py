@@ -80,4 +80,9 @@ def field_name(field):
     return FIELD_ZH.get(field, field) if language == "zh" else field
 
 
+def variants(text):
+    """The text in every interface language, for reading back what either one wrote."""
+    return {text, ZH.get(text, text)}
+
+
 ZH = {}

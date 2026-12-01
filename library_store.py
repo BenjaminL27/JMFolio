@@ -9,6 +9,8 @@ import stat
 import tempfile
 import time
 
+from i18n import tr
+
 CATALOG = "catalog.sqlite"
 CHECK_PREFIX = "jmfolio-check-"
 # Library preferences, such as the interface language.
@@ -124,7 +126,7 @@ def validate_schema(db):
         columns = {row[1]: row[5] for row in db.execute(f"PRAGMA main.table_info({table})")}
         primary_key = {name: order for name, order in columns.items() if order}
         if not required.issubset(columns) or primary_key != key:
-            raise LibraryError("This catalog.sqlite does not have the JMFolio library structure.")
+            raise LibraryError(tr("This catalog.sqlite does not have the JMFolio library structure."))
 
 
 def inspect_catalog_file(path, mode):
@@ -139,7 +141,7 @@ def check_catalog(folder):
         source.seek(18)  # SQLite's file-format read/write versions are 2 for WAL.
         uses_wal = source.read(2) == b"\x02\x02"
     if not os.access(path, os.W_OK):
-        raise LibraryError("The library catalog is read-only.")
+        raise LibraryError(tr("The library catalog is read-only."))
     journal = path.with_name(CATALOG + "-journal")
     if not uses_wal:
         try:
@@ -228,7 +230,8 @@ def prepare_temp(folder):
         info = temp.lstat()
         reparse_point = os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
         if not stat.S_ISDIR(info.st_mode) or reparse_point:
-            raise LibraryError(f"{temp} must be a regular folder. Choose another library or move the conflicting item.")
+            raise LibraryError(tr("{path} must be a regular folder. Choose another library or move the conflicting item.",
+                                  path=temp))
         shutil.rmtree(temp)
     temp.mkdir()
     with tempfile.TemporaryFile(dir=temp):
@@ -251,7 +254,8 @@ class LibraryLock:
         try:
             handle = open(self.path, "a+b")
         except OSError as error:
-            raise LibraryError(f"JMFolio cannot write to this folder ({error.strerror or error}).") from error
+            raise LibraryError(tr("JMFolio cannot write to this folder ({reason}).",
+                                  reason=error.strerror or error)) from error
         try:
             if os.name == "nt":
                 import msvcrt
@@ -262,7 +266,7 @@ class LibraryLock:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except (PermissionError, BlockingIOError) as error:
             handle.close()
-            raise LibraryInUse("This library is already open in another JMFolio window.") from error
+            raise LibraryInUse(tr("This library is already open in another JMFolio window.")) from error
         except BaseException:
             handle.close()
             raise

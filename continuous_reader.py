@@ -4,6 +4,8 @@ from bisect import bisect_right
 
 from PIL import ImageTk
 
+from i18n import tr
+
 
 GAP = 12
 MIN_PAGE_HEIGHT = 120
@@ -153,7 +155,8 @@ class ContinuousReader:
             failed = index in self.failed
             item = self.canvas.create_text(
                 self.strip_width // 2, self.ends[index] + GAP // 2, anchor="n",
-                text=f"Page {index + 1} could not open" if failed else f"Loading page {index + 1}…",
+                text=(tr("Page {page} could not open", page=index + 1) if failed
+                      else tr("Loading page {page}…", page=index + 1)),
                 fill="#e4e6e6", tags=("continuous",),
             )
             self.drawn[index] = (item, None)
@@ -176,7 +179,7 @@ class ContinuousReader:
                 photo = ImageTk.PhotoImage(image, master=self.window)
             except Exception:
                 self.failed.add(index)
-                self.canvas.itemconfigure(item, text=f"Page {index + 1} could not open")
+                self.canvas.itemconfigure(item, text=tr("Page {page} could not open", page=index + 1))
                 continue
             old_height = self.page_height(index)
             self.sizes[index] = source_size

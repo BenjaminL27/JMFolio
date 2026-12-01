@@ -14,7 +14,8 @@ import unicodedata
 
 from PIL import Image, ImageOps
 
-from app_paths import resource_dir
+from app_paths import FROZEN, resource_dir
+from i18n import tr
 
 JM = re.compile(r"(?<![A-Z0-9])J\s*M\s*[-:：#]?\s*([0-9]{3,12})(?![0-9])", re.I)
 CJK = r"\u3040-\u30ff\u3400-\u9fff"
@@ -458,12 +459,12 @@ def verify_authors(image, ocr, regions, title, heading):
         boxes.append(crop)
     if values:
         return Candidate("、".join(dict.fromkeys(values)), enclosing(boxes), verified,
-                         "" if verified else "The author readings differ or a name could not be verified.")
+                         "" if verified else tr("The author readings differ or a name could not be verified."))
     inferred = re.match(r"\[[^\]]*\(([^)]+)\)", title)
     if inferred and re.search(r"\w", inferred[1]):
-        return Candidate(inferred[1].strip(), heading, False, "Suggested from the title.")
+        return Candidate(inferred[1].strip(), heading, False, tr("Suggested from the title."))
     if boxes:
-        return Candidate("", enclosing(boxes), False, "The author text could not be read.")
+        return Candidate("", enclosing(boxes), False, tr("The author text could not be read."))
 
 
 def in_box(word, box):
@@ -498,7 +499,7 @@ def verify_tags(image, ocr, region, words):
             verified &= match
         else:
             verified = False
-            uncertain.append("unreadable chip")
+            uncertain.append(tr("unreadable chip"))
     if chips:
         # Every remaining OCR word in the tag area must belong to a detected chip
         # or a control. This catches borderless and partially clipped rows.
@@ -507,7 +508,7 @@ def verify_tags(image, ocr, region, words):
         extras = literal_tags(block_text(outside))
         if extras:
             verified = False
-            uncertain.append("unmatched text")
+            uncertain.append(tr("unmatched text"))
         if not tags or extras or uncertain:
             second = read_value(block_text(ocr.read(image, crop, 6)), "Tags")
             # Prefer a complete, ordered block when a row lacks identifiable borders.
@@ -521,7 +522,7 @@ def verify_tags(image, ocr, region, words):
         second = read_value(block_text(ocr.read(image, crop, 6)), "Tags")
         controls += [match[0] for match in TAG_CONTROL.finditer(tidy(second))]
         tags = literal_tags(second or first)
-        uncertain.append("tag boundaries could not be verified")
+        uncertain.append(tr("tag boundaries could not be verified"))
     expanded = any(EXPANDED.search(control) for control in controls)
     collapsed = any(not EXPANDED.search(control) for control in controls)
     at_edge = crop[3] == image.height or any(chip[2] >= image.width - 2 for chip in chips)
@@ -529,8 +530,8 @@ def verify_tags(image, ocr, region, words):
     verified &= not (collapsed and expanded)
     note = "; ".join(dict.fromkeys(uncertain))
     return Candidate("、".join(dict.fromkeys(tags)), crop, verified and bool(tags),
-                     f"Check the tag crop ({note})." if note else
-                     ("The tag readings differ." if not verified else ""), coverage)
+                     tr("Check the tag crop ({note}).", note=note) if note else
+                     (tr("The tag readings differ.") if not verified else ""), coverage)
 
 
 def verify_listing_metadata(picture, bounds):
@@ -539,7 +540,9 @@ def verify_listing_metadata(picture, bounds):
     heading = (0, 0, picture.width, bounds[1]) if bounds and bounds[1] > 0 else full
     with LocalOCR() as ocr:
         if not ocr.available:
-            return Listing(frozenset(), {}, {}, "OCR is unavailable. Run Start JMFolio.cmd to install it.")
+            return Listing(frozenset(), {}, {}, (
+                tr("OCR is unavailable in this copy of JMFolio. Download it again from the releases page.")
+                if FROZEN else tr("OCR is unavailable. Run Start JMFolio.cmd to install it.")))
         scanned = ocr.read(picture, full, 11)
         details = ocr.read(picture, detail, 11) if detail != full else scanned
         body = block_text(details) or block_text(scanned)
@@ -560,15 +563,15 @@ def verify_listing_metadata(picture, bounds):
                 candidate = verify_tags(picture, ocr, source[0], scanned if use_full else details)
             elif source:
                 candidate = Candidate("", enclosing([item[0] for item in source]), False,
-                                      "Multiple tag sections were found. Check the listing.")
+                                      tr("Multiple tag sections were found. Check the listing."))
             else:
                 candidate = None
             if candidate is not None:
                 candidates[field] = candidate
         if not bounds and not ({"Pages", "Listed", "Uploader"} & fields.keys()) and "Author" not in candidates:
-            warning = "Confirm the JM number for this screenshot."
+            warning = tr("Confirm the JM number for this screenshot.")
         else:
             warning = ""
         if not scanned and not details:
-            warning = "OCR could not read this screenshot."
+            warning = tr("OCR could not read this screenshot.")
         return Listing(numbers, fields, candidates, warning)
