@@ -12,12 +12,18 @@ from dialogs import Tooltip, ask_number, ask_text, explain_library
 import i18n
 from i18n import LANGUAGES, field_for_header, field_name, set_language, system_language, tr, variants
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
-                           library_file, open_catalog, read_pointer, read_settings, remove_abandoned_check_copies,
-                           stored_path, timestamp, write_pointer, write_settings)
+                           install_note, library_file, open_catalog, read_pointer, read_settings,
+                           remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_settings)
 from library_files import (SCREENSHOT, TRASH, current_cover, edition_label, edition_path, free_path, move_to_comic,
-                           rename_edition, replace_edition, restore, trash_comic, trash_file, trash_items)
-from listing_ocr import comparable, verify_listing_metadata
+                           pack_pages, rename_edition, replace_edition, restore, trash_comic, trash_file, trash_items)
+from listing_ocr import clean_title, comparable, verify_listing_metadata
+import components
 import updater
+
+# The JM interface, from the newest working component in the program folder or the copy built in.
+# Nothing goes online until the user searches in JM mode, downloads, logs in or tests the connection.
+jm_source, jm_component = components.load()
+JM = jm_source.Source()
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
 
@@ -732,8 +738,9 @@ def import_catalog_cover(key, illustration):
                 return
         replace_cover_image(key, image, previous)
 
-def apply_import(path,prepared,confirmed=None):
-    """Write a prepared file into the library. confirmed is a JM number settled in the import preview."""
+def apply_import(path,prepared,confirmed=None,details=None):
+    """Write a prepared file into the library. confirmed is a JM number settled in the import preview.
+    details are catalog fields from JMComic: they fill the comic's empty fields in the same transaction."""
     extension=path.suffix.lower()
     key=confirmed or canon(path.stem)
     if extension==".xlsx":
@@ -769,10 +776,13 @@ def apply_import(path,prepared,confirmed=None):
         destination = known or directory(key) / (fingerprint + ".zip")
         if os.path.lexists(destination) and (not destination.is_file() or digest(destination) != fingerprint):
             destination = free_path(destination.parent, destination.name)
+        note = None
         with db:
-            save(key, book(key))
+            save(key, fill_details(book(key), details) if details else book(key))
             if not destination.is_file():
                 destination.parent.mkdir(parents=True, exist_ok=True)
+                # Should JMFolio stop before the catalog is saved, the next start removes the new ZIP.
+                note = install_note(library, key, fingerprint, stored_path(library, destination))
                 staged.replace(destination)
                 installed = destination
             db.execute("INSERT INTO editions(id,hash,path,pages) VALUES(?,?,?,?) ON CONFLICT(id,hash) DO UPDATE SET path=excluded.path,pages=excluded.pages",
@@ -781,6 +791,8 @@ def apply_import(path,prepared,confirmed=None):
                 touch(key)
             if cover and not db.execute("SELECT cover FROM books WHERE id=?", (key,)).fetchone()[0]:
                 thumb(key, cover)
+        if note is not None:
+            note.unlink(missing_ok=True)
     except Exception:
         if installed is not None:
             installed.unlink(missing_ok=True)
@@ -932,7 +944,8 @@ class ImportPreview:
         self.update_buttons()
         accept_drops(window)
 
-    def add(self,paths):
+    def add(self,paths,key=None):
+        """List paths and read them. key is the JM number of a comic the ZIPs are meant for."""
         if self.window is None or not self.window.winfo_exists():
             self.build()
         known={row["path"] for row in self.rows.values()}
@@ -943,7 +956,7 @@ class ImportPreview:
             iid=f"row{len(self.order)}"
             supported=path.suffix.lower() in self.IMPORTABLE and not path.is_dir()
             self.rows[iid]={"path":path,"state":"reading" if supported else "unsupported","checked":False,
-                            "key":"","prepared":None,"result":"","detail":""}
+                            "key":"","prepared":None,"result":"","detail":"","for":key}
             self.order.append(iid)
             self.table.insert("","end",iid=iid,values=self.values(iid))
             if supported:
@@ -1008,7 +1021,7 @@ class ImportPreview:
                 row.update(result=tr("Excel · {count} rows",count=len(prepared)),state="ready",checked=True)
             elif extension==".zip":
                 row["result"]=tr("ZIP · {pages} pages",pages=len(prepared[0]))
-                self.settle(iid,canon(path.stem))
+                self.settle(iid,row.get("for") or canon(path.stem))
             else:
                 listing=prepared[2]
                 title=listing.fields.get("Clean title") or listing.fields.get("Listing title") or ""
@@ -1136,20 +1149,25 @@ class ImportPreview:
         self.window=None
 
 preview=ImportPreview()
-def export():
+def export(keys=None):
+    """Save the catalog, or only the comics in keys, as an Excel workbook."""
     name=filedialog.asksaveasfilename(defaultextension=".xlsx",initialfile=tr("Comic catalog.xlsx"))
     if not name: return
     target=Path(name)
     try:
-        write_workbook(target)
+        write_workbook(target,keys)
     except (OSError,ValueError) as error:
         messagebox.showerror(tr("Export failed"),str(error),parent=root)
         return
     status.set(tr("Exported {name}",name=target.name))
-def write_workbook(target):
+def write_workbook(target,keys=None):
     # Headers and tag coverage follow the interface language; importing reads either language.
     w=Workbook(); s=w.active; s.title=tr("Catalog"); s.append([field_name(k) for k in HEAD])
-    for n,(key,m,cover) in enumerate(db.execute("SELECT id,meta,cover FROM books ORDER BY id"),2):
+    rows=db.execute("SELECT id,meta,cover FROM books ORDER BY id").fetchall()
+    if keys is not None:
+        wanted=set(keys)
+        rows=[row for row in rows if row[0] in wanted]
+    for n,(key,m,cover) in enumerate(rows,2):
         data=json.loads(m); data["JM number"]=key
         if "Tag coverage" in data: data["Tag coverage"]=coverage_label(data["Tag coverage"])
         s.append([data.get(k,"") for k in HEAD])
@@ -1172,31 +1190,58 @@ def write_workbook(target):
             pending.unlink(missing_ok=True)
         w.close()
 def current():
+    """The library comic when exactly one is selected."""
     sel=tree.selection()
-    return sel[0] if sel else None
+    return sel[0] if len(sel)==1 and not sel[0].startswith("jm:") else None
+def selected_keys():
+    """The selected library comics; JM search results are not among them."""
+    return [item for item in tree.selection() if not item.startswith("jm:")]
 def refresh(*_):
-    old=current(); tree.delete(*tree.get_children())
+    if search_mode.get()=="jm":
+        # In JM mode the list shows search results, which change only when the search runs.
+        show_jm_results()
+        return
+    old=selected_keys(); tree.delete(*tree.get_children())
     q=query.get().strip().casefold()
     sort_data.clear()
-    for key,m,count,rowid,added,updated,read_at in db.execute(
-            "SELECT b.id,b.meta,count(e.hash),b.rowid,b.added,b.updated,max(e.read_at) FROM books b "
+    for key,m,rowid,added,updated,read_at in db.execute(
+            "SELECT b.id,b.meta,b.rowid,b.added,b.updated,max(e.read_at) FROM books b "
             "LEFT JOIN editions e ON b.id=e.id GROUP BY b.id ORDER BY b.id"):
         data=json.loads(m)
         if q not in (key+" "+" ".join(map(str,data.values()))).casefold(): continue
-        tree.insert("","end",iid=key,values=(key,data.get("Clean title") or key,data.get("Author",""),tr("Ready") if count else tr("No file")))
+        tree.insert("","end",iid=key,values=(key,data.get("Clean title") or key,data.get("Author",""),row_status(key)))
         sort_data[key]={"added":added,"updated":updated,"read":read_at,"rowid":rowid}
-    if old and tree.exists(old): tree.selection_set(old)
+    keep=[key for key in old if tree.exists(key)]
+    if keep: tree.selection_set(keep)
     sort_catalog()
     status.set(tr("Library “{name}” · {count} comics",name=library.name,count=len(tree.get_children()))); detail()
     show_empty_state()
 def show_empty_state():
-    """Say what to do when the list is empty, either because the library is or because of the search."""
+    """Say what to do when the list is empty: the library is, the search found nothing, or JM mode waits for a search."""
+    jm_hint.place_forget()
     if tree.get_children():
         empty_label.place_forget()
         return
     text=query.get().strip()
-    if text:
+    if search_mode.get()=="jm":
+        if jm_results["busy"]:
+            message=tr("Searching JMComic for “{text}”…",text=jm_results["text"])
+        elif jm_results["error"]:
+            message=jm_results["error"]
+            if jm_results["login"] and not JM.user:
+                jm_hint.configure(text=tr("Log in to JMComic…"),command=log_in)
+                jm_hint.place(in_=tree,relx=0.5,rely=0.55,anchor="center")
+        elif jm_results["text"]:
+            message=tr("Nothing on JMComic matches “{text}”.",text=jm_results["text"])
+        else:
+            message=tr("Type a JM number or keywords and press Enter to search JMComic.")
+    elif text:
         message=tr("Nothing in your library matches “{text}”.",text=text)
+        number=canon(text)
+        if number:
+            # A whole JM number that is not in the library may be on JMComic.
+            jm_hint.configure(text=tr("Search JMComic for {key}",key=number),command=lambda:search_jm_for(number))
+            jm_hint.place(in_=tree,relx=0.5,rely=0.55,anchor="center")
     elif DROPS:
         message=tr("Your library is empty. Drag ZIPs, an Excel catalog or listing screenshots here, or click Import files….")
     else:
@@ -1204,6 +1249,19 @@ def show_empty_state():
     empty_label.configure(text=message)
     empty_label.place(in_=tree,relx=0.5,rely=0.4,anchor="center")
 def detail(*_):
+    result=next((item for item in tree.selection() if item.startswith("jm:")),None)
+    keys=selected_keys()
+    if result is not None:
+        show_panel(result_panel)
+        set_actions()
+        show_result_detail(result[3:])
+        return
+    if len(keys)>1:
+        show_panel(multi_panel)
+        set_actions()
+        show_multi_detail(keys)
+        return
+    show_panel(single_panel)
     key=current()
     cover_label.config(image="",text=""); cover_label.image=None
     details.set("")
@@ -1257,6 +1315,11 @@ def delete_entry(event=None):
         messagebox.showinfo(tr("Comic is open"), tr("Close its reader window before moving it to Recently Deleted."),
                             parent=root)
         return "break"
+    if downloads.state(key) in ("waiting", "running"):
+        messagebox.showinfo(tr("Download in progress"),
+                            tr("Cancel the download of {key} first; otherwise it comes back when the download finishes.", key=key),
+                            parent=root)
+        return "break"
     title = book(key).get("Clean title") or key
     label = key if title == key else f"{key} · {title}"
     if not messagebox.askyesno(
@@ -1275,6 +1338,48 @@ def delete_entry(event=None):
     refresh()
     status.set(tr("Moved {name} to Recently Deleted", name=label))
     return "break"
+
+
+def delete_entries(keys):
+    """Move several comics to Recently Deleted after one confirmation, and report what happened."""
+    if not keys or import_running or switch_pending or root.grab_current() is not None:
+        return
+    queued = [key for key in keys if downloads.state(key) in ("waiting", "running")]
+    if queued:
+        messagebox.showinfo(tr("Download in progress"), tr("Cancel the downloads of {keys} first; otherwise they come back "
+                                                           "when the downloads finish.", keys=", ".join(queued[:8])), parent=root)
+        return
+    open_ = [key for key in keys if any(entry == key for entry, _ in readers)]
+    if open_:
+        messagebox.showinfo(tr("Comic is open"), tr("Close the reader windows of {keys} first.", keys=", ".join(open_[:8])),
+                            parent=root)
+        return
+    listed = ", ".join(keys[:10]) + ("…" if len(keys) > 10 else "")
+    if not messagebox.askyesno(tr("Move to Recently Deleted"),
+                               tr("Move {count} comics to Recently Deleted?\n{keys}\n\nYou can restore them later from "
+                                  "Library → Recently Deleted.", count=len(keys), keys=listed), parent=root, default="no"):
+        return
+    moved, failed = [], []
+    for key in keys:
+        try:
+            trash_comic(db, library, key)
+            ocr_reviews.pop(key, None)
+            moved.append(key)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            failed.append(f"{key}: {error}")
+    refresh()
+    status.set(tr("Moved {count} comics to Recently Deleted", count=len(moved))
+               + (" · " + tr("{count} could not be moved", count=len(failed)) if failed else ""))
+    if failed:
+        messagebox.showerror(tr("Could not move to Recently Deleted"), "\n".join(failed[:12]), parent=root)
+
+
+def delete_selection(event=None):
+    keys = selected_keys()
+    if len(keys) > 1:
+        delete_entries(keys)
+        return "break"
+    return delete_entry(event)
 
 
 def recently_deleted():
@@ -1694,6 +1799,262 @@ def manage_files():
     window.protocol("WM_DELETE_WINDOW", close)
     fill()
     regrab()
+
+# JM: details, downloads and login. jm_source is the only code that talks to JMComic.
+def catalog_fields(details, pages=None):
+    """Catalog fields for what JMComic says about a comic."""
+    title=details.get("title","")
+    fields={"Listing title":title,"Clean title":clean_title(title) or title,
+            "Author":"、".join(details.get("authors") or []),"Tags":"、".join(details.get("tags") or []),
+            "Work / series":"、".join(details.get("works") or []),"Characters":"、".join(details.get("actors") or []),
+            "Listed":details.get("published",""),"Updated":details.get("updated",""),"Description":details.get("description","")}
+    if pages:
+        fields["Pages"]=str(pages)
+    fields={field:value for field,value in fields.items() if value}
+    if "Tags" in fields:
+        # JMComic gives the whole tag list.
+        fields["Tag coverage"]="Full"
+    return fields
+
+def fill_details(saved, fields):
+    """saved with its empty fields filled from fields; what the user entered stays."""
+    merged=dict(saved)
+    for field,value in fields.items():
+        if field!="Tag coverage" and not merged.get(field):
+            merged[field]=value
+            if field=="Tags" and "Tag coverage" in fields:
+                merged["Tag coverage"]=fields["Tag coverage"]
+    return merged
+
+def jm_message(error):
+    """What to tell the user about an error from JMComic."""
+    if isinstance(error,jm_source.NotFound):
+        return (tr("JMComic has no comic with this JM number, or this account may not see it.") if JM.user else
+                tr("JMComic has no comic with this JM number, or only logged-in accounts can see it."))
+    if isinstance(error,jm_source.LoginFailed):
+        return tr("The account name or password was not accepted.")
+    if isinstance(error,jm_source.Cancelled):
+        return tr("Canceled")
+    if isinstance(error,jm_source.Incomplete):
+        return tr("Some pages could not be downloaded. Try again later.")
+    if isinstance(error,jm_source.Unreachable):
+        return tr("Could not reach the site. Check the network and try again.")
+    if isinstance(error,jm_source.Unavailable):
+        return tr("JM features need the jmcomic package, which could not be loaded: {reason}",reason=error)
+    return str(error)
+
+# Which comics have an edition ZIP on disk, looked up again only when the catalog has changed:
+# the list refreshes on every keystroke in the search box.
+availability={"changes":None,"keys":{}}
+def readable():
+    if availability["changes"]!=db.total_changes:
+        found={}
+        for key,stored in db.execute("SELECT id,path FROM editions"):
+            found[key]=found.get(key) or library_file(library,stored).is_file()
+        availability.update(changes=db.total_changes,keys=found)
+    return availability["keys"]
+
+def forget_readable():
+    """For file changes the catalog does not see."""
+    availability["changes"]=None
+
+class Downloads:
+    """Comics waiting to be downloaded, one at a time, into the library that was open when they were queued."""
+
+    def __init__(self):
+        self.tasks={}
+        self.order=[]
+        self.current=None
+        self.control=None
+        # Set while JMFolio waits for the running download to stop before it closes or switches.
+        self.stopping=False
+        # Why the queue stopped: the site cannot be reached or the disk is full. Retry failed continues.
+        self.paused=""
+        self.summary={"added":[],"failed":[]}
+
+    def state(self,key):
+        task=self.tasks.get(key)
+        return task["state"] if task else None
+
+    def waiting(self):
+        return [key for key in self.order if self.tasks[key]["state"]=="waiting"]
+
+    def busy(self):
+        return self.current is not None or bool(self.waiting())
+
+    def add(self,keys):
+        """Queue keys. Comics that can be read already, and those queued or downloading, are skipped.
+        Returns how many were queued."""
+        if self.stopping:
+            return 0
+        queued=0
+        for key in keys:
+            if readable().get(key) or self.state(key) in ("waiting","running"):
+                continue
+            self.tasks[key]={"key":key,"state":"waiting","progress":None,"error":""}
+            if key in self.order:
+                self.order.remove(key)
+            self.order.append(key)
+            queued+=1
+        if queued:
+            self.paused=""
+        self.start_next()
+        show_downloads()
+        return queued
+
+    def start_next(self):
+        if self.current is not None or switch_pending or self.stopping or self.paused:
+            return
+        waiting=self.waiting()
+        if not waiting:
+            return
+        key=waiting[0]
+        task=self.tasks[key]
+        task.update(state="running",progress=None,error="")
+        self.current=key
+        self.control=jm_source.new_control()
+        folder=Path(tempfile.mkdtemp(prefix=f"jm-{key}-",dir=temp_dir))
+        result={}
+        def work():
+            try:
+                details,pages=JM.download(key[2:],folder/"pages",control=self.control,
+                                          progress=lambda chapter,chapters,count:task.__setitem__("progress",(chapter,chapters,count)))
+                archive=pack_pages(pages,folder/f"{key}.zip")
+                result.update(details=details,zip=archive,prepared=prepare_import(archive),pages=len(pages))
+            except Exception as error:
+                result["error"]=error
+        worker=threading.Thread(target=work,daemon=True)
+        worker.start()
+        def finish():
+            if worker.is_alive():
+                show_downloads()
+                root.after(200,finish)
+                return
+            self.current=None
+            self.control=None
+            try:
+                if "error" in result:
+                    raise result["error"]
+                # The comic is saved with its details only now, after every page arrived.
+                apply_import(result["zip"],result["prepared"],confirmed=key,
+                             details=catalog_fields(result["details"],result["pages"]))
+                task["state"]="done"
+                self.summary["added"].append(key)
+            except jm_source.Cancelled:
+                task["state"]="cancelled"
+            except Exception as error:
+                task.update(state="failed",error=jm_message(error))
+                self.summary["failed"].append(key)
+                if isinstance(error,(jm_source.Unreachable,OSError)):
+                    # The next comics would fail the same way: wait until the user retries.
+                    self.paused=task["error"]
+            finally:
+                shutil.rmtree(folder,ignore_errors=True)
+            refresh()
+            self.start_next()
+            if not self.busy() or self.paused:
+                self.report()
+            show_downloads()
+        root.after(200,finish)
+
+    def report(self):
+        added,failed=self.summary["added"],self.summary["failed"]
+        if not added and not failed:
+            return
+        text=tr("Downloads finished: {added} added, {failed} failed",added=len(added),failed=len(failed))
+        if self.paused:
+            text=tr("Downloads paused: {error} · Retry failed downloads continues them",error=self.paused)
+        if failed:
+            text+=" · "+tr("Failed: {keys}",keys=", ".join(failed[:8])+("…" if len(failed)>8 else ""))
+        status.set(text)
+        self.summary={"added":[],"failed":[]}
+
+    def cancel(self,key):
+        task=self.tasks.get(key)
+        if task and task["state"]=="waiting":
+            task["state"]="cancelled"
+        elif task and task["state"]=="running" and self.control is not None:
+            self.control.cancel()
+        show_downloads()
+
+    def cancel_waiting(self):
+        for key in self.waiting():
+            self.tasks[key]["state"]="cancelled"
+        self.paused=""
+        show_downloads()
+
+    def cancel_all(self):
+        self.cancel_waiting()
+        if self.control is not None:
+            self.control.cancel()
+
+    def retry_failed(self):
+        """Queue the failed comics again, and continue a paused queue."""
+        self.paused=""
+        self.add([key for key in self.order if self.tasks[key]["state"]=="failed"])
+
+downloads=Downloads()
+
+def row_status(key):
+    """The status column of a library comic."""
+    state=downloads.state(key)
+    if state=="running":
+        return tr("Downloading…")
+    if state=="waiting":
+        return tr("Waiting to download")
+    if readable().get(key):
+        return tr("Ready")
+    return tr("Download failed") if state=="failed" else tr("No file")
+
+def show_downloads():
+    """The running download next to the status bar, its row and the selected comic's details."""
+    waiting=len(downloads.waiting())
+    if downloads.current is not None:
+        task=downloads.tasks[downloads.current]
+        chapter,chapters,count=task["progress"] or (0,0,0)
+        text=tr("Downloading {key} · chapter {chapter} of {chapters} · {pages} pages",key=downloads.current,
+                chapter=chapter,chapters=chapters or "…",pages=count)
+        download_status.set(text+(" · "+tr("{count} waiting",count=waiting) if waiting else ""))
+    elif downloads.paused and waiting:
+        download_status.set(tr("Downloads paused · {count} waiting",count=waiting))
+    else:
+        download_status.set("")
+    for key in downloads.tasks:
+        if search_mode.get()=="library" and tree.exists(key):
+            tree.set(key,"Status",row_status(key))
+        elif search_mode.get()=="jm" and tree.exists("jm:"+key[2:]):
+            tree.set("jm:"+key[2:],"Status",result_status(key))
+    update_download_panel()
+
+def finish_downloads(then):
+    """Before quitting or switching: offer to cancel the downloads of this library, wait for the running
+    one to stop, then run then(). Returns False when the user keeps them, or is already waiting."""
+    if downloads.stopping:
+        return False
+    if not downloads.busy():
+        then()
+        return True
+    count=len(downloads.waiting())+(downloads.current is not None)
+    if not messagebox.askyesno(tr("Downloads in progress"),tr("{count} comics are still downloading or waiting. Cancel them and continue?",
+                                                               count=count),parent=root,default="no"):
+        return False
+    downloads.stopping=True
+    downloads.cancel_all()
+    status.set(tr("Stopping the download…"))
+    def wait():
+        if downloads.current is not None:
+            root.after(100,wait)
+            return
+        downloads.stopping=False
+        then()
+    wait()
+    return True
+
+def import_zip_for(key):
+    """Import a ZIP as an edition of key, through the Import preview."""
+    path=filedialog.askopenfilename(parent=root,title=tr("Choose the ZIP of {key}",key=key),filetypes=[("ZIP","*.zip")])
+    if path:
+        preview.add([path],key=key)
 
 def read():
     key=current()
@@ -2173,7 +2534,8 @@ def switch_library():
     create = not is_library(target)
     if create and not confirm_new_library(target):
         return
-    reopen(target, create, tr("Opening {path}…", path=target), tr("Could not switch libraries"))
+    # The download queue belongs to this library.
+    finish_downloads(lambda: reopen(target, create, tr("Opening {path}…", path=target), tr("Could not switch libraries")))
 
 def reopen(target, create, progress, failure_title, undo=None):
     """Open target in a new JMFolio window and close this one once that window reports a
@@ -2253,23 +2615,28 @@ def change_language(_=None):
         messagebox.showinfo(tr("Import in progress"),
                             tr("Wait for the current import to finish before changing the language."), parent=root)
         return
-    settings = read_settings(library)
-    try:
-        write_settings(library, {**settings, "language": code})
-    except OSError as error:
-        language_choice.set(LANGUAGES[current_language])
-        messagebox.showerror(tr("Could not change the language"), str(error), parent=root)
-        return
 
-    def undo():
-        language_choice.set(LANGUAGES[current_language])
+    def switch():
+        settings = read_settings(library)
         try:
-            write_settings(library, settings)
-        except OSError:
-            pass
+            write_settings(library, {**settings, "language": code})
+        except OSError as error:
+            language_choice.set(LANGUAGES[current_language])
+            messagebox.showerror(tr("Could not change the language"), str(error), parent=root)
+            return
 
-    reopen(library, False, tr("Switching to {language}…", language=LANGUAGES[code]),
-           tr("Could not change the language"), undo)
+        def undo():
+            language_choice.set(LANGUAGES[current_language])
+            try:
+                write_settings(library, settings)
+            except OSError:
+                pass
+
+        reopen(library, False, tr("Switching to {language}…", language=LANGUAGES[code]),
+               tr("Could not change the language"), undo)
+
+    if not finish_downloads(switch):
+        language_choice.set(LANGUAGES[current_language])
 
 def open_folder(path):
     try:
@@ -2279,6 +2646,384 @@ def open_folder(path):
             subprocess.Popen(["open" if sys.platform=="darwin" else "xdg-open",str(path)])
     except OSError as error:
         messagebox.showerror(tr("Could not open folder"),str(error),parent=root)
+
+# The JM side of the search bar and the details. JM mode lists search results in place of the library.
+jm_results={"text":"","items":[],"total":0,"page":0,"busy":False,"error":"","login":False,"details":{}}
+looking_up=set()
+
+def in_library(key):
+    return db.execute("SELECT 1 FROM books WHERE id=?",(key,)).fetchone() is not None
+
+def result_status(key):
+    """The status column of a JM search result."""
+    state=downloads.state(key)
+    if state=="running":
+        return tr("Downloading…")
+    if state=="waiting":
+        return tr("Waiting to download")
+    if in_library(key):
+        return tr("In library")
+    return tr("Download failed") if state=="failed" else tr("On JMComic")
+
+def set_search_mode():
+    jm=search_mode.get()=="jm"
+    search_label.configure(text=tr("Search JMComic: JM number or keywords, then Enter") if jm else
+                           tr("Search library: title, author, tag, JM number"))
+    sort_box.configure(state="disabled" if jm else "readonly")
+    if jm:
+        result_bar.pack(side="top",fill="x",pady=(0,6),before=scroll)
+    else:
+        result_bar.pack_forget()
+    refresh()
+    search_box.focus_set()
+
+def search_jm_for(key):
+    """From the library's empty list: search JMComic for a whole JM number."""
+    search_mode.set("jm")
+    query.set(key)
+    set_search_mode()
+    run_jm_search()
+
+def go_to_library(key=None):
+    """Back to the whole library, with key selected when it is given."""
+    search_mode.set("library")
+    query.set("")
+    set_search_mode()
+    if key and tree.exists(key):
+        tree.selection_set(key)
+        tree.focus(key)
+        tree.see(key)
+
+def run_jm_search(event=None,more=False):
+    """Search JMComic for what is in the search box: a whole JM number looks the comic up, anything else is a keyword."""
+    if search_mode.get()!="jm" or jm_results["busy"]:
+        return "break"
+    text=jm_results["text"] if more else query.get().strip()
+    if not text:
+        return "break"
+    if not more:
+        jm_results.update(text=text,items=[],total=0,page=0,error="",login=False)
+    page=jm_results["page"]+1
+    number=canon(text)
+    jm_results["busy"]=True
+    show_jm_results()
+    def work():
+        if number and not more:
+            found=JM.lookup(number[2:])
+            return [{"number":found["number"],"title":found["title"],"author":"、".join(found["authors"]),"category":""}],1,{found["number"]:found}
+        items,total=JM.search(text,page)
+        return items,total,{}
+    future=pool.submit(work)
+    def finish():
+        if not future.done():
+            root.after(100,finish)
+            return
+        jm_results["busy"]=False
+        try:
+            items,total,found=future.result()
+        except Exception as error:
+            jm_results["error"]=jm_message(error)
+            # A comic only accounts may see: the empty list offers to log in and search again.
+            jm_results["login"]=isinstance(error,jm_source.NotFound) and not JM.user
+        else:
+            known={item["number"] for item in jm_results["items"]}
+            jm_results["items"]+=[item for item in items if item["number"] not in known]
+            jm_results.update(total=total,page=page)
+            jm_results["details"].update(found)
+        show_jm_results()
+    root.after(100,finish)
+    return "break"
+
+def show_jm_results():
+    # More results are added below the ones shown, which keep their place and selection.
+    rows=["jm:"+item["number"] for item in jm_results["items"]]
+    shown_rows=list(tree.get_children())
+    if shown_rows!=rows[:len(shown_rows)]:
+        tree.delete(*shown_rows)
+        shown_rows=[]
+    for item in jm_results["items"][len(shown_rows):]:
+        tree.insert("","end",iid="jm:"+item["number"],values=("JM"+item["number"],item["title"],item["author"],""))
+    for item in jm_results["items"]:
+        tree.set("jm:"+item["number"],"Status",result_status("JM"+item["number"]))
+    shown=len(jm_results["items"])
+    if jm_results["busy"]:
+        result_text.set(tr("Searching JMComic for “{text}”…",text=jm_results["text"]))
+    elif jm_results["text"]:
+        result_text.set(tr("JMComic results for “{text}”: {shown} of {total}",text=jm_results["text"],shown=shown,total=jm_results["total"]))
+    else:
+        result_text.set(tr("JMComic search"))
+    if not jm_results["busy"] and 0<shown<jm_results["total"]:
+        if not more_button.winfo_manager():
+            more_button.pack(side="right",padx=6)
+    else:
+        more_button.pack_forget()
+    show_empty_state()
+    detail()
+
+def fetch_details(number):
+    """Look a search result up in the background, once, for its tags and the rest."""
+    if number in jm_results["details"] or number in looking_up:
+        return
+    looking_up.add(number)
+    future=pool.submit(JM.lookup,number)
+    def finish():
+        if not future.done():
+            root.after(150,finish)
+            return
+        looking_up.discard(number)
+        try:
+            jm_results["details"][number]=future.result()
+        except Exception as error:
+            jm_results["details"][number]={"error":jm_message(error)}
+        if tree.selection()==("jm:"+number,):
+            detail()
+    root.after(150,finish)
+
+def offer(frame,buttons,choices):
+    """Show buttons for choices, (text, command) pairs, in order; reconfigured in place while they stay the same."""
+    signature=tuple(text for text,_ in choices)
+    for button,(text,command) in zip(buttons,choices):
+        button.configure(text=text,command=command)
+    if getattr(frame,"signature",None)!=signature:
+        for button in buttons:
+            button.pack_forget()
+        for button,_ in zip(buttons,choices):
+            button.pack(fill="x",pady=2)
+        frame.signature=signature
+
+def show_panel(panel):
+    for each in (single_panel,multi_panel,result_panel):
+        if each is not panel:
+            each.pack_forget()
+        elif not each.winfo_manager():
+            each.pack(fill="both",expand=True)
+
+def task_text(key):
+    task=downloads.tasks.get(key) or {}
+    state=task.get("state")
+    if state=="running":
+        chapter,chapters,count=task.get("progress") or (0,0,0)
+        return tr("Downloading: chapter {chapter} of {chapters} · {pages} pages",chapter=chapter,chapters=chapters or "…",pages=count)
+    if state=="waiting":
+        return tr("Waiting to download ({position} in line)",position=downloads.waiting().index(key)+1)
+    if state=="failed":
+        return tr("Download failed: {error}",error=task["error"])
+    return ""
+
+def update_download_panel():
+    """The download actions of the selected comic: in its details, or in a JM result's."""
+    key=current()
+    state=downloads.state(key) if key else None
+    if key is None or (readable().get(key) and state not in ("running","waiting")):
+        download_box.pack_forget()
+    else:
+        if state in ("running","waiting"):
+            choices=[(tr("Cancel this download"),lambda:downloads.cancel(key))]
+        else:
+            choices=[(tr("Try again") if state=="failed" else tr("Download to library"),lambda:downloads.add([key])),
+                     (tr("Import ZIP…"),lambda:import_zip_for(key))]
+        download_text.set(task_text(key) or (tr("The ZIP is missing from the library folder.") if has_edition(key) else
+                                             tr("There is no ZIP for this comic yet.")))
+        offer(download_actions,download_choices,choices)
+        if state not in ("running","waiting"):
+            download_choices[0].configure(state="disabled" if switch_pending or downloads.stopping else "normal")
+            download_choices[1].configure(state="disabled" if import_running or switch_pending else "normal")
+        else:
+            download_choices[0].configure(state="normal")
+        if not download_box.winfo_manager():
+            download_box.pack(fill="x",pady=(8,0),after=review_button if review_button.winfo_manager() else selection_buttons[-1])
+    selection=tree.selection()
+    if len(selection)==1 and selection[0].startswith("jm:"):
+        update_result_actions(selection[0][3:])
+
+def update_result_actions(number):
+    key="JM"+number
+    state=downloads.state(key)
+    if state in ("running","waiting"):
+        choices=[(tr("Cancel this download"),lambda:downloads.cancel(key))]
+    elif in_library(key):
+        choices=[(tr("Show in library"),lambda:go_to_library(key))]
+        if not readable().get(key):
+            choices.append((tr("Download to library"),lambda:downloads.add([key])))
+    else:
+        choices=[(tr("Download and add"),lambda:downloads.add([key]))]
+    offer(result_actions,result_choices,choices)
+    for button,(text,_) in zip(result_choices,choices):
+        button.configure(state="disabled" if text!=tr("Show in library") and state not in ("running","waiting")
+                         and (switch_pending or downloads.stopping) else "normal")
+    result_state.set(task_text(key))
+
+def show_result_detail(number):
+    key="JM"+number
+    item=next((item for item in jm_results["items"] if item["number"]==number),{})
+    found=jm_results["details"].get(number)
+    lines=[f"{key}\n{item.get('title','')}"]
+    if found is None:
+        fetch_details(number)
+        lines.append(tr("Loading details…"))
+    elif "error" in found:
+        lines.append(found["error"])
+    else:
+        for label,value in ((field_name("Author"),"、".join(found["authors"])),(field_name("Tags"),"、".join(found["tags"])),
+                            (field_name("Work / series"),"、".join(found["works"])),(field_name("Pages"),str(found["pages"] or "")),
+                            (tr("Chapters"),str(found["chapters"])),(field_name("Listed"),found["published"])):
+            if value:
+                lines.append(f"{label}\n{value}")
+    result_details.set("\n\n".join(lines))
+    update_result_actions(number)
+
+def show_multi_detail(keys):
+    can_read=sum(1 for key in keys if readable().get(key))
+    queued=sum(1 for key in keys if downloads.state(key) in ("waiting","running"))
+    missing=len(keys)-can_read-queued
+    multi_text.set(tr("{count} comics selected",count=len(keys))+"\n\n"+
+                   tr("{readable} can be read · {missing} without a ZIP · {queued} downloading or waiting",
+                      readable=can_read,missing=missing,queued=queued))
+    multi_download.configure(text=tr("Download the missing ones ({count})",count=missing),
+                             state="normal" if missing and not (switch_pending or downloads.stopping) else "disabled")
+    for button in (multi_export,multi_trash):
+        button.configure(state="disabled" if import_running or switch_pending else "normal")
+
+def has_edition(key):
+    return db.execute("SELECT 1 FROM editions WHERE id=?",(key,)).fetchone() is not None
+
+def download_selected():
+    """Queue the selected comics that have no readable ZIP; one queue, each JM number once."""
+    keys=selected_keys()
+    can_read=sum(1 for key in keys if readable().get(key))
+    already=sum(1 for key in keys if not readable().get(key) and downloads.state(key) in ("waiting","running"))
+    queued=downloads.add(keys)
+    status.set(tr("Queued {count} downloads · skipped {readable} that can be read and {queued} already queued",
+                  count=queued,readable=can_read,queued=already))
+
+def update_jm_menu():
+    jm_menu.entryconfigure(JM_LOGIN,label=tr("Log out of JMComic ({name})",name=JM.user) if JM.user else tr("Log in to JMComic…"))
+
+def log_in():
+    """Log in to JMComic for this session, or log out. The password is sent to JMComic only, and saved nowhere."""
+    if JM.user:
+        JM.logout()
+        jm_results["details"].clear()
+        update_jm_menu()
+        status.set(tr("Logged out of JMComic"))
+        detail()
+        return
+    window=tk.Toplevel(root)
+    window.title(tr("Log in to JMComic"))
+    window.resizable(False,False)
+    window.transient(root)
+    frame=ttk.Frame(window,padding=16)
+    frame.pack(fill="both",expand=True)
+    ttk.Label(frame,text=tr("Account")).grid(row=0,column=0,sticky="w",pady=4)
+    name=ttk.Entry(frame,width=32)
+    name.grid(row=0,column=1,pady=4)
+    ttk.Label(frame,text=tr("Password")).grid(row=1,column=0,sticky="w",pady=4,padx=(0,8))
+    password=ttk.Entry(frame,width=32,show="•")
+    password.grid(row=1,column=1,pady=4)
+    note=tk.StringVar(master=window,value=tr("The password is sent to JMComic only. JMFolio keeps the login until it closes and saves neither."))
+    ttk.Label(frame,textvariable=note,wraplength=340,justify="left").grid(row=2,column=0,columnspan=2,sticky="w",pady=8)
+    buttons=ttk.Frame(frame)
+    buttons.grid(row=3,column=0,columnspan=2,sticky="e")
+    def submit(_=None):
+        user,secret=name.get().strip(),password.get()
+        if not user or not secret:
+            note.set(tr("Enter the account name and the password."))
+            return
+        submit_button.configure(state="disabled")
+        note.set(tr("Logging in…"))
+        password.delete(0,"end")
+        future=pool.submit(JM.login,user,secret)
+        def finish():
+            if not future.done():
+                root.after(100,finish)
+                return
+            try:
+                future.result()
+            except Exception as error:
+                if window.winfo_exists():
+                    note.set(jm_message(error))
+                    submit_button.configure(state="normal")
+                return
+            if window.winfo_exists():
+                window.destroy()
+            # What the guest could not see is looked up again with the account.
+            jm_results["details"].clear()
+            update_jm_menu()
+            status.set(tr("Logged in to JMComic as {name}",name=user))
+            if search_mode.get()=="jm" and jm_results["login"]:
+                query.set(jm_results["text"])
+                run_jm_search()
+            else:
+                show_empty_state()
+                detail()
+        root.after(100,finish)
+    submit_button=ttk.Button(buttons,text=tr("Log in"),command=submit)
+    submit_button.pack(side="right")
+    ttk.Button(buttons,text=tr("Cancel"),command=window.destroy).pack(side="right",padx=(0,6))
+    window.bind("<Return>",submit)
+    window.bind("<Escape>",lambda _:window.destroy())
+    name.focus_set()
+    try:
+        window.grab_set()
+    except tk.TclError:
+        pass
+
+connection={"catalog":"","pages":"","time":""}
+def test_connection():
+    """Test the catalog service, and with one comic selected the pages of that comic, separately."""
+    selection=tree.selection()
+    key=current() or ("JM"+selection[0][3:] if len(selection)==1 and selection[0].startswith("jm:") else None)
+    window=tk.Toplevel(root)
+    window.title(tr("Test connection"))
+    window.resizable(False,False)
+    window.transient(root)
+    frame=ttk.Frame(window,padding=16)
+    frame.pack(fill="both",expand=True)
+    catalog=tk.StringVar(master=window,value=connection["catalog"] or tr("Not tested"))
+    pages=tk.StringVar(master=window,value=connection["pages"] or tr("Not tested"))
+    when=tk.StringVar(master=window,value=tr("Last test: {time}",time=connection["time"]) if connection["time"] else "")
+    for row,(label,value) in enumerate(((tr("Catalog service"),catalog),(tr("Comic images"),pages))):
+        ttk.Label(frame,text=label).grid(row=row,column=0,sticky="nw",pady=4,padx=(0,12))
+        ttk.Label(frame,textvariable=value,wraplength=320,justify="left").grid(row=row,column=1,sticky="w",pady=4)
+    ttk.Label(frame,textvariable=when).grid(row=2,column=0,columnspan=2,sticky="w",pady=(8,0))
+    def run():
+        button.configure(state="disabled")
+        catalog.set(tr("Testing…"))
+        pages.set(tr("Testing…") if key else tr("Not tested · select one comic to test its images"))
+        folder=Path(tempfile.mkdtemp(prefix="jm-test-",dir=temp_dir))
+        def work():
+            out={}
+            try:
+                out["catalog"]=JM.test_catalog()
+            except Exception as error:
+                out["catalog error"]=error
+            if key:
+                try:
+                    out["pages"]=JM.test_images(key[2:],folder)
+                except Exception as error:
+                    out["pages error"]=error
+            return out
+        future=pool.submit(work)
+        def finish():
+            if not future.done():
+                root.after(150,finish)
+                return
+            shutil.rmtree(folder,ignore_errors=True)
+            out=future.result()
+            connection["catalog"]=tr("The catalog is reachable") if "catalog" in out else jm_message(out["catalog error"])
+            if key:
+                connection["pages"]=(tr("Images of {key} can be loaded",key=key) if "pages" in out
+                                     else jm_message(out["pages error"]))
+            connection["time"]=datetime.datetime.now().strftime("%H:%M:%S")
+            if window.winfo_exists():
+                catalog.set(connection["catalog"])
+                pages.set(connection["pages"] if key else tr("Not tested · select one comic to test its images"))
+                when.set(tr("Last test: {time}",time=connection["time"]))
+                button.configure(state="normal")
+        root.after(150,finish)
+    button=ttk.Button(frame,text=tr("Test this comic's connection") if key else tr("Test connection"),command=run)
+    button.grid(row=3,column=1,sticky="e",pady=(12,0))
+    window.bind("<Escape>",lambda _:window.destroy())
 
 def set_actions():
     busy = import_running or switch_pending
@@ -2296,7 +3041,7 @@ def set_actions():
                         (selected,)).fetchone() if selected else None
     read_button.configure(text=tr("Continue · page {page}",page=position[0]+1) if position and position[0] else tr("Read"))
     if selected and not busy:
-        read_button.configure(state="normal" if position else "disabled")
+        read_button.configure(state="normal" if readable().get(selected) else "disabled")
     # Review recognition appears only when there is something to review.
     pending=ocr_reviews.get(selected,(None,{}))[1] if selected else {}
     if pending:
@@ -2305,6 +3050,9 @@ def set_actions():
             review_button.pack(fill="x",pady=2,after=selection_buttons[-1])
     else:
         review_button.pack_forget()
+    jm_menu.entryconfigure(JM_RETRY,state="normal" if any(task["state"]=="failed" for task in downloads.tasks.values()) else "disabled")
+    jm_menu.entryconfigure(JM_CANCEL,state="normal" if downloads.waiting() else "disabled")
+    update_download_panel()
 
 style=ttk.Style(); style.theme_use("clam"); style.configure("Treeview",rowheight=34)
 # Occasional library actions live in the Library menu; the toolbar keeps the two ways to add comics.
@@ -2317,6 +3065,15 @@ library_menu.add_separator()
 library_menu.add_command(label=tr("Show in folder"),command=lambda:open_folder(library))
 MENU_SWITCH,MENU_EXPORT,MENU_TRASH=0,1,2
 menubar.add_cascade(label=tr("Library"),menu=library_menu)
+# JM: this session's login, the connection test and the download queue.
+jm_menu=tk.Menu(menubar,tearoff=False)
+jm_menu.add_command(label=tr("Log in to JMComic…"),command=log_in)
+jm_menu.add_command(label=tr("Test connection…"),command=test_connection)
+jm_menu.add_separator()
+jm_menu.add_command(label=tr("Retry failed downloads"),command=lambda:downloads.retry_failed())
+jm_menu.add_command(label=tr("Cancel waiting downloads"),command=lambda:downloads.cancel_waiting())
+JM_LOGIN,JM_TEST,JM_RETRY,JM_CANCEL=0,1,3,4
+menubar.add_cascade(label="JM",menu=jm_menu)
 root.configure(menu=menubar)
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
 ttk.Label(header,text="JMFolio",font=("Georgia",26,"bold")).pack(side="left")
@@ -2337,9 +3094,16 @@ def choose_sort(_=None):
     chosen=sort_choice.get()
     sort_catalog(next((column for column,label in SORTS.items() if tr(label)==chosen),sort_column))
 sort_box.bind("<<ComboboxSelected>>",choose_sort)
-ttk.Label(search,text=tr("Search library: title, author, tag, JM number")).pack(side="left")
+# Library filters the catalog while you type and never goes online; JM searches JMComic on Enter.
+search_mode=tk.StringVar(value="library")
+for value,label in (("library",tr("Library")),("jm","JM")):
+    ttk.Radiobutton(search,text=label,value=value,variable=search_mode,command=set_search_mode,
+                    style="Toolbutton").pack(side="left")
+search_label=ttk.Label(search,text=tr("Search library: title, author, tag, JM number"))
+search_label.pack(side="left",padx=(12,0))
 search_box=ttk.Entry(search,textvariable=query)
 search_box.pack(side="left",fill="x",expand=True,padx=12)
+search_box.bind("<Return>",run_jm_search)
 root.bind(f"<{MOD}-v>", paste_screenshot)
 def paste_into_search(event):
     if paste_screenshot(event) != "break":
@@ -2349,36 +3113,93 @@ def paste_into_search(event):
 search_box.bind(f"<{MOD}-v>", paste_into_search)
 body=ttk.Frame(root,padding=14); body.pack(fill="both",expand=True)
 side=ttk.Frame(body,width=240,padding=8); side.pack(side="right",fill="y"); side.pack_propagate(False)
+# The side shows one of three panels: one library comic, several of them, or a JM search result.
+single_panel=ttk.Frame(side)
 selection_buttons=[]
 for action,func in [("Read",read),("Edit details…",edit),("Recognize screenshot again",recheck_screenshot),("Manage files…",manage_files),("Move to Recently Deleted",delete_entry)]:
-    button=ttk.Button(side,text=tr(action),command=func)
+    button=ttk.Button(single_panel,text=tr(action),command=func)
     button.pack(fill="x",pady=2)
     selection_buttons.append(button)
 read_button=selection_buttons[0]
-review_button=ttk.Button(side,command=review_ocr)
-cover_label=ttk.Label(side); cover_label.pack(pady=(10,0))
-ttk.Label(side,textvariable=details,wraplength=220).pack(anchor="w",pady=8)
-tree=ttk.Treeview(body,columns=("JM","Title","Author","Status"),show="headings",selectmode="browse")
+review_button=ttk.Button(single_panel,command=review_ocr)
+# For a comic without a readable ZIP: Download to library and Import ZIP…; while it downloads, its progress.
+download_box=ttk.Frame(single_panel)
+download_text=tk.StringVar()
+ttk.Label(download_box,textvariable=download_text,wraplength=220,justify="left").pack(anchor="w",pady=(0,2))
+download_actions=ttk.Frame(download_box); download_actions.pack(fill="x")
+download_choices=[ttk.Button(download_actions) for _ in range(2)]
+cover_label=ttk.Label(single_panel); cover_label.pack(pady=(10,0))
+ttk.Label(single_panel,textvariable=details,wraplength=220).pack(anchor="w",pady=8)
+single_panel.pack(fill="both",expand=True)
+multi_panel=ttk.Frame(side)
+multi_text=tk.StringVar()
+ttk.Label(multi_panel,textvariable=multi_text,wraplength=220,justify="left").pack(anchor="w",pady=(0,8))
+# Each batch action takes the selection of the moment it is clicked.
+multi_download=ttk.Button(multi_panel,command=lambda:download_selected())
+multi_download.pack(fill="x",pady=2)
+multi_export=ttk.Button(multi_panel,text=tr("Export selected to Excel…"),command=lambda:export(selected_keys()))
+multi_export.pack(fill="x",pady=2)
+multi_trash=ttk.Button(multi_panel,text=tr("Move selected to Recently Deleted"),command=lambda:delete_entries(selected_keys()))
+multi_trash.pack(fill="x",pady=2)
+result_panel=ttk.Frame(side)
+result_actions=ttk.Frame(result_panel); result_actions.pack(fill="x")
+result_choices=[ttk.Button(result_actions) for _ in range(2)]
+result_state=tk.StringVar(); result_details=tk.StringVar()
+ttk.Label(result_panel,textvariable=result_state,wraplength=220,justify="left").pack(anchor="w",pady=(6,0))
+ttk.Label(result_panel,textvariable=result_details,wraplength=220,justify="left").pack(anchor="w",pady=8)
+# Above the list in JM mode.
+result_bar=ttk.Frame(body)
+result_text=tk.StringVar()
+ttk.Button(result_bar,text=tr("Back to library"),command=lambda:go_to_library(None)).pack(side="right")
+more_button=ttk.Button(result_bar,text=tr("More results"),command=lambda:run_jm_search(more=True))
+ttk.Label(result_bar,textvariable=result_text).pack(side="left")
+tree=ttk.Treeview(body,columns=("JM","Title","Author","Status"),show="headings",selectmode="extended")
 scroll=ttk.Scrollbar(body,command=tree.yview); scroll.pack(side="right",fill="y"); tree.configure(yscrollcommand=scroll.set)
 for c,w in zip(tree["columns"],(100,270,125,85)):
-    tree.heading(c,text=tr(COLUMN_LABELS[c]),command=lambda name=c:sort_catalog(name)); tree.column(c,width=w,minwidth=50,stretch=c=="Title")
+    tree.heading(c,text=tr(COLUMN_LABELS[c]),command=lambda name=c:sort_catalog(name) if search_mode.get()=="library" else None)
+    tree.column(c,width=w,minwidth=50,stretch=c=="Title")
 def copy_jm(event):
+    """A click on a JM number copies it, when the click selected just that row."""
     if tree.identify_region(event.x,event.y)!="cell" or tree.identify_column(event.x)!="#1":
         return
-    key=tree.identify_row(event.y)
-    if key:
+    row=tree.identify_row(event.y)
+    if row and tree.selection()==(row,):
+        key=tree.set(row,"JM")
         root.clipboard_clear()
         root.clipboard_append(key)
         status.set(tr("Copied {key}", key=key))
 
-tree.pack(fill="both",expand=True); tree.bind("<ButtonRelease-1>",copy_jm,add="+"); tree.bind("<<TreeviewSelect>>",detail); tree.bind("<Double-1>",lambda event:read() if tree.identify_row(event.y) else None); tree.bind("<Return>",lambda _:read())
-tree.bind("<Delete>",delete_entry)
+def open_selected(_=None):
+    """Enter or a double click: read the comic; a JM result that is in the library goes to its row."""
+    selection=tree.selection()
+    if len(selection)==1 and selection[0].startswith("jm:"):
+        key="JM"+selection[0][3:]
+        if in_library(key):
+            go_to_library(key)
+    elif len(selection)==1:
+        read()
+    return "break"
+
+def select_all(_=None):
+    """Select every row the list shows now, the filtered ones only."""
+    tree.selection_set(tree.get_children())
+    return "break"
+
+tree.pack(fill="both",expand=True); tree.bind("<ButtonRelease-1>",copy_jm,add="+"); tree.bind("<<TreeviewSelect>>",detail)
+tree.bind("<Double-1>",lambda event:open_selected() if tree.identify_row(event.y) else None)
+tree.bind("<Return>",open_selected)
+tree.bind(f"<{MOD}-a>",select_all)
+tree.bind(f"<{MOD}-A>",select_all)
+tree.bind("<Delete>",delete_selection)
 # Shown over the list when it is empty (see show_empty_state).
 style.configure("Empty.TLabel",background=style.lookup("Treeview","fieldbackground") or "white",foreground="#5b6762")
 empty_label=ttk.Label(body,style="Empty.TLabel",anchor="center",justify="center",wraplength=440,padding=12)
+jm_hint=ttk.Button(body)
 footer=ttk.Frame(root); footer.pack(fill="x")
 status_label=ttk.Label(footer,textvariable=status,padding=8)
 status_label.pack(side="left")
+download_status=tk.StringVar()
+ttk.Label(footer,textvariable=download_status,foreground="#2f6b4f").pack(side="left",padx=(0,8))
 # Updates come from the signed list on the releases page (see updater.py). A newer version downloads
 # in the background and installs when JMFolio restarts; copies that cannot update themselves open the page.
 updates={"found":None,"ready":updater.pending(),"error":"","progress":None,"busy":False,"checked":False,"window":None}
@@ -2451,15 +3272,17 @@ def restart_to_update():
     if import_running or switch_pending:
         messagebox.showinfo(tr("Check for updates"),tr("Wait for the current import to finish, then restart to update."),parent=parent)
         return
-    try:
-        updater.install_after_exit(note)
-    except (OSError,updater.UpdateError) as error:
-        updater.discard()
-        updates["ready"]=None
-        messagebox.showerror(tr("Could not update"),str(error),parent=parent)
-        show_update_state()
-        return
-    request_close()
+    def restart():
+        try:
+            updater.install_after_exit(note)
+        except (OSError,updater.UpdateError) as error:
+            updater.discard()
+            updates["ready"]=None
+            messagebox.showerror(tr("Could not update"),str(error),parent=updates["window"] or root)
+            show_update_state()
+            return
+        request_close()
+    finish_downloads(restart)
 
 def open_updates():
     reason=updater.why_not_updatable()
@@ -2524,7 +3347,7 @@ def read_reason():
     reason=selection_reason()
     if reason or str(read_button["state"])!="disabled":
         return reason
-    return tr("No ZIP for this comic yet")
+    return tr("The ZIP is missing from the library folder.") if has_edition(current()) else tr("No ZIP for this comic yet")
 Tooltip(import_button,lambda:busy_reason() or (tr("You can also drag files into the window.") if DROPS else ""))
 Tooltip(recognize_button,lambda:busy_reason() or tr("Copy a listing screenshot first. You can also press {shortcut} in the main window.",
                                                     shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"))
@@ -2545,7 +3368,7 @@ def request_close():
     if import_running:
         messagebox.showinfo(tr("Import in progress"),tr("Wait for the current import to finish before closing JMFolio."),parent=root)
         return
-    root.destroy()
+    finish_downloads(root.destroy)
 root.protocol("WM_DELETE_WINDOW",request_close)
 if WINDOWING == "aqua":
     # Command-Q and the app menu's Quit go through the same check as the close button.

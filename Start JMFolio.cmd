@@ -52,6 +52,11 @@ if errorlevel 1 (
   ".venv\Scripts\python.exe" -m pip install --only-binary=:all: "tkinterdnd2>=0.7,<1"
   if errorlevel 1 echo Drag and drop setup failed. JMFolio will open; use Import files to add comics.
 )
+".venv\Scripts\python.exe" -c "import jmcomic" >nul 2>nul
+if errorlevel 1 (
+  ".venv\Scripts\python.exe" -m pip install --only-binary=:all: "jmcomic==2.7.12"
+  if errorlevel 1 echo JM setup failed. JMFolio will open; JM search and downloads stay unavailable.
+)
 exit /b 0
 
 :nopy

@@ -20,6 +20,13 @@ PACKAGES = {
     "tesserocr": "MIT; bundles Tesseract OCR (Apache-2.0), Leptonica and other libraries, see bundled/",
     "pyinstaller": "GPL-2.0-or-later with the bootloader exception (the packaged program may use any license)",
     "tkinterdnd2": "MIT; bundles TkDnD, listed next",
+    "jmcomic": "MIT",
+    "curl_cffi": "MIT; bundles curl-impersonate with curl, BoringSSL and other libraries, see its files",
+    "cffi": "MIT-0",
+    "pycparser": "BSD-3-Clause",
+    "pycryptodome": "BSD-2-Clause, with parts in the public domain (Unlicense)",
+    "pyyaml": "MIT",
+    "certifi": "MPL-2.0 (the certificate list)",
 }
 WORDS = ("LICEN", "COPYING", "NOTICE", "AUTHORS", "COPYRIGHT")
 
@@ -117,6 +124,10 @@ def collect(destination, version):
         package_version, files = copy_distribution(name, destination)
         rows.append((name, package_version, license_name, files))
     rows.append(("TkDnD (in tkinterdnd2)", "", "Tcl-style BSD license", tkdnd_license(destination)))
+    # The curl_cffi wheel ships its native library without the texts of what it is built from.
+    rows.append(("libcurl-impersonate (in curl_cffi)", "",
+                 "curl license (MIT-style), with BoringSSL and the other libraries it is built from",
+                 ["license texts are not included in the curl_cffi package; see https://github.com/lexiforest/curl-impersonate"]))
     tessdata = destination / "tessdata"
     tessdata.mkdir()
     for name in ("LICENSE.txt", "NOTICE.txt"):
