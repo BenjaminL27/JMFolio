@@ -71,6 +71,10 @@ Name: "{autodesktop}\JMFolio"; Filename: "{app}\JMFolio.exe"; Tasks: desktopicon
 Name: "{autoprograms}\JMFolio"; Filename: "{app}\JMFolio.exe"; Tasks: startmenuicon
 
 [UninstallDelete]
+; The program, as a whole: an update in the app may have replaced the files this setup installed.
+Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\licenses"
+Type: files; Name: "{app}\JMFolio.exe"
 ; Files JMFolio itself makes in its program folder. Libraries, wherever they are, stay.
 Type: files; Name: "{app}\.folio-library"
 Type: filesandordirs; Name: "{app}\.update"

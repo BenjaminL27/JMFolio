@@ -23,7 +23,9 @@ a = Analysis(
     [str(ROOT / "folio.py")],
     pathex=[str(ROOT)],
     datas=datas,
-    hiddenimports=["tesserocr"],
+    # pycryptodome loads the module of each curve by name, which the analysis cannot see; the
+    # update check needs the Ed25519 one.
+    hiddenimports=["tesserocr", "Crypto.PublicKey._edwards"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

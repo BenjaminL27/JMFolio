@@ -2,7 +2,7 @@ from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 import datetime, webbrowser
-import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, traceback, zipfile
+import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, traceback, zipfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageTk, ImageOps, ImageGrab
@@ -17,6 +17,7 @@ from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLoc
 from library_files import (SCREENSHOT, TRASH, current_cover, edition_label, edition_path, free_path, move_to_comic,
                            rename_edition, replace_edition, restore, trash_comic, trash_file, trash_items)
 from listing_ocr import comparable, verify_listing_metadata
+import updater
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
 
@@ -38,7 +39,23 @@ SWITCH_CHILD = "--switch" in sys.argv[1:]
 # Hidden options for automated checks of a built package (see run_self_test).
 SELF_TEST = "--self-test" in sys.argv[1:]
 SELF_TEST_CHILD = "--self-test-child" in sys.argv[1:]
-FLAGS = ("--create", "--switch", "--self-test", "--self-test-child")
+# Set by the update helper when it starts a newly installed version.
+AFTER_UPDATE = "--after-update" in sys.argv[1:]
+FLAGS = ("--create", "--switch", "--self-test", "--self-test-child", "--after-update")
+if AFTER_UPDATE:
+    # Tells the helper this version starts; without it the helper puts the previous one back.
+    updater.mark_started()
+elif not (SWITCH_CHILD or SELF_TEST or SELF_TEST_CHILD):
+    # An update downloaded earlier installs before the library opens: the helper swaps the program
+    # files once this process has quit, then starts the new version.
+    waiting = updater.pending()
+    if waiting and not updater.why_not_updatable():
+        try:
+            updater.install_after_exit(waiting)
+        except (OSError, updater.UpdateError):
+            updater.discard()
+        else:
+            raise SystemExit
 self_test_status = 0
 if SWITCH_CHILD or SELF_TEST:
     root.withdraw()
@@ -2362,8 +2379,130 @@ empty_label=ttk.Label(body,style="Empty.TLabel",anchor="center",justify="center"
 footer=ttk.Frame(root); footer.pack(fill="x")
 status_label=ttk.Label(footer,textvariable=status,padding=8)
 status_label.pack(side="left")
-# Updates are manual: this only opens the download page in the browser.
-update_button=ttk.Button(footer,text=tr("Check for updates"),command=lambda:webbrowser.open(RELEASES_URL))
+# Updates come from the signed list on the releases page (see updater.py). A newer version downloads
+# in the background and installs when JMFolio restarts; copies that cannot update themselves open the page.
+updates={"found":None,"ready":updater.pending(),"error":"","progress":None,"busy":False,"checked":False,"window":None}
+
+def check_for_updates():
+    """Look for a newer version and download it in the background. Errors wait in the update window."""
+    if updates["busy"]:
+        return
+    updates.update(busy=True,error="",progress=None)
+    result={}
+    def work():
+        try:
+            found=updater.check()
+            result["found"]=found
+            ready=updates["ready"]
+            if found and not (ready and ready["version"]==found["version"]):
+                updates["progress"]=(0,found["package"]["size"])
+                result["ready"]=updater.download(found,lambda done,total:updates.__setitem__("progress",(done,total)))
+        except Exception as error:
+            # A quiet check keeps the error for the update window instead of showing it.
+            result["error"]=str(error) if isinstance(error,(updater.UpdateError,OSError)) else f"{type(error).__name__}: {error}"
+    worker=threading.Thread(target=work,daemon=True)
+    worker.start()
+    def finish():
+        if worker.is_alive():
+            show_update_state()
+            root.after(250,finish)
+            return
+        updates.update(busy=False,progress=None,found=result.get("found"),checked="error" not in result,
+                       error=result.get("error",""))
+        if result.get("ready"):
+            updates["ready"]=result["ready"]
+            status.set(tr("JMFolio {version} is ready. It installs the next time JMFolio starts; Check for updates can restart now.",
+                          version=updates["ready"]["version"]))
+        show_update_state()
+    root.after(250,finish)
+
+def show_update_state():
+    window=updates["window"]
+    if window is None or not window.winfo_exists():
+        return
+    ready,bar=updates["ready"],updates["bar"]
+    bar.configure(value=0,maximum=1)
+    if updates["progress"]:
+        done,total=updates["progress"]
+        found=updates["found"] or {}
+        bar.configure(maximum=max(total,1),value=done)
+        text=tr("Downloading JMFolio {version}… {done} of {total} MB",version=found.get("version","")or"",
+                done=f"{done/1048576:.1f}",total=f"{total/1048576:.1f}")
+    elif updates["busy"]:
+        text=tr("Checking for updates…")
+    elif ready:
+        text=tr("JMFolio {version} is downloaded. Restart to update, or keep working: it installs the next time JMFolio starts.",
+                version=ready["version"])
+    elif updates["error"]:
+        text=tr("Could not check for updates: {error}",error=updates["error"])
+    elif updates["checked"]:
+        text=tr("JMFolio is up to date.")
+    else:
+        text=""
+    updates["text"].set(text)
+    updates["restart"].configure(state="normal" if ready and not updates["busy"] else "disabled")
+    updates["check"].configure(state="disabled" if updates["busy"] else "normal")
+
+def restart_to_update():
+    note=updater.pending()
+    parent=updates["window"] or root
+    if not note:
+        return
+    if import_running or switch_pending:
+        messagebox.showinfo(tr("Check for updates"),tr("Wait for the current import to finish, then restart to update."),parent=parent)
+        return
+    try:
+        updater.install_after_exit(note)
+    except (OSError,updater.UpdateError) as error:
+        updater.discard()
+        updates["ready"]=None
+        messagebox.showerror(tr("Could not update"),str(error),parent=parent)
+        show_update_state()
+        return
+    request_close()
+
+def open_updates():
+    reason=updater.why_not_updatable()
+    if reason:
+        if messagebox.askyesno(tr("Check for updates"),tr("{reason}\n\nOpen the releases page?",reason=reason),parent=root):
+            webbrowser.open(RELEASES_URL)
+        return
+    if updates["window"] is not None and updates["window"].winfo_exists():
+        updates["window"].lift()
+        return
+    window=updates["window"]=tk.Toplevel(root)
+    window.title(tr("Check for updates"))
+    window.resizable(False,False)
+    window.transient(root)
+    frame=ttk.Frame(window,padding=16)
+    frame.pack(fill="both",expand=True)
+    ttk.Label(frame,text=tr("Installed version: {version}",version=VERSION)).pack(anchor="w")
+    updates["text"]=tk.StringVar(master=window)
+    ttk.Label(frame,textvariable=updates["text"],wraplength=400,justify="left").pack(anchor="w",pady=(8,4))
+    updates["bar"]=ttk.Progressbar(frame,length=400,mode="determinate")
+    updates["bar"].pack(fill="x",pady=(0,8))
+    automatic=tk.BooleanVar(master=window,value=read_settings(library).get("check_updates",True))
+    def remember():
+        settings=read_settings(library)
+        settings["check_updates"]=automatic.get()
+        try:
+            write_settings(library,settings)
+        except OSError:
+            pass
+    ttk.Checkbutton(frame,text=tr("Check for updates when JMFolio starts"),variable=automatic,command=remember).pack(anchor="w")
+    buttons=ttk.Frame(frame)
+    buttons.pack(fill="x",pady=(12,0))
+    updates["restart"]=ttk.Button(buttons,text=tr("Restart and update"),command=restart_to_update)
+    updates["restart"].pack(side="right")
+    updates["check"]=ttk.Button(buttons,text=tr("Check again"),command=check_for_updates)
+    updates["check"].pack(side="right",padx=6)
+    ttk.Button(buttons,text=tr("Releases page"),command=lambda:webbrowser.open(RELEASES_URL)).pack(side="left")
+    window.bind("<Escape>",lambda _:window.destroy())
+    show_update_state()
+    if not updates["busy"] and not updates["ready"]:
+        check_for_updates()
+
+update_button=ttk.Button(footer,text=tr("Check for updates"),command=open_updates)
 update_button.pack(side="right",padx=8,pady=4)
 ttk.Label(footer,text=tr("Version {version}",version=VERSION)).pack(side="right")
 # The language is saved in the library; the window reopens to show it.
@@ -2396,6 +2535,12 @@ Tooltip(language_box,busy_reason)
 Tooltip(status_label,lambda:str(library))
 accept_drops(root)
 query.trace_add("write",refresh); refresh()
+if AFTER_UPDATE:
+    status.set(tr("Updated to JMFolio {version}",version=VERSION))
+# A quiet check a few seconds after start, unless it is turned off in the update window.
+if (read_settings(library).get("check_updates",True) and not (SELF_TEST or SELF_TEST_CHILD or SWITCH_CHILD)
+        and not updates["ready"] and not updater.why_not_updatable()):
+    root.after(4000,check_for_updates)
 def request_close():
     if import_running:
         messagebox.showinfo(tr("Import in progress"),tr("Wait for the current import to finish before closing JMFolio."),parent=root)
@@ -2548,6 +2693,60 @@ def run_self_test():
             raise RuntimeError(f"Drop returned {action}; the Import preview listed {rows}")
         return f"TkDnD {TkinterDnD.TkdndVersion}; a dropped file reached the Import preview"
 
+    def update_flow():
+        # A release made in the self-test folder and signed with a key made for this check: the real
+        # list, signature check, download and unpacking run; nothing is installed.
+        import base64
+        from Crypto.PublicKey import ECC
+        system = updater.platform_key()
+        if system is None:
+            return "no update packages for this system"
+        key = ECC.generate(curve="Ed25519")
+        release = library / "update-test"
+        release.mkdir(exist_ok=True)
+        if system.startswith("macos"):
+            package = release / f"JMFolio-99.0.0-{system}.zip"
+            with zipfile.ZipFile(package, "w") as archive:
+                archive.writestr("JMFolio.app/Contents/Info.plist", b"test")
+        elif system.startswith("linux"):
+            import tarfile
+            package = release / f"JMFolio-99.0.0-{system}.tar.gz"
+            with tarfile.open(package, "w:gz") as archive:
+                for entry in updater.ENTRIES[system]:
+                    source = release / "entry"
+                    source.write_bytes(b"test")
+                    archive.add(source, f"JMFolio/{entry}/marker" if entry in ("_internal", "licenses") else f"JMFolio/{entry}")
+                    source.unlink()
+        else:
+            package = release / f"JMFolio-99.0.0-{system}.zip"
+            with zipfile.ZipFile(package, "w") as archive:
+                for entry in updater.ENTRIES[system]:
+                    archive.writestr(f"JMFolio/{entry}/marker" if entry in ("_internal", "licenses") else f"JMFolio/{entry}", b"test")
+        data = json.dumps({"format": 1, "version": "99.0.0", "packages": {system: {
+            "file": package.name, "url": package.as_uri(), "size": package.stat().st_size,
+            "sha256": hashlib.sha256(package.read_bytes()).hexdigest()}}}).encode()
+        (release / "update.json").write_bytes(data)
+        (release / "update.json.sig").write_bytes(updater.sign(data, base64.b64encode(key.seed).decode()))
+        saved = {name: os.environ.get(name) for name in ("JMFOLIO_UPDATE_URL", "JMFOLIO_UPDATE_KEY")}
+        os.environ["JMFOLIO_UPDATE_URL"] = (release / "update.json").as_uri()
+        os.environ["JMFOLIO_UPDATE_KEY"] = base64.b64encode(key.public_key().export_key(format="raw")).decode()
+        try:
+            found = updater.check()
+            note = updater.download(found, folder=release)
+            if not system.startswith("macos"):
+                new = updater.stage(note, release)
+                missing = [entry for entry in updater.ENTRIES[system] if not (new / entry).exists()]
+                if missing:
+                    raise RuntimeError(f"Unpacked update lacks {missing}")
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            shutil.rmtree(release, ignore_errors=True)
+        return f"checked, downloaded and unpacked a signed test update for {system}"
+
     def temp_is_empty():
         leftovers = sorted(path.name for path in temp_dir.iterdir())
         if leftovers:
@@ -2557,7 +2756,8 @@ def run_self_test():
     checks = {}
     for name, step in (("import", import_archive), ("ocr", recognize), ("export", export_workbook),
                        ("excel", excel_round_trip), ("files", manage_edition), ("drop", drop_file),
-                       ("chinese", chinese_text), ("switch", switch_handshake), ("temp", temp_is_empty)):
+                       ("update", update_flow), ("chinese", chinese_text), ("switch", switch_handshake),
+                       ("temp", temp_is_empty)):
         try:
             checks[name] = {"ok": True, "detail": step()}
         except Exception as error:

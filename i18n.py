@@ -152,6 +152,42 @@ ZH = {
     "Cover unavailable": "封面不可用",
     "{listed} listed · {archived} in the ZIP": "标注 {listed} 页 · ZIP 内 {archived} 页",
     "Check for updates": "检查更新",
+    # Updates
+    "This version cannot verify updates. Download new versions from the releases page.":
+        "这个版本无法验证更新。请到发布页下载新版本。",
+    "JMFolio runs from source here. Update it with git.": "这里是从源码运行的 JMFolio，请用 git 更新。",
+    "There are no update packages for this system.": "没有适合这个系统的更新包。",
+    "JMFolio.app is directly in Applications. Put it in a JMFolio folder there to update it in the app.":
+        "JMFolio.app 直接放在「应用程序」里。把它放进那里的一个 JMFolio 文件夹，就能在应用内更新。",
+    "JMFolio cannot write to its program folder ({path}). Download new versions from the releases page.":
+        "JMFolio 无法写入程序文件夹（{path}）。请到发布页下载新版本。",
+    "The update list is not signed by JMFolio's release key.": "更新列表没有 JMFolio 发布密钥的签名。",
+    "The update list could not be read.": "无法读取更新列表。",
+    "The update list is in a format this version does not know. Download the new version from the releases page.":
+        "这个版本不认识更新列表的格式。请到发布页下载新版本。",
+    "Could not reach the releases page: {error}": "连不上发布页：{error}",
+    "Version {version} has no package for this system yet.": "{version} 版还没有适合这个系统的安装包。",
+    "Download canceled.": "已取消下载。",
+    "The downloaded update does not match the update list.": "下载的更新和更新列表不符。",
+    "The update could not be downloaded: {error}": "无法下载更新：{error}",
+    "The update could not be unpacked.": "无法解开更新包。",
+    "{reason}\n\nOpen the releases page?": "{reason}\n\n打开发布页吗？",
+    "Installed version: {version}": "当前版本：{version}",
+    "Check for updates when JMFolio starts": "启动时检查更新",
+    "Restart and update": "立即重启更新",
+    "Check again": "重新检查",
+    "Releases page": "发布页",
+    "Checking for updates…": "正在检查更新…",
+    "Downloading JMFolio {version}… {done} of {total} MB": "正在下载 JMFolio {version}… {done} / {total} MB",
+    "JMFolio {version} is downloaded. Restart to update, or keep working: it installs the next time JMFolio starts.":
+        "JMFolio {version} 已下载。可以立即重启更新，也可以继续使用，下次启动时自动安装。",
+    "Could not check for updates: {error}": "无法检查更新：{error}",
+    "JMFolio is up to date.": "JMFolio 已是最新版本。",
+    "JMFolio {version} is ready. It installs the next time JMFolio starts; Check for updates can restart now.":
+        "JMFolio {version} 已准备好，下次启动时安装；也可以在「检查更新」里立即重启更新。",
+    "Wait for the current import to finish, then restart to update.": "请等当前导入完成，再重启更新。",
+    "Could not update": "无法更新",
+    "Updated to JMFolio {version}": "已更新到 JMFolio {version}",
     "Version {version}": "版本 {version}",
     "Unexpected error": "意外错误",
     "Details were saved to {path}": "详细信息已保存到 {path}",
