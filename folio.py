@@ -1959,14 +1959,14 @@ class Downloads:
         task=self.tasks[key]
         task.update(state="running",progress=None,error="")
         self.current=key
-        self.control=jm_source.new_control()
+        control=self.control=jm_source.new_control()
         folder=None
         result={}
         def work():
             nonlocal folder
             try:
                 folder=Path(tempfile.mkdtemp(prefix=f"jm-{key}-",dir=temp_dir))
-                details,pages=JM.download(key[2:],folder/"pages",control=self.control,
+                details,pages=JM.download(key[2:],folder/"pages",control=control,
                                           progress=lambda chapter,chapters,count:task.__setitem__("progress",(chapter,chapters,count)))
                 archive=pack_pages(pages,folder/f"{key}.zip")
                 result.update(details=details,zip=archive,prepared=prepare_import(archive),pages=len(pages))
@@ -1982,6 +1982,8 @@ class Downloads:
             self.current=None
             self.control=None
             try:
+                if control.is_cancelled:
+                    raise jm_source.Cancelled()
                 if "error" in result:
                     raise result["error"]
                 # The comic is saved with its details only now, after every page arrived.
