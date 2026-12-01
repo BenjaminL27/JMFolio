@@ -48,10 +48,7 @@ SELF_TEST_CHILD = "--self-test-child" in sys.argv[1:]
 # Set by the update helper when it starts a newly installed version.
 AFTER_UPDATE = "--after-update" in sys.argv[1:]
 FLAGS = ("--create", "--switch", "--self-test", "--self-test-child", "--after-update")
-if AFTER_UPDATE:
-    # Tells the helper this version starts; without it the helper puts the previous one back.
-    updater.mark_started()
-elif not (SWITCH_CHILD or SELF_TEST or SELF_TEST_CHILD):
+if not (AFTER_UPDATE or SWITCH_CHILD or SELF_TEST or SELF_TEST_CHILD):
     # An update downloaded earlier installs before the library opens: the helper swaps the program
     # files once this process has quit, then starts the new version.
     waiting = updater.pending()
@@ -3734,6 +3731,9 @@ if SELF_TEST:
 if SELF_TEST_CHILD:
     root.destroy()
 else:
+    if AFTER_UPDATE:
+        # Only confirm the update once the catalog and main window have reached the event loop.
+        root.after_idle(updater.mark_started)
     root.mainloop()
 imports.shutdown(wait=False,cancel_futures=True)
 pool.shutdown(wait=False,cancel_futures=True)
