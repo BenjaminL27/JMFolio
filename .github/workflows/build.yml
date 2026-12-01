@@ -6,9 +6,6 @@ name: Build packages
 # Releases: push a tag vX.Y.Z on the chosen commit; the tag must match app_paths.VERSION.
 # A draft GitHub Release with all four packages is created only after every package
 # has passed its self-test. Publish the draft by hand after checking it.
-#
-# Artifacts of a public repository can be downloaded by any signed-in GitHub user, so
-# record the license basis (docc/Phase_02_Release.md, item 6) before the first run.
 
 on:
   workflow_dispatch:

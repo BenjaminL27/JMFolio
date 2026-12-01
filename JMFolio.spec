@@ -43,7 +43,7 @@ if sys.platform == "darwin":
     app = BUNDLE(
         coll,
         name="JMFolio.app",
-        bundle_identifier="io.github.expldfsh.jmfolio",
+        bundle_identifier="io.github.benjaminl27.jmfolio",
         version=VERSION,
         info_plist={
             "NSHighResolutionCapable": True,

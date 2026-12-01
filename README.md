@@ -6,7 +6,7 @@ JMFolio 是一个本地JMcomic书库：给电脑里的本本 ZIP 一个能搜索
 
 ## 下载
 
-在[发布页](https://github.com/expldfsh/JMFolio/releases)下载对应系统的压缩包，解压即可使用，不用安装 Python。
+在[发布页](https://github.com/BenjaminL27/JMFolio/releases)下载对应系统的压缩包，解压即可使用，不用安装 Python。
 
 | 系统 | 文件 | 启动 |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ JMFolio is a local comic library. Give the comic ZIPs on your computer a searcha
 
 ### Download
 
-Get the package for your system from the [releases page](https://github.com/expldfsh/JMFolio/releases) and extract it. Python is not required.
+Get the package for your system from the [releases page](https://github.com/BenjaminL27/JMFolio/releases) and extract it. Python is not required.
 
 | System | File | Start |
 | --- | --- | --- |
