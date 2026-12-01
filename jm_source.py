@@ -264,7 +264,8 @@ class Source:
         and "chapters" count chapters.
         control is a switch from new_control(); its cancel() stops the download between pages.
         A page or chapter that fails ends the download at once, because the comic cannot be complete any
-        more. Errors say in step where the download was.
+        more. Errors say in step where the download was. A page that cannot be written to the disk raises
+        the OSError itself.
         """
         client = self.client()
         option = jmcomic.JmOption.construct(self._settings(folder))
@@ -348,6 +349,9 @@ class Source:
             if failure is not None and control.reason == GAVE_UP:
                 # Stopped here because of failure, not by the user.
                 error = failure
+                if isinstance(error, OSError) and error.errno is not None and not type(error).__module__.startswith("curl_cffi"):
+                    # The disk, not the site: a page could not be written, as when the disk is full.
+                    raise error
             problem = translate(error)
             if isinstance(problem, (Unreachable, Incomplete)) and received:
                 # Some pages arrived before the rest failed.

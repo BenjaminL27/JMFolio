@@ -274,6 +274,18 @@ class DownloadTests(unittest.TestCase):
             self.download(Client([4], fail={(1, 2): refused()}))
         self.assertEqual((raised.exception.received, raised.exception.total, raised.exception.no_response), (1, 4, False))
 
+    def test_a_page_that_cannot_be_written_is_the_disks_error(self):
+        with self.assertRaises(OSError) as raised:
+            self.download(Client([4], fail={(1, 2): OSError(28, "No space left on device")}))
+        self.assertNotIsInstance(raised.exception, jm_source.JmError)
+        self.assertEqual(raised.exception.errno, 28)
+
+    def test_a_page_that_arrives_damaged_counts_as_missing(self):
+        # Pillow reports a picture it cannot read as an OSError without an error number.
+        with self.assertRaises(jm_source.Incomplete) as raised:
+            self.download(Client([4], fail={(1, 3): OSError("image file is truncated")}))
+        self.assertEqual((raised.exception.received, raised.exception.total, raised.exception.no_response), (2, 4, False))
+
     def test_no_first_page_means_the_site_cannot_be_reached(self):
         with self.assertRaises(jm_source.Unreachable) as raised:
             self.download(Client([4], fail={(1, 1): timed_out()}))
