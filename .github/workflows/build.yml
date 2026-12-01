@@ -1,0 +1,138 @@
+name: Build packages
+
+# Trial builds: run this workflow by hand (Actions > Build packages > Run workflow).
+# The four packages are kept as workflow artifacts for 14 days; no release is made.
+#
+# Releases: push a tag vX.Y.Z on the chosen commit; the tag must match app_paths.VERSION.
+# A draft GitHub Release with all four packages is created only after every package
+# has passed its self-test. Publish the draft by hand after checking it.
+#
+# Artifacts of a public repository can be downloaded by any signed-in GitHub user, so
+# record the license basis (docc/Phase_02_Release.md, item 6) before the first run.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+          - os: macos-15
+            target: macos-arm64
+          - os: macos-15-intel
+            target: macos-x86_64
+          # The ubuntu-22.04 image is being retired, so Linux builds need glibc 2.39 or newer.
+          - os: ubuntu-24.04
+            target: linux-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.15"
+
+      - name: Install dependencies
+        run: >
+          python -m pip install --no-cache-dir --only-binary=:all:
+          "Pillow>=10,<14" "openpyxl>=3.1,<4" "tesserocr>=2.13,<3" "pyinstaller>=6.22.3"
+
+      - name: Name the package
+        id: name
+        run: |
+          version=$(python -c "import app_paths; print(app_paths.VERSION)")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if [[ "${GITHUB_REF_NAME#v}" != "$version" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match app_paths.VERSION ($version)"
+              exit 1
+            fi
+          else
+            version="$version-dev.${GITHUB_SHA::7}"
+          fi
+          echo "file=JMFolio-$version-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: pyinstaller --noconfirm JMFolio.spec
+
+      - name: Self-test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "self-test"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $process = Start-Process -FilePath "dist\JMFolio\JMFolio.exe" -ArgumentList @("--self-test", "`"$dir`"") -Wait -PassThru
+          Get-Content (Join-Path $dir "self-test.json") -ErrorAction SilentlyContinue
+          if ($process.ExitCode -ne 0) { exit 1 }
+          if (Test-Path "dist\JMFolio\.folio-library") { Write-Error "The self-test saved a pointer in the program folder."; exit 1 }
+
+      - name: Self-test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          codesign --verify --deep --strict dist/JMFolio.app
+          dir="$RUNNER_TEMP/self-test"
+          mkdir -p "$dir"
+          status=0
+          dist/JMFolio.app/Contents/MacOS/JMFolio --self-test "$dir" || status=$?
+          cat "$dir/self-test.json" || true
+          codesign --verify --deep --strict dist/JMFolio.app
+          exit $status
+
+      - name: Self-test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          dir="$RUNNER_TEMP/self-test"
+          mkdir -p "$dir"
+          status=0
+          xvfb-run -a dist/JMFolio/JMFolio --self-test "$dir" || status=$?
+          cat "$dir/self-test.json" || true
+          exit $status
+
+      - name: Package
+        run: |
+          name="${{ steps.name.outputs.file }}"
+          case "$RUNNER_OS" in
+            Windows) (cd dist && 7z a -tzip "../$name.zip" JMFolio > /dev/null); package="$name.zip" ;;
+            macOS) ditto -c -k --keepParent dist/JMFolio.app "$name.zip"; package="$name.zip" ;;
+            Linux) tar -czf "$name.tar.gz" -C dist JMFolio; package="$name.tar.gz" ;;
+          esac
+          echo "PACKAGE=$package" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.name.outputs.file }}
+          path: ${{ env.PACKAGE }}
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          path: packages
+          merge-multiple: true
+
+      - name: Create a draft release with all four packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" packages/*
+          --repo "$GITHUB_REPOSITORY" --draft --title "JMFolio ${GITHUB_REF_NAME#v}" --generate-notes
