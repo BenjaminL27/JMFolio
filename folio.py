@@ -6,9 +6,10 @@ import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, thread
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font as tkfont
 from PIL import Image, ImageTk, ImageOps, ImageGrab
-from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir, resource_dir
+from app_paths import FROZEN, RELEASES_URL, VERSION, default_library, pointer_file, program_dir, resource_dir
 from continuous_reader import ContinuousReader
-from dialogs import Tooltip, ask_number, ask_text, explain_library
+import dialogs
+from dialogs import Tooltip, WrapLabel, ask_number, ask_text
 import i18n
 from i18n import LANGUAGES, field_for_header, field_name, set_language, system_language, tr, variants
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
@@ -109,6 +110,21 @@ def reply_to_switch(error=None):
     sys.stdout.buffer.write(json.dumps(error).encode("ascii") + b"\n")
     sys.stdout.buffer.flush()
 
+def offered_library():
+    """The default folder for a new library when JMFolio can write there, else None.
+
+    Data in a program folder that cannot be written to, such as one in Program Files, is not offered.
+    On macOS the default is in Documents and is offered without trying: writing there asks the user.
+    """
+    folder = default_library()
+    if sys.platform != "darwin":
+        try:
+            with tempfile.TemporaryFile(dir=folder if folder.is_dir() else folder.parent):
+                pass
+        except OSError:
+            return None
+    return folder
+
 def open_library():
     """Open the requested or remembered library, asking for a folder when neither works."""
     folder, confirmed = requested_library()
@@ -119,20 +135,26 @@ def open_library():
         if folder is None and not POINTER.exists() and LEGACY_POINTER != POINTER:
             folder = read_pointer(LEGACY_POINTER)
             legacy = LEGACY_POINTER
+    # A true first start: nothing requested and nothing remembered.
+    first_start = folder is None and not chosen and (POINTER is None or not POINTER.exists())
+    if first_start and is_library(default_library()):
+        # Nothing is remembered, as in a copy that cannot save where its library is, but the usual place has one.
+        folder, first_start = default_library(), False
     hint = folder
-    # A true first start (nothing requested or remembered yet) first explains what a library is.
-    first_start = folder is None and not chosen and POINTER is not None and not POINTER.exists()
     while True:
         if folder is None:
             legacy = None
             if first_start:
-                first_start = False
-                if not explain_library(root):
+                # One dialog says what a library is and where it goes; using its folder needs no second question.
+                folder = dialogs.choose_first_library(root, offered_library())
+                if folder is None:
                     raise SystemExit
-            folder = choose_library_folder(hint)
-            if folder is None:
-                raise SystemExit
-            chosen, confirmed = True, False
+                chosen, confirmed = True, True
+            else:
+                folder = choose_library_folder(hint)
+                if folder is None:
+                    raise SystemExit
+                chosen, confirmed = True, False
         lock = LibraryLock(folder)
         try:
             create = not is_library(folder)
@@ -665,9 +687,9 @@ def review_ocr():
         preview.image = photo
         preview.pack(anchor="w", pady=(0, 6))
         if candidate.note:
-            ttk.Label(panel, text=candidate.note, wraplength=610).pack(anchor="w")
+            WrapLabel(panel, 610, text=candidate.note).pack(anchor="w")
         saved = before.get(field, "")
-        ttk.Label(panel, text=tr("Saved: {value}", value=saved or "—"), wraplength=610).pack(anchor="w", pady=(4, 0))
+        WrapLabel(panel, 610, text=tr("Saved: {value}", value=saved or "—")).pack(anchor="w", pady=(4, 0))
         ttk.Label(panel, text=tr("Suggested value (editable)")).pack(anchor="w")
         entry = ttk.Entry(panel)
         entry.insert(0, candidate.value)
@@ -2727,7 +2749,7 @@ class TaskList:
         ttk.Button(self.banner,text=tr("Try again"),command=tasks.retry_failed).pack(side="right")
         # For checks that wait: go on without JMComic.
         self.screenshots_button=ttk.Button(self.banner,text=tr("Verify from screenshots only"),command=tasks.screenshots_only)
-        ttk.Label(self.banner,textvariable=self.paused,foreground="#a13a2b",wraplength=420,justify="left").pack(side="left")
+        WrapLabel(self.banner,420,textvariable=self.paused,foreground="#a13a2b",justify="left").pack(side="left")
         self.running=tk.StringVar(master=window)
         ttk.Label(self.progress,textvariable=self.running).pack(side="left")
         self.bar=ttk.Progressbar(self.progress,mode="determinate")
@@ -3990,7 +4012,7 @@ def log_in(then=None):
     password=ttk.Entry(frame,width=32,show="•")
     password.grid(row=1,column=1,pady=4)
     note=tk.StringVar(master=window,value=tr("The password is sent to JMComic only. JMFolio keeps the login until it closes and saves neither."))
-    ttk.Label(frame,textvariable=note,wraplength=340,justify="left").grid(row=2,column=0,columnspan=2,sticky="w",pady=8)
+    WrapLabel(frame,340,textvariable=note,justify="left").grid(row=2,column=0,columnspan=2,sticky="w",pady=8)
     buttons=ttk.Frame(frame)
     buttons.grid(row=3,column=0,columnspan=2,sticky="e")
     def submit(_=None):
@@ -4059,7 +4081,7 @@ def test_connection():
     when=tk.StringVar(master=window,value=tr("Last test: {time}",time=connection["time"]) if connection["time"] else "")
     for row,(label,value) in enumerate(((tr("Catalog service"),catalog),(tr("Comic images"),pages))):
         ttk.Label(frame,text=label).grid(row=row,column=0,sticky="nw",pady=4,padx=(0,12))
-        ttk.Label(frame,textvariable=value,wraplength=320,justify="left").grid(row=row,column=1,sticky="w",pady=4)
+        WrapLabel(frame,320,textvariable=value,justify="left").grid(row=row,column=1,sticky="w",pady=4)
     ttk.Label(frame,textvariable=when).grid(row=2,column=0,columnspan=2,sticky="w",pady=(8,0))
     def run():
         button.configure(state="disabled")
@@ -4216,13 +4238,13 @@ review_button=ttk.Button(single_panel,command=review_ocr)
 # For a comic without a readable ZIP: Download to library and Import ZIP…; while it downloads, its progress.
 download_box=ttk.Frame(single_panel)
 download_text=tk.StringVar()
-ttk.Label(download_box,textvariable=download_text,wraplength=220,justify="left").pack(anchor="w",pady=(0,2))
+WrapLabel(download_box,220,textvariable=download_text,justify="left").pack(anchor="w",pady=(0,2))
 download_actions=ttk.Frame(download_box); download_actions.pack(fill="x")
 download_choices=[ttk.Button(download_actions) for _ in range(3)]
 single_panel.pack(fill="x")
 multi_panel=ttk.Frame(side)
 multi_text=tk.StringVar()
-ttk.Label(multi_panel,textvariable=multi_text,wraplength=220,justify="left").pack(anchor="w",pady=(0,8))
+WrapLabel(multi_panel,220,textvariable=multi_text,justify="left").pack(anchor="w",pady=(0,8))
 # Each batch action takes the selection of the moment it is clicked.
 multi_download=ttk.Button(multi_panel,command=lambda:download_selected())
 multi_download.pack(fill="x",pady=2)
@@ -4236,7 +4258,7 @@ result_panel=ttk.Frame(side)
 result_actions=ttk.Frame(result_panel); result_actions.pack(fill="x")
 result_choices=[ttk.Button(result_actions) for _ in range(3)]
 result_state=tk.StringVar(); result_details=tk.StringVar()
-ttk.Label(result_panel,textvariable=result_state,wraplength=220,justify="left").pack(anchor="w",pady=(6,0))
+WrapLabel(result_panel,220,textvariable=result_state,justify="left").pack(anchor="w",pady=(6,0))
 # Read-only text: it can be selected and copied, and the wheel scrolls it. details and result_details keep
 # the same words for whoever reads them back.
 info_frame=ttk.Frame(side); info_frame.pack(fill="both",expand=True,pady=(10,0))
@@ -4346,7 +4368,7 @@ tree.bind(f"<{MOD}-A>",select_all)
 tree.bind("<Delete>",delete_selection)
 # Shown over the list when it is empty (see show_empty_state).
 style.configure("Empty.TLabel",background=style.lookup("Treeview","fieldbackground") or "white",foreground="#5b6762")
-empty_label=ttk.Label(body,style="Empty.TLabel",anchor="center",justify="center",wraplength=440,padding=12)
+empty_label=WrapLabel(body,440,style="Empty.TLabel",anchor="center",justify="center",padding=12)
 jm_hint=ttk.Button(body)
 # Placed before the list, so a short window shrinks the list and keeps the footer.
 footer=ttk.Frame(root); footer.pack(side="bottom",fill="x",before=body)
@@ -4481,7 +4503,7 @@ def open_updates():
     updates["component"]=ttk.Label(frame,text=jm_component_text())
     updates["component"].pack(anchor="w")
     updates["text"]=tk.StringVar(master=window)
-    ttk.Label(frame,textvariable=updates["text"],wraplength=400,justify="left").pack(anchor="w",pady=(8,4))
+    WrapLabel(frame,400,textvariable=updates["text"],justify="left").pack(anchor="w",pady=(8,4))
     updates["bar"]=ttk.Progressbar(frame,length=400,mode="determinate")
     updates["bar"].pack(fill="x",pady=(0,8))
     automatic=tk.BooleanVar(master=window,value=read_settings(library).get("check_updates",True))

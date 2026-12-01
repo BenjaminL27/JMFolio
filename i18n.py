@@ -129,11 +129,24 @@ ZH = {
     "Copy a listing screenshot first. You can also press {shortcut} in the main window.":
         "先复制作品页截图，也可以在主窗口按 {shortcut}。",
     "Shortcut: F11. Press Esc to leave full screen.": "快捷键 F11，按 Esc 退出全屏。",
-    "Welcome to JMFolio": "欢迎使用 JMFolio",
-    "A library is a folder where JMFolio keeps copies of your comics, their covers and your reading progress. "
-    "Choose an empty folder to start a new library, or choose an existing one.":
-        "书库是一个文件夹，JMFolio 把作品的副本、封面和阅读进度都存在里面。选一个空文件夹新建书库，或选已有的书库。",
-    "Choose library folder…": "选择书库文件夹…",
+    # The first start
+    "Choose a location": "选择存放位置",
+    "JMFolio keeps your comics, covers, reading progress and settings together in one folder, called the library.":
+        "JMFolio 会把漫画、封面、阅读进度和设置都放在这一个文件夹里，这个文件夹叫「书库」。",
+    "Location:": "位置：",
+    "Change…": "更改…",
+    "No folder chosen yet": "还没有选择文件夹",
+    "{size} free on this disk.": "这个磁盘还有 {size} 可用。",
+    "{first} {second}": "{first}{second}",
+    "A new library will be created here.": "将在这里新建书库。",
+    "A new library will be created here. Files already in this folder are left as they are.": "将在这里新建书库。文件夹里已有的文件不会被改动。",
+    "This folder already holds a library. It will be opened.": "这个文件夹里已经有书库，将直接打开。",
+    "JMFolio cannot write to its own folder here. Choose a folder for the library.": "JMFolio 无法写入这里的程序文件夹，请为书库选一个文件夹。",
+    "You can change it later with Library → Switch library….": "以后可以在「书库 → 切换书库…」里更换。",
+    "Use this location": "使用这个位置",
+    "Open this library": "打开这个书库",
+    "Choose a folder…": "选择文件夹…",
+    "Could not use this folder": "无法使用这个文件夹",
     "Quit": "退出",
     "Language:": "语言：",
     "Sort:": "排序：",

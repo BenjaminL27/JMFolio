@@ -59,15 +59,24 @@ class LibraryInUse(LibraryError):
 
 
 def read_pointer(file):
-    """Return the absolute library path saved in a pointer file, or None."""
+    """Return the library path saved in a pointer file, or None.
+
+    A library inside the pointer's own folder is saved as a relative path, so the folder can be
+    renamed, moved or copied with the library in it. Other relative paths are not accepted.
+    """
+    file = Path(file)
     try:
-        text = Path(file).read_text(encoding="utf-8-sig").strip()
+        text = file.read_text(encoding="utf-8-sig").strip()
     except (OSError, UnicodeError):
         return None
     if not text:
         return None
     path = Path(text)
-    return path if path.is_absolute() else None
+    if path.is_absolute():
+        return path
+    if path.anchor or ".." in path.parts or path == Path("."):
+        return None
+    return file.parent.absolute() / path
 
 
 def write_pointer(file, folder, legacy=None):
@@ -80,7 +89,13 @@ def write_pointer(file, folder, legacy=None):
                                                  prefix=".folio-library-", delete=False) as out:
                     pending = Path(out.name)
                     cleanup.callback(pending.unlink, missing_ok=True)
-                    out.write(str(folder))
+                    try:
+                        # Inside the pointer's folder: relative, with forward slashes on every system.
+                        inside = folder.absolute().relative_to(file.parent.absolute())
+                        saved = inside.as_posix() if inside != Path(".") else str(folder)
+                    except ValueError:
+                        saved = str(folder)
+                    out.write(saved)
                 pending.replace(file)
     except OSError:
         return False
