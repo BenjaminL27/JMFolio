@@ -111,6 +111,9 @@ ZH = {
     "Title, author, tag or JM number · filters as you type": "标题、作者、标签或车牌号 · 输入即筛选",
     "JM number or keywords · press Enter to search online": "车牌号或关键字 · 按回车联网搜索",
     "Search JMComic": "搜索 JM",
+    "Multi-select": "多选",
+    "Tick several comics to act on them together. You can also hold {key} and click, "
+    "or hold Shift and click to select a range.": "勾选多部作品一起操作。也可以按住 {key} 点选、按住 Shift 连选。",
     "JM number": "车牌号",
     "Select a comic to see its details": "选中一部作品查看信息",
     "Your library is empty. Drag ZIPs, an Excel catalog or listing screenshots here, or click Import files….":

@@ -231,11 +231,12 @@ def directory(key):
     return d
 def natural(name):
     return [int(x) if i%2 else x.casefold() for i,x in enumerate(re.split(r"(\d+)",name))]
-def trade_column_widths(table):
+def trade_column_widths(table, fixed=()):
     """Dragging a divider in table's heading trades width between the two columns beside it.
 
     ttk's own dragging takes the width from the stretching columns, wherever they are, and cannot move
-    the right edge of a column that stretches. No column gets narrower than its minwidth.
+    the right edge of a column that stretches. No column gets narrower than its minwidth, and the
+    columns named in fixed keep their width.
     """
     drag = {}
 
@@ -252,6 +253,8 @@ def trade_column_widths(table):
             widths = table.column(left, "width"), table.column(right, "width")
         except tk.TclError:
             # The right edge of the last column: there is no neighbor to trade with.
+            return "break"
+        if table.column(left, "id") in fixed or table.column(right, "id") in fixed:
             return "break"
         drag.update(left=left, right=right, x=event.x, widths=widths)
         return "break"
@@ -277,6 +280,72 @@ def trade_column_widths(table):
     table.bind("<B1-Motion>", motion, add="+")
     table.bind("<ButtonRelease-1>", release, add="+")
 
+CHECKED, UNCHECKED = "☑", "☐"
+
+class Checkboxes:
+    """A column of boxes that shows which rows of a table are selected.
+
+    A click on a box switches that row alone, and the box in the heading selects every row or none.
+    Ticking a row and selecting it are the same thing, so Ctrl, Shift and the keyboard still work.
+    """
+
+    def __init__(self, table, column="check"):
+        self.table, self.column = table, column
+        self.marked = set()
+        table.heading(column, text=UNCHECKED, command=self.toggle_all)
+        table.column(column, width=34, minwidth=34, stretch=False, anchor="center")
+        table.bind("<ButtonPress-1>", self.pressed, add="+")
+        table.bind("<<TreeviewSelect>>", self.sync, add="+")
+
+    def shown(self):
+        display = tuple(self.table["displaycolumns"])
+        return display == ("#all",) or self.column in display
+
+    def fill(self):
+        """Give every row its box: after rows were added, or when the column appears."""
+        if not self.shown():
+            return
+        selected = set(self.table.selection())
+        for row in self.table.get_children():
+            self.table.set(row, self.column, CHECKED if row in selected else UNCHECKED)
+        self.marked = selected
+        self.mark_heading()
+
+    def sync(self, _=None):
+        """After the selection changed: only the rows that changed are touched."""
+        if not self.shown():
+            return
+        selected = set(self.table.selection())
+        for row in selected - self.marked:
+            self.table.set(row, self.column, CHECKED)
+        for row in self.marked - selected:
+            if self.table.exists(row):
+                self.table.set(row, self.column, UNCHECKED)
+        self.marked = selected
+        self.mark_heading()
+
+    def mark_heading(self):
+        rows = self.table.get_children()
+        self.table.heading(self.column, text=CHECKED if rows and len(self.table.selection()) == len(rows) else UNCHECKED)
+
+    def toggle_all(self):
+        rows = self.table.get_children()
+        if rows and len(self.table.selection()) == len(rows):
+            self.table.selection_remove(*rows)
+        elif rows:
+            self.table.selection_set(rows)
+
+    def pressed(self, event):
+        if not self.shown() or self.table.identify_region(event.x, event.y) != "cell":
+            return None
+        if self.table.column(self.table.identify_column(event.x), "id") != self.column:
+            return None
+        row = self.table.identify_row(event.y)
+        if row:
+            self.table.selection_toggle(row)
+            self.table.focus(row)
+            self.table.focus_set()
+        return "break"
 def index_zip(file):
     with zipfile.ZipFile(file) as z:
         infos = [i for i in z.infolist() if not i.is_dir() and Path(i.filename).suffix.lower() in formats and "__MACOSX" not in i.filename.split("/") and not Path(i.filename).name.startswith(".")]
@@ -978,7 +1047,7 @@ class ImportPreview:
             self.table.heading(column,text=label)
             self.table.column(column,width=width,minwidth=34 if column=="check" else 90,
                               stretch=column in ("file","status"),anchor="center" if column=="check" else "w")
-        trade_column_widths(self.table)
+        trade_column_widths(self.table,fixed=("check",))
         scrollbar=ttk.Scrollbar(frame,command=self.table.yview); self.table.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right",fill="y"); self.table.pack(fill="both",expand=True)
         self.table.bind("<ButtonRelease-1>",self.clicked)
@@ -1263,6 +1332,7 @@ def refresh(*_):
         sort_data[key]={"added":added,"updated":updated,"read":read_at,"rowid":rowid}
     keep=[key for key in old if tree.exists(key)]
     if keep: tree.selection_set(keep)
+    list_boxes.fill()
     sort_catalog()
     status.set(tr("Library “{name}” · {count} comics",name=library.name,count=len(tree.get_children()))); detail()
     show_empty_state()
@@ -1451,11 +1521,14 @@ def recently_deleted():
     actions.pack(side="bottom", fill="x")
     frame = ttk.Frame(window, padding=(12, 12, 12, 8))
     frame.pack(fill="both", expand=True)
-    table = ttk.Treeview(frame, columns=("item", "kind", "deleted"), show="headings", selectmode="extended")
-    for column, label, width in (("item", tr("Item"), 400), ("kind", tr("Kind"), 110), ("deleted", tr("Deleted on"), 120)):
+    # The boxes come first on screen; they are the last column, so the other values keep their places.
+    table = ttk.Treeview(frame, columns=("item", "kind", "deleted", "check"), show="headings", selectmode="extended",
+                         displaycolumns=("check", "item", "kind", "deleted"))
+    for column, label, width in (("item", tr("Item"), 366), ("kind", tr("Kind"), 110), ("deleted", tr("Deleted on"), 120)):
         table.heading(column, text=label)
         table.column(column, width=width, minwidth=160 if column == "item" else 80, stretch=column == "item")
-    trade_column_widths(table)
+    boxes = Checkboxes(table)
+    trade_column_widths(table, fixed=("check",))
     scrollbar = ttk.Scrollbar(frame, command=table.yview)
     table.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side="right", fill="y")
@@ -1476,6 +1549,7 @@ def recently_deleted():
             items[f"item{number}"] = item
             table.insert("", "end", iid=f"item{number}",
                          values=(describe(item), kinds[item["kind"]], local_date(item["deleted"])))
+        boxes.fill()
         if items:
             empty.place_forget()
         else:
@@ -2800,6 +2874,10 @@ def set_search_mode():
     search_label.configure(text=tr("JM number or keywords · press Enter to search online") if jm else
                            tr("Title, author, tag or JM number · filters as you type"))
     sort_box.configure(state="disabled" if jm else "readonly")
+    # JM results are handled one at a time.
+    tree.configure(selectmode="browse" if jm else "extended")
+    multi_button.configure(state="disabled" if jm else "normal")
+    show_checkboxes()
     if jm:
         search_button.pack(side="right",padx=(6,0),before=search_box)
         result_bar.pack(side="top",fill="x",pady=(0,6),before=scroll)
@@ -2808,6 +2886,24 @@ def set_search_mode():
         result_bar.pack_forget()
     refresh()
     search_box.focus_set()
+
+def show_checkboxes():
+    """The list's column of boxes is there while Multi-select is on, in the library."""
+    wanted=multi_select.get() and search_mode.get()=="library"
+    columns=(("check",) if wanted else ())+tuple(COLUMN_LABELS)
+    if tuple(tree["displaycolumns"])==columns:
+        return
+    # ttk leaves the other columns as they are, so the boxes take their width from them, and give it back.
+    change=tree.column("check","width") if wanted else -tree.column("check","width")
+    for name in ("Title","Author","JM","Status"):
+        width=tree.column(name,"width")
+        taken=min(change,width-tree.column(name,"minwidth"))
+        tree.column(name,width=width-taken)
+        change-=taken
+        if not change:
+            break
+    tree.configure(displaycolumns=columns)
+    list_boxes.fill()
 
 def search_jm_for(text):
     """From the library's empty list: search JMComic for the same words."""
@@ -3291,6 +3387,11 @@ search_label=ttk.Label(tabs,text=tr("Title, author, tag or JM number · filters 
 search_label.pack(side="left",padx=(4,0))
 search_row=ttk.Frame(search); search_row.pack(fill="x")
 # What is on the right is packed first so the search box takes only the remaining width.
+multi_select=tk.BooleanVar(value=False)
+multi_button=ttk.Checkbutton(search_row,text=tr("Multi-select"),variable=multi_select,command=show_checkboxes)
+multi_button.pack(side="right",padx=(12,0))
+Tooltip(multi_button,tr("Tick several comics to act on them together. You can also hold {key} and click, "
+                        "or hold Shift and click to select a range.",key="Command" if WINDOWING=="aqua" else "Ctrl"))
 sort_choice=tk.StringVar()
 sort_box=ttk.Combobox(search_row,textvariable=sort_choice,values=[tr(label) for label in SORTS.values()],state="readonly",width=14)
 sort_box.pack(side="right")
@@ -3409,13 +3510,15 @@ result_text=tk.StringVar()
 ttk.Button(result_bar,text=tr("Back to library"),command=lambda:go_to_library(None)).pack(side="right")
 more_button=ttk.Button(result_bar,text=tr("More results"),command=lambda:run_jm_search(more=True))
 ttk.Label(result_bar,textvariable=result_text).pack(side="left")
-tree=ttk.Treeview(body,columns=tuple(COLUMN_LABELS),show="headings",selectmode="extended")
+# The column of boxes that Multi-select shows is the last one, so the values of the others keep their places.
+tree=ttk.Treeview(body,columns=(*COLUMN_LABELS,"check"),displaycolumns=tuple(COLUMN_LABELS),show="headings",selectmode="extended")
 scroll=ttk.Scrollbar(body,command=tree.yview); scroll.pack(side="right",fill="y"); tree.configure(yscrollcommand=scroll.set)
 # The window's width goes to the title and the author; the JM number and the status keep theirs.
 for c,w,narrowest in zip(COLUMN_LABELS,(100,270,125,85),(90,120,60,76)):
     tree.heading(c,text=tr(COLUMN_LABELS[c]),command=lambda name=c:sort_catalog(name))
     tree.column(c,width=w,minwidth=narrowest,stretch=c in ("Title","Author"))
-trade_column_widths(tree)
+list_boxes=Checkboxes(tree)
+trade_column_widths(tree,fixed=("check",))
 def copy_jm(event):
     """A click on a JM number copies it, when the click selected just that row."""
     if tree.identify_region(event.x,event.y)!="cell" or tree.column(tree.identify_column(event.x),"id")!="JM":
@@ -3439,8 +3542,9 @@ def open_selected(_=None):
     return "break"
 
 def select_all(_=None):
-    """Select every row the list shows now, the filtered ones only."""
-    tree.selection_set(tree.get_children())
+    """Select every row the list shows now, the filtered ones only. JM results are chosen one at a time."""
+    if search_mode.get()=="library":
+        tree.selection_set(tree.get_children())
     return "break"
 
 tree.pack(fill="both",expand=True); tree.bind("<ButtonRelease-1>",copy_jm,add="+"); tree.bind("<<TreeviewSelect>>",detail,add="+")
