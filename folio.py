@@ -7,7 +7,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk, ImageOps, ImageGrab
 from continuous_reader import ContinuousReader
-from library_store import CATALOG, LibraryError, is_library, open_catalog, read_pointer, write_pointer
+from library_store import (CATALOG, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
+                           open_catalog, read_pointer, write_pointer)
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
@@ -74,10 +75,18 @@ def open_library():
                 "Create a new library here?", parent=root):
             pass
         else:
+            lock = LibraryLock(folder)
             try:
-                return folder, open_catalog(folder, create)
+                if not create:
+                    check_catalog(folder)  # before anything is written into the folder
+                lock.acquire()
+                return folder, lock, open_catalog(folder, create)
+            except LibraryInUse:
+                messagebox.showwarning("Library in use", f"{folder}\n\nThis library is already open in another "
+                                       "JMFolio window.", parent=root)
             except (OSError, sqlite3.Error, LibraryError) as error:
                 messagebox.showerror("Could not open library", f"{folder}\n\n{error}", parent=root)
+            lock.release()
         hint, folder = folder, None
 
 def remember_library(folder):
@@ -89,7 +98,8 @@ def remember_library(folder):
         except OSError:
             pass
 
-library, db = open_library()
+# library_lock stays referenced for the whole session; the lock ends with the process.
+library, library_lock, db = open_library()
 inbox = library / "Inbox"
 books = library / "Books"
 remember_library(library)
