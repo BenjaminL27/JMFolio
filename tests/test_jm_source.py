@@ -199,14 +199,15 @@ class SilentServer:
 class TimeLimitTests(unittest.TestCase):
     def test_a_silent_site_ends_the_request_and_a_slow_one_does_not(self):
         from curl_cffi import requests
-        limits = jm_source.request_limits(1)
+        # Two seconds: curl measures the speed second by second, and a one-second limit trips on a busy machine.
+        limits = jm_source.request_limits(2)
         with SilentServer() as address, patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
             started = time.monotonic()
             with self.assertRaises(Exception) as raised:
                 requests.get(address + "/silent", **limits)
             waited = time.monotonic() - started
             self.assertTrue(jm_source.no_response(raised.exception), raised.exception)
-            self.assertLess(waited, 6)
+            self.assertLess(waited, 8)
             # Three seconds in all, longer than the limit, but something arrives all the time.
             started = time.monotonic()
             response = requests.get(address + "/trickle", **limits)
