@@ -808,6 +808,8 @@ class ImportPreview:
         window.title(tr("Import preview")); window.geometry("860x420"); window.minsize(640,300)
         window.transient(root)
         window.protocol("WM_DELETE_WINDOW",self.close)
+        # Packed from the bottom first, so a short window shrinks the list and keeps the buttons.
+        actions=ttk.Frame(window,padding=(12,0,12,12)); actions.pack(side="bottom",fill="x")
         frame=ttk.Frame(window,padding=12); frame.pack(fill="both",expand=True)
         columns=("check","file","result","number","status")
         self.table=ttk.Treeview(frame,columns=columns,show="headings",selectmode="browse")
@@ -821,7 +823,6 @@ class ImportPreview:
         self.table.bind("<ButtonRelease-1>",self.clicked)
         self.table.bind("<Double-1>",self.double_clicked)
         self.table.bind("<space>",lambda _:self.toggle(self.table.focus()) or "break")
-        actions=ttk.Frame(window,padding=(12,0,12,12)); actions.pack(fill="x")
         ttk.Button(actions,text=tr("Select all"),command=lambda:self.select_all(True)).pack(side="left")
         ttk.Button(actions,text=tr("Select none"),command=lambda:self.select_all(False)).pack(side="left",padx=6)
         ttk.Button(actions,text=tr("Add files…"),command=lambda:choose(window)).pack(side="left")
