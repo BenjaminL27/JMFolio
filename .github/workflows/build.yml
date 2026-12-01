@@ -2,7 +2,8 @@ name: Build packages
 
 # Trial builds: run this workflow by hand (Actions > Build packages > Run workflow).
 # The packages (four zip or tar.gz files, the Windows installer and two macOS disk images) are
-# kept as workflow artifacts for 14 days; no release is made.
+# kept for 14 days as seven workflow artifacts, one for each file, so what Actions offers to
+# download is the file itself; no release is made.
 #
 # Releases: push a tag vX.Y.Z on the chosen commit; the tag must match app_paths.VERSION.
 # A draft GitHub Release with all packages is created only after every package
@@ -151,10 +152,32 @@ jobs:
           esac
           ls -l upload
 
-      - uses: actions/upload-artifact@v6
+      # Each file is an artifact of its own, uploaded as it is and named after the file. Without
+      # "archive: false" an artifact is a zip around the files, and a job has one of them for all.
+      # That option takes a single file, so the installer and the disk image get steps of their own.
+      - name: Upload the installer (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.name.outputs.file }}
-          path: upload/*
+          path: upload/${{ steps.name.outputs.file }}-setup.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the disk image (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          path: upload/${{ steps.name.outputs.file }}.dmg
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          path: upload/${{ steps.name.outputs.file }}.${{ runner.os == 'Linux' && 'tar.gz' || 'zip' }}
+          archive: false
           if-no-files-found: error
           retention-days: 14
 
@@ -167,10 +190,17 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/download-artifact@v6
+      # All seven files into one folder, as they were uploaded: the zip packages stay zips.
+      - uses: actions/download-artifact@v8
         with:
           path: packages
           merge-multiple: true
+          skip-decompress: true
+
+      - name: List the packages
+        run: |
+          ls -l packages
+          test "$(ls packages | wc -l)" -eq 7
 
       - uses: actions/setup-python@v6
         with:
