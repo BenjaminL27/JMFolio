@@ -20,6 +20,7 @@ from library_files import (SCREENSHOT, TRASH, clear_deleted, current_cover, dele
                            trash_file, trash_items)
 from listing_ocr import clean_title, comparable, verify_listing_metadata
 import components
+import theme
 import updater
 from tags import NONE as NO_TAGS, split_tags, tag_key, tag_spans
 
@@ -31,8 +32,10 @@ from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
 
 root = tk.Tk()
-# Until a library is open, the interface follows the system language.
+# Until a library is open, the interface follows the system language and the system's light or dark colors.
 set_language(system_language())
+style = theme.start(root)
+theme.apply(root, theme.resolve("system", root))
 WINDOWING = root.tk.call("tk", "windowingsystem")
 if WINDOWING == "win32":
     root.iconbitmap(default=str(resource_dir() / "assets" / "JMFolio.ico"))
@@ -192,6 +195,10 @@ library, library_lock, db, legacy = open_library()
 # A language chosen in this library wins over the system language.
 set_language(read_settings(library).get("language") or system_language())
 root.title(window_title())
+# So does an appearance chosen in it; without one, the system's setting stays.
+THEMES = {"system": "Follow system", "light": "Light", "dark": "Dark"}
+theme_setting = read_settings(library).get("theme") if read_settings(library).get("theme") in THEMES else "system"
+theme.apply(root, theme.resolve(theme_setting, root))
 if os.name == "nt":
     # OCR then reaches its language data by an ASCII-only relative path (listing_ocr.tessdata_dir).
     try:
@@ -2787,7 +2794,7 @@ class TaskList:
         ttk.Button(self.banner,text=tr("Try again"),command=tasks.retry_failed).pack(side="right")
         # For checks that wait: go on without JMComic.
         self.screenshots_button=ttk.Button(self.banner,text=tr("Verify from screenshots only"),command=tasks.screenshots_only)
-        WrapLabel(self.banner,420,textvariable=self.paused,foreground="#a13a2b",justify="left").pack(side="left")
+        WrapLabel(self.banner,420,textvariable=self.paused,foreground=theme.color("error"),justify="left").pack(side="left")
         self.running=tk.StringVar(master=window)
         ttk.Label(self.progress,textvariable=self.running).pack(side="left")
         self.bar=ttk.Progressbar(self.progress,mode="determinate")
@@ -3044,10 +3051,10 @@ def read():
     win.geometry(f"{min(950,root.winfo_screenwidth()-60)}x{min(800,root.winfo_screenheight()-110)}")
     win.title(book(key).get("Clean title") or key)
     palette=ttk.Style(win)
-    palette.configure("Reader.TFrame",background="#f3f3ef")
-    palette.configure("Reader.TLabel",background="#f3f3ef",foreground="#343e3a")
-    palette.configure("ReaderHint.TLabel",background="#f3f3ef",foreground="#a13a2b")
-    palette.configure("Reader.TRadiobutton",background="#f3f3ef",foreground="#293d34",padding=3)
+    palette.configure("Reader.TFrame",background=theme.color("reader"))
+    palette.configure("Reader.TLabel",background=theme.color("reader"),foreground=theme.color("reader_text"))
+    palette.configure("ReaderHint.TLabel",background=theme.color("reader"),foreground=theme.color("error"))
+    palette.configure("Reader.TRadiobutton",background=theme.color("reader"),foreground=theme.color("reader_choice"),padding=3)
     palette.configure("Reader.TButton",padding=(9,4))
     bar=ttk.Frame(win,style="Reader.TFrame",padding=(12,7)); bar.pack(fill="x")
     tools_bar=ttk.Frame(win,style="Reader.TFrame",padding=(12,4,12,8)); tools_bar.pack(fill="x")
@@ -4372,7 +4379,7 @@ def set_actions():
         review_button.pack_forget()
     update_download_panel()
 
-style=ttk.Style(); style.theme_use("clam"); style.configure("Treeview",rowheight=34)
+style.configure("Treeview",rowheight=34)
 # Occasional library actions live in the Library menu; the toolbar keeps the two ways to add comics.
 menubar=tk.Menu(root)
 library_menu=tk.Menu(menubar,tearoff=False)
@@ -4412,13 +4419,14 @@ tab_font.configure(size=tab_font.cget("size")+1)
 current_tab_font=tab_font.copy()
 current_tab_font.configure(weight="bold",underline=True)
 style.layout("Tab.TRadiobutton",[("Radiobutton.padding",{"sticky":"nswe","children":[("Radiobutton.label",{"sticky":"nswe"})]})])
-style.configure("Tab.TRadiobutton",font=tab_font,padding=(0,2,16,2),foreground="#5b6762")
-style.map("Tab.TRadiobutton",font=[("selected",current_tab_font)],foreground=[("selected","#1f2a26"),("active","#1f2a26")])
+style.configure("Tab.TRadiobutton",font=tab_font,padding=(0,2,16,2),foreground=theme.color("muted"))
+style.map("Tab.TRadiobutton",font=[("selected",current_tab_font)],
+          foreground=[("selected",theme.color("strong")),("active",theme.color("strong"))])
 search_mode=tk.StringVar(value="library")
 for value,label in (("library",tr("My library")),("jm",tr("JMComic online"))):
     ttk.Radiobutton(tabs,text=label,value=value,variable=search_mode,command=set_search_mode,
                     style="Tab.TRadiobutton",cursor="hand2").pack(side="left")
-search_label=ttk.Label(tabs,text=tr("Title, author, tag or JM number · filters as you type"),foreground="#5b6762")
+search_label=ttk.Label(tabs,text=tr("Title, author, tag or JM number · filters as you type"),foreground=theme.color("muted"))
 search_label.pack(side="left",padx=(4,0))
 search_row=ttk.Frame(search); search_row.pack(fill="x")
 # What is on the right is packed first so the search box takes only the remaining width.
@@ -4508,8 +4516,10 @@ info_text=tk.Text(info_frame,wrap="word",width=1,height=1,relief="flat",borderwi
                   font="TkDefaultFont",background=style.lookup("TFrame","background"),takefocus=False,state="disabled")
 info_text.tag_configure("cover",justify="center",spacing3=8)
 # A tag in the details filters the library by it when clicked; the ones the filter has are underlined.
-info_text.tag_configure("tag",foreground="#2f6b4f")
+info_text.tag_configure("tag",foreground=theme.color("accent"))
 info_text.tag_configure("tag-on",underline=True)
+# The color of a part of the text is not an option of the widget, so the change of appearance is told here.
+theme.listeners.append(lambda:info_text.tag_configure("tag",foreground=theme.color("accent")))
 def click_tag(event):
     """A click on a tag, not the end of dragging a selection over it."""
     if info_text.tag_ranges("sel") or search_mode.get()!="library":
@@ -4621,7 +4631,7 @@ tree.bind(f"<{MOD}-a>",select_all)
 tree.bind(f"<{MOD}-A>",select_all)
 tree.bind("<Delete>",delete_selection)
 # Shown over the list when it is empty (see show_empty_state).
-style.configure("Empty.TLabel",background=style.lookup("Treeview","fieldbackground") or "white",foreground="#5b6762")
+style.configure("Empty.TLabel",background=theme.color("window"),foreground=theme.color("muted"))
 empty_label=WrapLabel(body,440,style="Empty.TLabel",anchor="center",justify="center",padding=12)
 jm_hint=ttk.Button(body)
 # Placed before the list, so a short window shrinks the list and keeps the footer.
@@ -4630,7 +4640,7 @@ status_label=ttk.Label(footer,textvariable=status,padding=8)
 status_label.pack(side="left")
 # How many tasks run, wait or failed; a click opens the task list.
 task_summary=tk.StringVar()
-task_label=ttk.Label(footer,textvariable=task_summary,foreground="#2f6b4f",cursor="hand2")
+task_label=ttk.Label(footer,textvariable=task_summary,foreground=theme.color("accent"),cursor="hand2")
 task_label.pack(side="left",padx=(0,8))
 task_label.bind("<Button-1>",lambda _:task_list.show(front=True))
 # Updates come from the signed list on the releases page (see updater.py). A newer version downloads
@@ -4790,6 +4800,27 @@ language_box=ttk.Combobox(footer,textvariable=language_choice,values=list(LANGUA
 language_box.pack(side="right",padx=(0,10))
 ttk.Label(footer,text=tr("Language:")).pack(side="right",padx=(0,4))
 language_box.bind("<<ComboboxSelected>>",change_language)
+# The appearance is saved in the library too, and changes at once: light, dark, or whichever the system uses.
+theme_choice=tk.StringVar(value=tr(THEMES[theme_setting]))
+theme_box=ttk.Combobox(footer,textvariable=theme_choice,values=[tr(label) for label in THEMES.values()],state="readonly",width=12)
+theme_box.pack(side="right",padx=(0,10))
+ttk.Label(footer,text=tr("Appearance:")).pack(side="right",padx=(0,4))
+def change_theme(_=None):
+    """Use the chosen appearance now and save it in the library."""
+    global theme_setting
+    theme_setting=next((name for name,label in THEMES.items() if tr(label)==theme_choice.get()),theme_setting)
+    theme_box.selection_clear()
+    theme.apply(root,theme.resolve(theme_setting,root))
+    try:
+        write_settings(library,{**read_settings(library),"theme":theme_setting})
+    except OSError as error:
+        status.set(tr("The appearance could not be saved, so it lasts until JMFolio closes: {error}",error=error))
+theme_box.bind("<<ComboboxSelected>>",change_theme)
+def follow_system(event):
+    """With Follow system: when the window comes to the front, take the system's setting as it is now."""
+    if event.widget is root and theme_setting=="system":
+        theme.apply(root,theme.resolve("system",root))
+root.bind("<FocusIn>",follow_system,add="+")
 # Hover hints say why a button cannot be used right now, or how to use it.
 def busy_reason():
     if import_running:

@@ -9,6 +9,7 @@ import unicodedata
 from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
+import theme
 from i18n import tr
 from library_store import is_library
 
@@ -168,7 +169,7 @@ class Tooltip:
             # Keep the hint from taking focus away from the window on macOS.
             self.window.tk.call("::tk::unsupported::MacWindowStyle", "style", self.window._w, "help", "noActivates")
         tk.Label(self.window, text=wrap(text, tkfont.nametofont("TkDefaultFont"), 360), justify="left", wraplength=360,
-                 background="#fffbe6", foreground="#1f2a26",
+                 background=theme.color("tooltip"), foreground=theme.color("strong"),
                  relief="solid", borderwidth=1, padx=6, pady=3).pack()
         self.window.wm_geometry(f"+{self.widget.winfo_rootx() + 8}+{self.widget.winfo_rooty() + self.widget.winfo_height() + 4}")
 
@@ -227,8 +228,8 @@ def choose_first_library(parent, default=None):
     path_label = ttk.Label(row, justify="left")
     path_label.pack(side="left", anchor="n", padx=8)
     note = tk.StringVar(master=dialog)
-    WrapLabel(frame, 460, textvariable=note, justify="left", foreground="#5b6762").pack(anchor="w", pady=(6, 0))
-    WrapLabel(frame, 460, justify="left", foreground="#5b6762",
+    WrapLabel(frame, 460, textvariable=note, justify="left", foreground=theme.color("muted")).pack(anchor="w", pady=(6, 0))
+    WrapLabel(frame, 460, justify="left", foreground=theme.color("muted"),
               text=tr("You can change it later with Library → Switch library….")).pack(anchor="w", pady=(4, 14))
     chosen = {"folder": default}
     result = []
