@@ -32,9 +32,9 @@ PALETTES = {
         "muted": "#5b6762", "strong": "#1f2a26", "accent": "#2f6b4f", "error": "#a13a2b", "reader_text": "#343e3a",
         "reader_choice": "#293d34",
         # Used by name only: the filled part of a progress bar; a card, its border, a selected card and its
-        # border; the place of a cover that is missing or on its way; the border of a menu.
+        # border; the place of a cover that is missing or on its way; a menu JMFolio draws, and its border.
         "bar": "#dcdad5", "card": "#ffffff", "card_border": "#d5d2cb", "card_selected": "#dbe6f0", "card_selected_border": "#4a6984",
-        "placeholder": "#e6e3dd", "menu_border": "#9e9a91",
+        "placeholder": "#e6e3dd", "menu": "#ffffff", "menu_border": "#9e9a91",
     },
     "dark": {
         "frame": "#25272b", "window": "#1a1b1e", "lighter": "#34373c", "dark": "#1f2124", "darker": "#141517",
@@ -44,7 +44,7 @@ PALETTES = {
         "muted": "#9ca5a2", "strong": "#f1f3f2", "accent": "#6fc59b", "error": "#f08c7c", "reader_text": "#d3d8d6",
         "reader_choice": "#dfe3e1",
         "bar": "#3f77b0", "card": "#202226", "card_border": "#3a3d43", "card_selected": "#2a3f55", "card_selected_border": "#5b8fc4",
-        "placeholder": "#2e3136", "menu_border": "#4b4f56",
+        "placeholder": "#2e3136", "menu": "#2b2e33", "menu_border": "#4b4f56",
     },
 }
 CHOICES = ("system", "light", "dark")

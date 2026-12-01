@@ -20,6 +20,7 @@ from library_files import (SCREENSHOT, TRASH, clear_deleted, current_cover, dele
                            trash_file, trash_items)
 from listing_ocr import clean_title, comparable, verify_listing_metadata
 import components
+import menus
 import theme
 import updater
 from tags import NONE as NO_TAGS, split_tags, tag_key, tag_spans
@@ -4390,14 +4391,21 @@ library_menu.add_command(label=tr("Task list…"),command=lambda:task_list.show(
 library_menu.add_separator()
 library_menu.add_command(label=tr("Show in folder"),command=lambda:open_folder(library))
 MENU_SWITCH,MENU_EXPORT,MENU_TRASH=0,1,2
-menubar.add_cascade(label=tr("Library"),menu=library_menu)
 # JM: this session's login and the connection test. Downloads are in the task list (Library menu).
 jm_menu=tk.Menu(menubar,tearoff=False)
 jm_menu.add_command(label=tr("Log in to JMComic…"),command=log_in)
 jm_menu.add_command(label=tr("Test connection…"),command=test_connection)
 JM_LOGIN,JM_TEST=0,1
-menubar.add_cascade(label="JM",menu=jm_menu)
-root.configure(menu=menubar)
+if menus.OWN:
+    # The system's menu bar cannot follow the appearance: a row of JMFolio's own stands in for it, with the same menus.
+    menu_row=menus.MenuBar(root)
+    menu_row.pack(fill="x")
+    menu_row.add(tr("Library"),library_menu)
+    menu_row.add("JM",jm_menu)
+else:
+    menubar.add_cascade(label=tr("Library"),menu=library_menu)
+    menubar.add_cascade(label="JM",menu=jm_menu)
+    root.configure(menu=menubar)
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
 # The name is set in Comic Sans MS where the system has it, as Windows and macOS do, else in the serif it had.
 heading_family="Comic Sans MS" if "Comic Sans MS" in tkfont.families() else "Georgia"
@@ -4511,7 +4519,7 @@ WrapLabel(result_panel,220,textvariable=result_state,justify="left").pack(anchor
 # Read-only text: it can be selected and copied, and the wheel scrolls it. details and result_details keep
 # the same words for whoever reads them back.
 info_frame=ttk.Frame(side); info_frame.pack(fill="both",expand=True,pady=(10,0))
-info={"shown":None,"key":None,"photo":None}
+info={"shown":None,"key":None,"photo":None,"menu":None}
 info_text=tk.Text(info_frame,wrap="word",width=1,height=1,relief="flat",borderwidth=0,highlightthickness=0,padx=0,pady=0,
                   font="TkDefaultFont",background=style.lookup("TFrame","background"),takefocus=False,state="disabled")
 info_text.tag_configure("cover",justify="center",spacing3=8)
@@ -4556,10 +4564,7 @@ info_menu.add_command(label=tr("Select all"),command=select_info)
 def info_context(event):
     info_text.focus_set()
     info_menu.entryconfigure(0,state="normal" if info_text.tag_ranges("sel") else "disabled")
-    try:
-        info_menu.tk_popup(event.x_root,event.y_root)
-    finally:
-        info_menu.grab_release()
+    info["menu"]=menus.popup(info_menu,event.x_root,event.y_root)
     return "break"
 # Tk gives a read-only text the focus on a click on Windows only; without it the selection does not show
 # and the copy shortcut goes elsewhere.
