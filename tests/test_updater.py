@@ -77,6 +77,11 @@ class ReleaseTests(unittest.TestCase):
         (self.release / "update.json.sig").write_bytes(updater.sign(data, SEED))
         return entry
 
+    def test_packaged_updates_use_the_shipped_url_and_key(self):
+        with patch.object(updater, "FROZEN", True):
+            self.assertEqual(updater.manifest_url(), updater.MANIFEST_URL)
+            self.assertEqual(updater.public_key(), updater.PUBLIC_KEY)
+
     def test_a_newer_jm_component_is_offered_without_a_new_jmfolio(self):
         self.publish_component()
         manifest = updater.check_list()

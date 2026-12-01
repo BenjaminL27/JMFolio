@@ -48,11 +48,14 @@ class UpdateError(Exception):
 
 
 def manifest_url():
-    # The variables point a development build at a local test server and key.
+    if FROZEN:
+        return MANIFEST_URL
     return os.environ.get("JMFOLIO_UPDATE_URL") or MANIFEST_URL
 
 
 def public_key():
+    if FROZEN:
+        return PUBLIC_KEY
     return os.environ.get("JMFOLIO_UPDATE_KEY") or PUBLIC_KEY
 
 
@@ -153,15 +156,15 @@ def fetch(url, limit, timeout=20):
     return data
 
 
-def check_list(timeout=20):
+def check_list(timeout=20, *, url=None, key=None):
     """The update list on the releases page, once its signature is checked."""
-    url = manifest_url()
+    url = url or manifest_url()
     data = fetch(url, 1_000_000, timeout)
     try:
         signature = base64.b64decode(fetch(url + ".sig", 10_000, timeout).strip(), validate=True)
     except ValueError as error:
         raise UpdateError(tr("The update list is not signed by JMFolio's release key.")) from error
-    return verify(data, signature)
+    return verify(data, signature, key)
 
 
 def check(timeout=20, manifest=None):

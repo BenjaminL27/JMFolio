@@ -3637,11 +3637,9 @@ def run_self_test():
                                   "sha256": hashlib.sha256(part.read_bytes()).hexdigest()}}}).encode()
         (release / "update.json").write_bytes(data)
         (release / "update.json.sig").write_bytes(updater.sign(data, base64.b64encode(key.seed).decode()))
-        saved = {name: os.environ.get(name) for name in ("JMFOLIO_UPDATE_URL", "JMFOLIO_UPDATE_KEY")}
-        os.environ["JMFOLIO_UPDATE_URL"] = (release / "update.json").as_uri()
-        os.environ["JMFOLIO_UPDATE_KEY"] = base64.b64encode(key.public_key().export_key(format="raw")).decode()
+        test_key = base64.b64encode(key.public_key().export_key(format="raw")).decode()
         try:
-            manifest = updater.check_list()
+            manifest = updater.check_list(url=(release / "update.json").as_uri(), key=test_key)
             found = updater.check(manifest=manifest)
             note = updater.download(found, folder=release)
             if not system.startswith("macos"):
@@ -3653,11 +3651,6 @@ def run_self_test():
             if not (unpacked / "jm_source.py").is_file():
                 raise RuntimeError(f"The JM component was not unpacked into {unpacked}")
         finally:
-            for name, value in saved.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
             shutil.rmtree(release, ignore_errors=True)
         return f"checked, downloaded and unpacked a signed test update and JM component for {system}"
 
