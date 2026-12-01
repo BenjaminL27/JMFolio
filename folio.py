@@ -2,11 +2,11 @@ from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 import datetime, urllib.request, webbrowser, xml.etree.ElementTree as ET
-import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, zipfile
+import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, traceback, zipfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk, ImageOps, ImageGrab
-from app_paths import FROZEN, pointer_file, program_dir
+from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir
 from continuous_reader import ContinuousReader
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            open_catalog, read_pointer, remove_abandoned_check_copies, write_pointer)
@@ -120,6 +120,28 @@ books = library / "Books"
 temp_dir = library / TEMP
 tempfile.tempdir = str(temp_dir)
 remove_abandoned_check_copies()
+ERROR_LOG = library / ".jmfolio-errors.log"
+
+def report_callback_error(kind, value, trace):
+    """Show unexpected errors and keep the details; a packaged build has no console."""
+    details = "".join(traceback.format_exception(kind, value, trace))
+    if sys.stderr is not None:
+        sys.stderr.write(details)
+    saved = None
+    try:
+        previous = ERROR_LOG.read_text(encoding="utf-8")[-200_000:] if ERROR_LOG.exists() else ""
+        ERROR_LOG.write_text(f"{previous}[{datetime.datetime.now():%Y-%m-%d %H:%M:%S}] JMFolio {VERSION}\n"
+                             f"{details}\n", encoding="utf-8")
+        saved = ERROR_LOG
+    except (OSError, UnicodeError):
+        pass
+    try:
+        messagebox.showerror("Unexpected error", f"{value}" + (f"\n\nDetails were saved to {saved}" if saved else ""),
+                             parent=root)
+    except tk.TclError:
+        pass
+
+root.report_callback_exception = report_callback_error
 HEAD = ["JM number","Clean title","Author","Cover","Tags","Tag coverage","Pages","Listed","Updated","Uploader","Listing title","Description","Work / series","Notes","Characters"]
 pool = ThreadPoolExecutor(max_workers=2)
 imports = ThreadPoolExecutor(max_workers=1)
