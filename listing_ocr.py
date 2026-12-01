@@ -541,8 +541,8 @@ def verify_listing_metadata(picture, bounds):
     with LocalOCR() as ocr:
         if not ocr.available:
             return Listing(frozenset(), {}, {}, (
-                tr("OCR is unavailable in this copy of JMFolio. Download it again from the releases page.")
-                if FROZEN else tr("OCR is unavailable. Run Start JMFolio.cmd to install it.")))
+                tr("Text recognition is unavailable in this copy of JMFolio. Download it again from the releases page.")
+                if FROZEN else tr("Text recognition is unavailable. Run Start JMFolio.cmd to install it.")))
         scanned = ocr.read(picture, full, 11)
         details = ocr.read(picture, detail, 11) if detail != full else scanned
         body = block_text(details) or block_text(scanned)
@@ -573,5 +573,5 @@ def verify_listing_metadata(picture, bounds):
         else:
             warning = ""
         if not scanned and not details:
-            warning = tr("OCR could not read this screenshot.")
+            warning = tr("JMFolio could not read this screenshot.")
         return Listing(numbers, fields, candidates, warning)

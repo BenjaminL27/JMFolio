@@ -1,5 +1,6 @@
 """Find, lock and open a JMFolio library folder. This module has no user interface."""
 from contextlib import closing, ExitStack
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -31,10 +32,21 @@ SYSTEM_TEMP = system_temp()
 LOCK = ".jmfolio-lock"
 # Only JMFolio writes here, so the whole folder can be emptied when the library opens.
 TEMP = ".jmfolio-temp"
+# The library format this version writes, kept in SQLite's user_version. Earlier versions left it at 0.
+# Format 1 adds when a comic was added and last changed, and when each edition was last read.
+FORMAT = 1
 SCHEMA = """
-CREATE TABLE books(id TEXT PRIMARY KEY, meta TEXT NOT NULL DEFAULT '{}', cover TEXT);
-CREATE TABLE editions(id TEXT, hash TEXT, path TEXT, pages TEXT, position INTEGER DEFAULT 0, PRIMARY KEY(id,hash));
+CREATE TABLE books(id TEXT PRIMARY KEY, meta TEXT NOT NULL DEFAULT '{}', cover TEXT, added TEXT, updated TEXT);
+CREATE TABLE editions(id TEXT, hash TEXT, path TEXT, pages TEXT, position INTEGER DEFAULT 0, read_at TEXT,
+                      PRIMARY KEY(id,hash));
+PRAGMA user_version=1;
 """
+
+
+def timestamp(seconds=None):
+    """A UTC time as the catalog stores it: ISO 8601 text, which sorts in time order."""
+    moment = datetime.now(timezone.utc) if seconds is None else datetime.fromtimestamp(seconds, timezone.utc)
+    return moment.isoformat(timespec="seconds")
 
 
 class LibraryError(Exception):
@@ -197,6 +209,56 @@ def remove_abandoned_check_copies(minimum_age=60):
         shutil.rmtree(candidate, ignore_errors=True)
 
 
+def file_times(folder):
+    """Modification times of the files a comic keeps in the library."""
+    try:
+        with os.scandir(folder) as entries:
+            return [entry.stat().st_mtime for entry in entries if entry.is_file()]
+    except OSError:
+        return []
+
+
+def upgrade(db, folder):
+    """Bring a catalog written by an earlier version up to FORMAT, in one transaction.
+
+    The new columns are nullable, so earlier versions can still open and write the library;
+    comics they add get their times the next time this version opens it. Missing times come
+    from the comic's files, and added times never go backwards in the order the comics were
+    entered, so sorting by date added keeps that order.
+    """
+    current = db.execute("PRAGMA user_version").fetchone()[0] >= FORMAT
+    if current and not db.execute("SELECT 1 FROM books WHERE added IS NULL OR updated IS NULL LIMIT 1").fetchone():
+        return
+    folder = Path(folder)
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if not current:
+            for table, column in (("books", "added"), ("books", "updated"), ("editions", "read_at")):
+                if column not in {row[1] for row in db.execute(f"PRAGMA main.table_info({table})")}:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+        rows = db.execute("SELECT id, added, updated FROM books ORDER BY rowid").fetchall()
+        files = {key: file_times(folder / "Books" / key) for key, added, updated in rows
+                 if added is None or updated is None}
+        fallback = next((min(times) for times in files.values() if times), (folder / CATALOG).stat().st_mtime)
+        running = None
+        for key, added, updated in rows:
+            times = files.get(key, [])
+            if added is not None:
+                first = datetime.fromisoformat(added).timestamp()
+            else:
+                first = min(times) if times else (running if running is not None else fallback)
+            running = first if running is None else max(running, first)
+            if key in files:
+                db.execute("UPDATE books SET added=COALESCE(added,?), updated=COALESCE(updated,?) WHERE id=?",
+                           (timestamp(running), timestamp(max([running, *times])), key))
+        if not current:
+            db.execute(f"PRAGMA user_version={FORMAT}")
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
 def open_catalog(folder, create=False, *, initialize_temp=False):
     """Open the original. Only the session holding the library lock may initialize temp."""
     folder = Path(folder)
@@ -212,7 +274,9 @@ def open_catalog(folder, create=False, *, initialize_temp=False):
             db.executescript("BEGIN;\n" + SCHEMA + "COMMIT;")
         else:
             validate_schema(db)
-        for name in ("Inbox", "Books"):
+            upgrade(db, folder)
+        # Libraries from earlier versions may also have an Inbox folder; it is left alone.
+        for name in ("Books",):
             directory = folder / name
             if not directory.is_dir():
                 directory.mkdir()
