@@ -422,6 +422,17 @@ ZH = {
     "Could not restore": "无法还原",
     "Restored {name}": "已还原「{name}」",
     "Restored {count} items": "已还原 {count} 项",
+    "Delete permanently…": "彻底删除…",
+    "Delete permanently": "彻底删除",
+    "Select what to delete first": "先选中要彻底删除的项目",
+    "Delete {name} permanently?\n\nIt is removed from the disk and cannot be restored.":
+        "彻底删除「{name}」？\n\n它将从磁盘删除，无法还原。",
+    "Delete these {count} items permanently?\n{names}\n\nThey are removed from the disk and cannot be restored.":
+        "彻底删除这 {count} 项？\n{names}\n\n它们将从磁盘删除，无法还原。",
+    "Could not delete": "无法删除",
+    "Deleted {name} permanently": "已彻底删除「{name}」",
+    "Deleted {count} items permanently": "已彻底删除 {count} 项",
+    "{count} could not be deleted": "{count} 项没能删除",
     # Managing files
     "Comic is open": "作品正在阅读",
     "Close the reader of {key} first, then manage its files.": "请先关闭 {key} 的阅读窗口，再管理它的文件。",
@@ -485,6 +496,9 @@ ZH = {
     "This is the ZIP the edition already has.": "这就是这个版本现在的 ZIP。",
     "{key} already has this ZIP as another edition.": "{key} 的另一个版本已经是这个 ZIP。",
     "JMFolio can't restore this item.": "JMFolio 无法还原这一项。",
+    "JMFolio can't delete this item.": "JMFolio 无法删除这一项。",
+    "{name} is in use by another program. Close it there, then try again.": "「{name}」正被别的程序使用。请在那里关闭它，再重试。",
+    "A file of this item is in use by another program. Close it there, then try again.": "这一项里有文件正被别的程序使用。请在那里关闭它，再重试。",
     "The ZIP at {path} has different contents. Move it aside before restoring.":
         "{path} 里的 ZIP 内容不同。请先移走该文件，再还原。",
     # Reading

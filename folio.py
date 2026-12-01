@@ -14,8 +14,9 @@ from i18n import LANGUAGES, field_for_header, field_name, set_language, system_l
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            install_note, library_file, open_catalog, read_pointer, read_settings,
                            remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_settings)
-from library_files import (SCREENSHOT, TRASH, current_cover, edition_label, edition_path, free_path, move_to_comic,
-                           pack_pages, rename_edition, replace_edition, restore, trash_comic, trash_file, trash_items)
+from library_files import (SCREENSHOT, TRASH, clear_deleted, current_cover, delete_item, edition_label, edition_path,
+                           free_path, move_to_comic, pack_pages, rename_edition, replace_edition, restore, trash_comic,
+                           trash_file, trash_items)
 from listing_ocr import clean_title, comparable, verify_listing_metadata
 import components
 import updater
@@ -1536,10 +1537,15 @@ def delete_selection(event=None):
     return delete_entry(event)
 
 
+# The open Recently Deleted window's way to list its items again, after a retry from the task list.
+trash_window = {"fill": None}
+
 def recently_deleted():
-    """What was moved to Recently Deleted, with a way to put it back."""
+    """What was moved to Recently Deleted, with a way to put it back or to delete it for good."""
     if import_running or switch_pending or root.grab_current() is not None:
         return
+    # What an earlier permanent delete could not remove goes now.
+    clear_deleted(library)
     window = tk.Toplevel(root)
     window.title(tr("Recently Deleted"))
     window.geometry("720x400")
@@ -1585,7 +1591,8 @@ def recently_deleted():
         update()
 
     def update(*_):
-        restore_button.configure(state="normal" if table.selection() else "disabled")
+        for button in (restore_button, delete_button):
+            button.configure(state="normal" if table.selection() else "disabled")
 
     def put_back():
         # Comics first, so a file restored with its comic goes into the comic with its details.
@@ -1608,6 +1615,33 @@ def recently_deleted():
             status.set(tr("Restored {name}", name=describe(chosen[0])) if len(restored) == 1
                        else tr("Restored {count} items", count=len(restored)))
 
+    def delete_for_good():
+        chosen = [items[iid] for iid in table.selection()]
+        if not chosen:
+            return
+        names = "\n".join(describe(item) for item in chosen[:10]) + ("\n…" if len(chosen) > 10 else "")
+        question = (tr("Delete {name} permanently?\n\nIt is removed from the disk and cannot be restored.", name=describe(chosen[0]))
+                    if len(chosen) == 1 else
+                    tr("Delete these {count} items permanently?\n{names}\n\nThey are removed from the disk and cannot be restored.",
+                       count=len(chosen), names=names))
+        if not messagebox.askokcancel(tr("Delete permanently"), question, parent=window, default="cancel", icon="warning"):
+            return
+        deleted, failed = 0, []
+        for item in chosen:
+            try:
+                delete_item(library, item["path"])
+                deleted += 1
+            except (OSError, ValueError) as error:
+                # It is still whole in Recently Deleted, and listed with the reason where it can be tried again.
+                failed.append(tasks.problem(tr("Delete permanently"), describe(item), tr("Could not delete"), error,
+                                            retry=lambda item=item: delete_item(library, item["path"]), show=False))
+        fill()
+        status.set((tr("Deleted {name} permanently", name=describe(chosen[0])) if len(chosen) == 1 and deleted else
+                    tr("Deleted {count} items permanently", count=deleted))
+                   + (" · " + tr("{count} could not be deleted", count=len(failed)) if failed else ""))
+        if failed:
+            task_list.show(failed[0])
+
     def show():
         chosen = table.selection()
         if len(chosen) == 1:
@@ -1619,10 +1653,21 @@ def recently_deleted():
     restore_button = ttk.Button(actions, text=tr("Restore"), command=put_back)
     restore_button.pack(side="left")
     Tooltip(restore_button, lambda: "" if table.selection() else tr("Select what to restore first"))
+    delete_button = ttk.Button(actions, text=tr("Delete permanently…"), command=delete_for_good)
+    delete_button.pack(side="left", padx=(6, 0))
+    Tooltip(delete_button, lambda: "" if table.selection() else tr("Select what to delete first"))
     ttk.Button(actions, text=tr("Show in folder"), command=show).pack(side="left", padx=6)
-    ttk.Button(actions, text=tr("Close"), command=window.destroy).pack(side="right")
+
+    def close():
+        if trash_window["fill"] is fill:
+            trash_window["fill"] = None
+        window.destroy()
+
+    ttk.Button(actions, text=tr("Close"), command=close).pack(side="right")
     table.bind("<<TreeviewSelect>>", update, add="+")
-    window.bind("<Escape>", lambda _: window.destroy())
+    window.bind("<Escape>", lambda _: close())
+    window.protocol("WM_DELETE_WINDOW", close)
+    trash_window["fill"] = fill
     fill()
     try:
         window.grab_set()
@@ -2138,6 +2183,9 @@ class Tasks:
             else:
                 task["state"]="done"
             refresh()
+            if trash_window["fill"] is not None:
+                # Recently Deleted is open: what was restored or deleted there leaves its list.
+                trash_window["fill"]()
             show_tasks()
 
     def clear_finished(self):

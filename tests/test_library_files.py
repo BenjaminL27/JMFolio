@@ -292,6 +292,72 @@ class LibraryFileTests(unittest.TestCase):
         # A note without a usable time is dated by its file.
         self.assertEqual(datetime.fromisoformat(old["deleted"]).year, datetime.now().year)
 
+    def test_deleting_for_good_removes_the_item_and_nothing_else(self):
+        self.library.comic("JM1", {"Clean title": "One"})
+        self.library.edition("JM1", A)
+        self.library.comic("JM2")
+        kept = self.library.edition("JM2", B)
+        (self.library.comic("JM3") / "listing-0123.png").write_bytes(b"png")
+        comic = files.trash_comic(self.db, self.folder, "JM1")
+        shot = files.trash_file(self.db, self.folder, "JM3", screenshot="listing-0123.png")
+        files.delete_item(self.folder, comic)
+        self.assertFalse(comic.exists())
+        [left] = files.trash_items(self.folder)
+        self.assertEqual((left["kind"], left["path"]), ("screenshot", shot))
+        self.assertEqual(sorted(path.name for path in (self.folder / files.TRASH).iterdir()), [shot.name])
+        # The library itself is untouched, and what was not chosen can still be restored.
+        self.assertTrue(kept.is_file())
+        self.assertEqual(files.restore(self.db, self.folder, shot), "JM3")
+        self.assertEqual((files.comic_folder(self.folder, "JM3") / "listing-0123.png").read_bytes(), b"png")
+
+    def test_only_items_of_recently_deleted_are_deleted_for_good(self):
+        trash = self.folder / files.TRASH
+        (trash / "notes").mkdir(parents=True)
+        (trash / "notes" / "mine.txt").write_text("x", encoding="utf-8")
+        home = self.library.comic("JM1")
+        for path in (trash / "notes", home, trash / "missing"):
+            with self.subTest(path=path.name), self.assertRaises(ValueError):
+                files.delete_item(self.folder, path)
+        self.assertTrue((trash / "notes" / "mine.txt").is_file() and home.is_dir())
+
+    def test_an_item_in_use_stays_whole_and_can_be_restored(self):
+        self.library.comic("JM1", {"Clean title": "One"})
+        self.library.edition("JM1", A)
+        self.library.cover("JM1")
+        item = files.trash_comic(self.db, self.folder, "JM1")
+        before = sorted(str(path.relative_to(item)) for path in item.rglob("*"))
+        # The rename is what fails while a file is in use; any reason for it to fail must leave the item alone.
+        with patch.object(files.os, "rename", side_effect=PermissionError(13, "in use")), self.assertRaises(OSError):
+            files.delete_item(self.folder, item)
+        self.assertEqual(sorted(str(path.relative_to(item)) for path in item.rglob("*")), before)
+        self.assertEqual(len(files.trash_items(self.folder)), 1)
+        self.assertEqual(files.restore(self.db, self.folder, item), "JM1")
+        self.assertEqual(len(self.library.editions("JM1")), 1)
+
+    def test_what_a_delete_could_not_remove_is_removed_later(self):
+        self.library.comic("JM1")
+        self.library.edition("JM1", A)
+        item = files.trash_comic(self.db, self.folder, "JM1")
+        real_unlink = Path.unlink
+
+        def stubborn(path, *args, **kwargs):
+            if path.suffix == ".zip":
+                raise PermissionError(13, "in use")
+            return real_unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", stubborn):
+            files.delete_item(self.folder, item)
+        trash = self.folder / files.TRASH
+        [doomed] = list(trash.iterdir())
+        # It is not offered for restoring any more, and it still says whose it is.
+        self.assertTrue(doomed.name.startswith(files.DELETING) and (doomed / "entry.json").is_file())
+        self.assertEqual(files.trash_items(self.folder), [])
+        # Someone else's folder with such a name is left alone.
+        (trash / "deleting-mine").mkdir()
+        (trash / "deleting-mine" / "keep.txt").write_text("x", encoding="utf-8")
+        files.clear_deleted(self.folder)
+        self.assertEqual([path.name for path in trash.iterdir()], ["deleting-mine"])
+
 
 if __name__ == "__main__":
     unittest.main()
