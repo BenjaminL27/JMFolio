@@ -21,6 +21,7 @@ from library_files import (SCREENSHOT, TRASH, clear_deleted, current_cover, dele
 from listing_ocr import clean_title, comparable, verify_listing_metadata
 import components
 import updater
+from tags import NONE as NO_TAGS, split_tags, tag_key, tag_spans
 
 # The JM interface, from the newest working component in the program folder or the copy built in.
 # Nothing goes online until the user searches in JM mode, downloads, logs in or tests the connection.
@@ -1356,6 +1357,12 @@ def write_workbook(target,keys=None):
         if pending is not None:
             pending.unlink(missing_ok=True)
         w.close()
+# The tags chosen to filter the library, {key: spelling} (see tags.tag_key); NO_TAGS stands for the comics
+# without any. A comic is listed when it has all of them. The choice lasts for this run.
+tag_filter={}
+# For the tag panel, {key: [spelling, comics]} over the comics the list shows: with that tag chosen as well,
+# so many would remain.
+tag_counts={}
 def current():
     """The library comic when exactly one is selected."""
     sel=tree.selection()
@@ -1370,20 +1377,31 @@ def refresh(*_):
         return
     old=selected_keys(); tree.delete(*tree.get_children())
     q=query.get().strip().casefold()
-    sort_data.clear()
+    sort_data.clear(); tag_counts.clear()
+    total=0
     for key,m,rowid,added,updated,read_at in db.execute(
             "SELECT b.id,b.meta,b.rowid,b.added,b.updated,max(e.read_at) FROM books b "
             "LEFT JOIN editions e ON b.id=e.id GROUP BY b.id ORDER BY b.id"):
         data=json.loads(m)
+        total+=1
         if q not in (key+" "+" ".join(map(str,data.values()))).casefold(): continue
+        tags=split_tags(data.get("Tags")) or {NO_TAGS:""}
+        if any(name not in tags for name in tag_filter): continue
+        for name,spelling in tags.items():
+            tag_counts.setdefault(name,[spelling,0])[1]+=1
         tree.insert("","end",iid=key,values=(key,data.get("Clean title") or key,data.get("Author",""),row_status(key)))
         sort_data[key]={"added":added,"updated":updated,"read":read_at,"rowid":rowid}
     keep=[key for key in old if tree.exists(key)]
     if keep: tree.selection_set(keep)
     list_boxes.fill()
     sort_catalog()
-    status.set(tr("Library “{name}” · {count} comics",name=library.name,count=len(tree.get_children()))); detail()
+    shown=len(tree.get_children())
+    # A list that leaves comics out says how many of the library's it shows.
+    status.set(tr("Library “{name}” · {count} comics",name=library.name,count=shown) if shown==total else
+               tr("Library “{name}” · {shown} of {total} comics",name=library.name,shown=shown,total=total))
+    detail()
     show_empty_state()
+    tag_panel.fill()
 def show_empty_state():
     """Say what to do when the list is empty: the library is, the search found nothing, or JM mode waits for a search."""
     jm_hint.place_forget()
@@ -1403,6 +1421,11 @@ def show_empty_state():
             message=tr("Nothing on JMComic matches “{text}”.",text=jm_results["text"])
         else:
             message=tr("Type a JM number or keywords, then press Enter or click Search JMComic.")
+    elif tag_filter:
+        message=(tr("Nothing in your library matches “{text}” and has all the chosen tags.",text=text) if text else
+                 tr("No comic in your library has all the chosen tags."))
+        jm_hint.configure(text=tr("Clear tags"),command=clear_tags)
+        jm_hint.place(in_=tree,relx=0.5,rely=0.55,anchor="center")
     elif text:
         message=tr("Nothing in your library matches “{text}”.",text=text)
         # What the library does not have may be on JMComic: the same words, searched there.
@@ -1455,7 +1478,18 @@ def detail(*_):
     listed=m.get("Pages","")
     ep=db.execute("SELECT pages FROM editions WHERE id=? ORDER BY rowid DESC LIMIT 1",(key,)).fetchone()
     if ep and str(listed).isdigit() and int(listed)!=len(json.loads(ep[0])):m["Pages"]=tr("{listed} listed · {archived} in the ZIP",listed=listed,archived=len(json.loads(ep[0])))
-    text="\n\n".join(f"{field_name(k)}\n{m[k]}" for k in ("Clean title","Author","Tags","Pages","Work / series") if m.get(k))
+    text,links="",[]
+    for k in ("Clean title","Author","Tags","Pages","Work / series"):
+        if not m.get(k):
+            continue
+        label=field_name(k)
+        if text:
+            text+="\n\n"
+        if k=="Tags":
+            # Where each tag is in the text: a click on one filters the library by it.
+            start=len(text)+len(label)+1
+            links=[(start+first,start+last,name) for first,last,name in tag_spans(m[k])]
+        text+=f"{label}\n{m[k]}"
     added,updated,read_at=db.execute("SELECT b.added,b.updated,max(e.read_at) FROM books b LEFT JOIN editions e ON b.id=e.id "
                                      "WHERE b.id=? GROUP BY b.id",(key,)).fetchone()
     dates=[]
@@ -1463,7 +1497,7 @@ def detail(*_):
     if updated: dates.append(tr("Updated on {date}",date=local_date(updated)))
     if read_at: dates.append(tr("Last read on {date}",date=local_date(read_at)))
     details.set("\n\n".join(part for part in (text,"\n".join(dates)) if part))
-    show_info(key,details.get(),cover,load_cover)
+    show_info(key,details.get(),cover,load_cover,links=links)
 def local_date(stamp):
     """A stored UTC time as a date in the computer's time zone."""
     return datetime.datetime.fromisoformat(stamp).astimezone().strftime("%Y-%m-%d")
@@ -3609,6 +3643,10 @@ def set_search_mode():
     tree.configure(selectmode="browse" if jm else "extended")
     multi_button.configure(state="disabled" if jm else "normal")
     show_checkboxes()
+    # Tags filter the library only; the chosen ones wait for the library tab.
+    if jm:
+        tag_panel.close()
+    show_tag_row()
     if jm:
         search_button.pack(side="right",padx=(6,0),before=search_box)
         result_bar.pack(side="top",fill="x",pady=(0,6),before=scroll)
@@ -3618,6 +3656,160 @@ def set_search_mode():
         forget_covers()
     refresh()
     search_box.focus_set()
+
+def tag_label(name,spelling=""):
+    return tr("(no tags)") if name==NO_TAGS else spelling or name
+
+def toggle_tag(name):
+    """Add a tag to the library's filter, or take it out. NO_TAGS chooses the comics without tags."""
+    if name in tag_filter:
+        del tag_filter[name]
+    else:
+        tag_filter[name]=tag_counts.get(name,[name])[0]
+    show_tag_row()
+    refresh()
+
+def clear_tags():
+    tag_filter.clear()
+    show_tag_row()
+    refresh()
+
+def show_tag_row():
+    """The chosen tags in a row under the search box, each a button that takes it out. The row and the
+    Tags button belong to the library tab."""
+    for chip in tag_row.winfo_children():
+        chip.destroy()
+    in_library_tab=search_mode.get()=="library"
+    tags_button.configure(text=tr("Tags ({count})",count=len(tag_filter)) if tag_filter else tr("Tags"),
+                          state="normal" if in_library_tab else "disabled")
+    if not tag_filter or not in_library_tab:
+        tag_row.pack_forget()
+        return
+    ttk.Label(tag_row,text=tr("Tags:"))
+    for name,spelling in tag_filter.items():
+        chip=ttk.Button(tag_row,text=tag_label(name,spelling)+" ×",style="Chip.TButton",command=lambda name=name:toggle_tag(name))
+        Tooltip(chip,tr("Remove this tag from the filter"))
+    ttk.Button(tag_row,text=tr("Clear"),style="Chip.TButton",command=clear_tags)
+    if not tag_row.winfo_manager():
+        tag_row.pack(fill="x",pady=(6,0))
+    flow_tags()
+
+def flow_tags(_=None):
+    """Lay the chosen tags out from the left, on as many lines as the width needs."""
+    width=tag_row.winfo_width() if tag_row.winfo_width()>1 else search.winfo_width()
+    x=y=line=0
+    for chip in tag_row.winfo_children():
+        wide,high=chip.winfo_reqwidth(),chip.winfo_reqheight()
+        if x and x+wide>width:
+            x,y,line=0,y+line+4,0
+        chip.place(x=x,y=y+(0 if isinstance(chip,ttk.Button) else 2))
+        x+=wide+6
+        line=max(line,high)
+    if int(tag_row.cget("height"))!=y+line:
+        tag_row.configure(height=y+line)
+
+class TagPanel:
+    """The library's tags, each with its number of comics; a click on one filters the list by it.
+
+    A small window that stays open beside the list. The numbers follow the search box and the tags
+    already chosen: they say how many comics would remain with that tag chosen as well. A tag no listed
+    comic has is left out, unless it is one of the chosen."""
+
+    def __init__(self):
+        self.window=None
+        self.by_name=False
+
+    def open(self):
+        return self.window is not None and self.window.winfo_exists()
+
+    def show(self):
+        if self.open():
+            self.window.lift()
+            self.window.focus_set()
+            return
+        window=self.window=tk.Toplevel(root)
+        window.title(tr("Tags"))
+        window.transient(root)
+        # Below the button, kept on the screen.
+        x=min(tags_button.winfo_rootx(),root.winfo_screenwidth()-340)
+        y=min(tags_button.winfo_rooty()+tags_button.winfo_height()+6,root.winfo_screenheight()-520)
+        window.geometry(f"320x440+{max(x,0)}+{max(y,0)}")
+        window.minsize(260,280)
+        frame=ttk.Frame(window,padding=12); frame.pack(fill="both",expand=True)
+        WrapLabel(frame,290,text=tr("Click a tag to show only the comics that have it. With several tags chosen, a comic must have them all."),
+                  justify="left").pack(anchor="w")
+        row=ttk.Frame(frame); row.pack(fill="x",pady=(8,6))
+        ttk.Label(row,text=tr("Find a tag:")).pack(side="left",padx=(0,6))
+        self.find=tk.StringVar(master=window)
+        entry=ttk.Entry(row,textvariable=self.find); entry.pack(side="left",fill="x",expand=True)
+        actions=ttk.Frame(frame); actions.pack(side="bottom",fill="x",pady=(8,0))
+        self.clear_button=ttk.Button(actions,text=tr("Clear"),command=clear_tags)
+        self.clear_button.pack(side="left")
+        ttk.Button(actions,text=tr("Close"),command=self.close).pack(side="right")
+        table=self.table=ttk.Treeview(frame,columns=("check","tag","count"),show="headings",selectmode="browse")
+        bar=ttk.Scrollbar(frame,command=table.yview); bar.pack(side="right",fill="y"); table.configure(yscrollcommand=bar.set)
+        table.column("check",width=34,minwidth=34,stretch=False,anchor="center")
+        table.column("tag",width=160,minwidth=80)
+        table.column("count",width=70,minwidth=50,stretch=False,anchor="e")
+        table.heading("tag",command=lambda:self.sort(True))
+        table.heading("count",command=lambda:self.sort(False))
+        table.pack(fill="both",expand=True)
+        table.bind("<ButtonRelease-1>",self.clicked)
+        for key_event in ("<space>","<Return>"):
+            table.bind(key_event,self.pressed)
+        self.find.trace_add("write",lambda *_:self.fill())
+        window.bind("<Escape>",lambda _:self.close())
+        window.protocol("WM_DELETE_WINDOW",self.close)
+        self.fill()
+        entry.focus_set()
+
+    def close(self):
+        if self.open():
+            self.window.destroy()
+        self.window=None
+
+    def sort(self,by_name):
+        self.by_name=by_name
+        self.fill()
+
+    def rows(self):
+        """(key, label, comics) for the tags to list, in the chosen order; the comics without tags last."""
+        rows=[(name,tag_label(name,spelling),count) for name,(spelling,count) in tag_counts.items()]
+        # A chosen tag that no listed comic has stays, so that it can be taken out here too.
+        rows+=[(name,tag_label(name,spelling),0) for name,spelling in tag_filter.items() if name not in tag_counts]
+        wanted=tag_key(self.find.get())
+        if wanted:
+            rows=[row for row in rows if wanted in row[0] or wanted in tag_key(row[1])]
+        return sorted(rows,key=lambda row:(row[0]==NO_TAGS,0 if self.by_name else -row[2],natural(row[0])))
+
+    def fill(self):
+        if not self.open():
+            return
+        table=self.table
+        top,chosen=table.yview()[0],table.selection()
+        table.delete(*table.get_children())
+        for name,label,count in self.rows():
+            table.insert("","end",iid="t:"+name,values=(CHECKED if name in tag_filter else UNCHECKED,label,count))
+        if chosen and table.exists(chosen[0]):
+            table.selection_set(chosen[0])
+            table.focus(chosen[0])
+        table.yview_moveto(top)
+        table.heading("tag",text=tr("Tag")+(" ▲" if self.by_name else ""))
+        table.heading("count",text=tr("Comics")+("" if self.by_name else " ▼"))
+        self.clear_button.configure(state="normal" if tag_filter else "disabled")
+
+    def clicked(self,event):
+        row=self.table.identify_row(event.y)
+        if row and self.table.identify_region(event.x,event.y)=="cell":
+            toggle_tag(row[2:])
+
+    def pressed(self,_=None):
+        chosen=self.table.selection()
+        if chosen:
+            toggle_tag(chosen[0][2:])
+        return "break"
+
+tag_panel=TagPanel()
 
 def show_checkboxes():
     """The list's column of boxes is there while Multi-select is on, in the library."""
@@ -3848,13 +4040,14 @@ def show_panel(panel):
         elif not each.winfo_manager():
             each.pack(fill="x",before=info_frame)
 
-def show_info(key,text,cover=None,load_cover=None,note=""):
+def show_info(key,text,cover=None,load_cover=None,note="",links=()):
     """Fill the area below the buttons with a cover, or note in its place, and text.
 
-    cover names the picture and load_cover() gives its PhotoImage. The same content again changes
-    nothing, so a refresh does not scroll the area back; the details of another key start at the top.
+    cover names the picture and load_cover() gives its PhotoImage. links are the tags in text, as
+    (start, end, key): each can be clicked. The same content again changes nothing, so a refresh does
+    not scroll the area back; the details of another key start at the top.
     """
-    signature=(key,text,cover,note)
+    signature=(key,text,cover,note,tuple(links),tuple(tag_filter))
     if signature==info["shown"]:
         return
     photo=None
@@ -3872,7 +4065,12 @@ def show_info(key,text,cover=None,load_cover=None,note=""):
         info_text.tag_add("cover","1.0","2.0")
     elif note:
         info_text.insert("end",note+"\n","cover")
-    info_text.insert("end",text)
+    position=0
+    for start,end,name in links:
+        info_text.insert("end",text[position:start])
+        info_text.insert("end",text[start:end],("tag","tag-on" if name in tag_filter else "tag-off","tag:"+name))
+        position=end
+    info_text.insert("end",text[position:])
     info_text.configure(state="disabled")
     # The widget shows the picture only while something refers to it.
     info.update(shown=signature,key=key,photo=photo)
@@ -4233,6 +4431,14 @@ sort_choice=tk.StringVar()
 sort_box=ttk.Combobox(search_row,textvariable=sort_choice,values=[tr(label) for label in SORTS.values()],state="readonly",width=14)
 sort_box.pack(side="right")
 ttk.Label(search_row,text=tr("Sort:")).pack(side="right",padx=(12,4))
+# Opens the library's tags; the ones chosen show in a row of their own under the search box.
+tags_button=ttk.Button(search_row,text=tr("Tags"),command=lambda:tag_panel.show())
+tags_button.pack(side="right",padx=(12,0))
+Tooltip(tags_button,lambda:tr("Show only the comics that have the tags you choose.") if search_mode.get()=="library" else
+        tr("Tags filter your library. JMComic results are not filtered."))
+style.configure("Chip.TButton",padding=(6,1),width=0)
+tag_row=ttk.Frame(search,height=1)
+tag_row.bind("<Configure>",flow_tags)
 def choose_sort(_=None):
     global jm_sort
     chosen=sort_choice.get()
@@ -4301,6 +4507,19 @@ info={"shown":None,"key":None,"photo":None}
 info_text=tk.Text(info_frame,wrap="word",width=1,height=1,relief="flat",borderwidth=0,highlightthickness=0,padx=0,pady=0,
                   font="TkDefaultFont",background=style.lookup("TFrame","background"),takefocus=False,state="disabled")
 info_text.tag_configure("cover",justify="center",spacing3=8)
+# A tag in the details filters the library by it when clicked; the ones the filter has are underlined.
+info_text.tag_configure("tag",foreground="#2f6b4f")
+info_text.tag_configure("tag-on",underline=True)
+def click_tag(event):
+    """A click on a tag, not the end of dragging a selection over it."""
+    if info_text.tag_ranges("sel") or search_mode.get()!="library":
+        return
+    name=next((each[4:] for each in info_text.tag_names(f"@{event.x},{event.y}") if each.startswith("tag:")),None)
+    if name is not None:
+        toggle_tag(name)
+info_text.tag_bind("tag","<Enter>",lambda _:info_text.configure(cursor="hand2"))
+info_text.tag_bind("tag","<Leave>",lambda _:info_text.configure(cursor=""))
+info_text.tag_bind("tag","<ButtonRelease-1>",click_tag)
 # A thin bar without arrows, shown only while there is more than fits. Its place stays reserved, so the text
 # does not wrap differently when it appears.
 style.layout("Info.Vertical.TScrollbar",[("Vertical.Scrollbar.trough",{"sticky":"ns","children":[
