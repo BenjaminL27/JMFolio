@@ -18,7 +18,7 @@ root = tk.Tk()
 SWITCH_CHILD = "--switch" in sys.argv[1:]
 if SWITCH_CHILD:
     root.withdraw()
-root.title("JMFolio · Comic library")
+root.title(f"JMFolio {VERSION} · Comic library")
 root.geometry("1060x740")
 root.minsize(820,520)
 # The last library is remembered next to the program, so deleting the program folder
@@ -1364,7 +1364,12 @@ def copy_jm(event):
 
 tree.pack(fill="both",expand=True); tree.bind("<ButtonRelease-1>",copy_jm,add="+"); tree.bind("<<TreeviewSelect>>",detail); tree.bind("<Double-1>",lambda event:read() if tree.identify_row(event.y) else None); tree.bind("<Return>",lambda _:read())
 tree.bind("<Delete>",delete_entry)
-ttk.Label(root,textvariable=status,padding=8).pack(anchor="w")
+footer=ttk.Frame(root); footer.pack(fill="x")
+ttk.Label(footer,textvariable=status,padding=8).pack(side="left")
+# Updates are manual: this only opens the download page in the browser.
+update_button=ttk.Button(footer,text="Check for updates",command=lambda:webbrowser.open(RELEASES_URL))
+update_button.pack(side="right",padx=8,pady=4)
+ttk.Label(footer,text=f"Version {VERSION}").pack(side="right")
 query.trace_add("write",refresh); refresh()
 try:
     cfg=json.loads((library/"discovery.json").read_text(encoding="utf-8"))
