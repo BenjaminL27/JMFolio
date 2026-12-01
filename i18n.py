@@ -80,6 +80,12 @@ def field_name(field):
     return FIELD_ZH.get(field, field) if language == "zh" else field
 
 
+def field_for_header(header):
+    """The stored field an Excel header names, in either language; other headers are kept as they are."""
+    text = "" if header is None else str(header).strip()
+    return next((field for field, chinese in FIELD_ZH.items() if text in (field, chinese)), text or None)
+
+
 def variants(text):
     """The text in every interface language, for reading back what either one wrote."""
     return {text, ZH.get(text, text)}
@@ -241,6 +247,7 @@ ZH = {
     "Edit {key}": "编辑 {key}",
     "Save changes": "保存修改",
     "Comic catalog.xlsx": "漫画目录.xlsx",
+    "Catalog": "目录",
     "Export failed": "导出失败",
     "Exported {name}": "已导出 {name}",
     "Entry is open": "条目正在阅读",

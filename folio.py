@@ -10,7 +10,7 @@ from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir
 from continuous_reader import ContinuousReader
 from dialogs import ask_number, ask_text
 import i18n
-from i18n import LANGUAGES, field_name, set_language, system_language, tr, variants
+from i18n import LANGUAGES, field_for_header, field_name, set_language, system_language, tr, variants
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            library_file, open_catalog, read_pointer, read_settings, remove_abandoned_check_copies,
                            stored_path, write_pointer, write_settings)
@@ -310,7 +310,8 @@ def read_catalog(path):
         try:
             for sheet in workbook:
                 rows=iter(sheet.values)
-                headers=next(rows,())
+                # English and Chinese headers name the same stored fields.
+                headers=[field_for_header(header) for header in next(rows,())]
                 if "JM number" not in headers:
                     continue
                 illustrations={image.anchor._from.row+1:image for image in sheet._images
@@ -321,6 +322,8 @@ def read_catalog(path):
                     if key:
                         data={field:(value.strftime("%Y-%m-%d") if isinstance(value,datetime.datetime) else str(value))
                               for field,value in data.items() if field and value is not None and field!="Cover"}
+                        if "Tag coverage" in data:
+                            data["Tag coverage"]=coverage_value(data["Tag coverage"])
                         art=illustrations.get(number)
                         result.append((key,data,art._data() if art else None))
         finally:
@@ -819,9 +822,11 @@ def export():
         return
     status.set(tr("Exported {name}",name=target.name))
 def write_workbook(target):
-    w=Workbook(); s=w.active; s.title="Catalog"; s.append(HEAD)
+    # Headers and tag coverage follow the interface language; importing reads either language.
+    w=Workbook(); s=w.active; s.title=tr("Catalog"); s.append([field_name(k) for k in HEAD])
     for n,(key,m,cover) in enumerate(db.execute("SELECT id,meta,cover FROM books ORDER BY id"),2):
         data=json.loads(m); data["JM number"]=key
+        if "Tag coverage" in data: data["Tag coverage"]=coverage_label(data["Tag coverage"])
         s.append([data.get(k,"") for k in HEAD])
         for cell in s[n]:
             if cell.data_type=='f': cell.data_type='s'

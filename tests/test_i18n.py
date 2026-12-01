@@ -35,6 +35,20 @@ class TranslationTableTests(unittest.TestCase):
     def test_no_leftover_translations(self):
         self.assertEqual(set(i18n.ZH) - set(translated_texts()), set())
 
+    def test_every_catalog_field_has_a_chinese_header(self):
+        source = (Path(__file__).resolve().parent.parent / "folio.py").read_text(encoding="utf-8")
+        fields = next(ast.literal_eval(node.value) for node in ast.walk(ast.parse(source))
+                      if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "HEAD")
+        self.assertEqual(sorted(fields), sorted(i18n.FIELD_ZH))
+        self.assertEqual(len(set(i18n.FIELD_ZH.values())), len(i18n.FIELD_ZH))
+
+    def test_headers_in_either_language_name_the_same_field(self):
+        cases = {"JM number": "JM number", "JM号": "JM number", " 封面 ": "Cover", "Cover": "Cover",
+                 "标签完整度": "Tag coverage", "My column": "My column", None: None, "  ": None}
+        for header, field in cases.items():
+            with self.subTest(header=header):
+                self.assertEqual(i18n.field_for_header(header), field)
+
 
 class LanguageTests(unittest.TestCase):
     def tearDown(self):
