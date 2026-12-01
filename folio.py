@@ -849,7 +849,12 @@ def paste_screenshot(event=None):
             else:
                 status.set(hint)
         elif event is None:
-            status.set(tr("Copy a listing screenshot first, then click Recognize screenshot."))
+            # The button was clicked and nothing can happen: say so where it is seen. The shortcut stays
+            # silent, since it may only have been meant to paste text.
+            messagebox.showinfo(tr("Recognize screenshot"),
+                                tr("There is no picture on the clipboard. Copy a listing screenshot first, then click "
+                                   "Recognize screenshot. You can also press {shortcut} in the main window.",
+                                   shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"), parent=root)
         return
     if import_running:
         status.set(tr("JMFolio is importing. Try again when it finishes."))
@@ -3417,7 +3422,8 @@ def switch_library():
     if target is None:
         return
     if target == library:
-        status.set(tr("This library is already open"))
+        messagebox.showinfo(tr("Switch library"), tr("This library is already open. To switch, choose another folder."),
+                            parent=root)
         return
     create = not is_library(target)
     if create and not confirm_new_library(target):
@@ -3566,6 +3572,7 @@ def set_search_mode():
     multi_button.configure(state="disabled" if jm else "normal")
     show_checkboxes()
     if jm:
+        update_search_button()
         search_button.pack(side="right",padx=(6,0),before=search_box)
         result_bar.pack(side="top",fill="x",pady=(0,6),before=scroll)
     else:
@@ -3609,6 +3616,10 @@ def go_to_library(key=None):
         tree.selection_set(key)
         tree.focus(key)
         tree.see(key)
+
+def update_search_button(*_):
+    """Search JMComic can be clicked when there is something to search for and no search is running."""
+    search_button.configure(state="normal" if query.get().strip() and not jm_results["busy"] else "disabled")
 
 def run_jm_search(event=None,more=False):
     """Search JMComic for what is in the search box: a whole JM number looks the comic up, anything else is a keyword."""
@@ -3657,6 +3668,7 @@ def run_jm_search(event=None,more=False):
     return "break"
 
 def show_jm_results():
+    update_search_button()
     # More results are added below the ones shown, which keep their place and selection.
     rows=["jm:"+item["number"] for item in jm_results["items"]]
     shown_rows=list(tree.get_children())
@@ -4525,7 +4537,7 @@ for button in selection_buttons[1:]:
 Tooltip(language_box,busy_reason)
 Tooltip(status_label,lambda:str(library))
 accept_drops(root)
-query.trace_add("write",refresh); refresh()
+query.trace_add("write",refresh); query.trace_add("write",update_search_button); refresh()
 if AFTER_UPDATE:
     status.set(tr("Updated to JMFolio {version}",version=VERSION))
 # A quiet check a few seconds after start, unless it is turned off in the update window.

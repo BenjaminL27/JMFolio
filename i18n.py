@@ -219,7 +219,8 @@ ZH = {
     "Import in progress": "正在导入",
     "Wait for the current import to finish before switching libraries.": "请等当前导入完成后再切换书库。",
     "Wait for the current import to finish before closing JMFolio.": "请等当前导入完成后再关闭 JMFolio。",
-    "This library is already open": "这个书库已经打开",
+    "Switch library": "切换书库",
+    "This library is already open. To switch, choose another folder.": "这个书库已经打开。要切换请选择别的文件夹。",
     "Could not switch libraries": "无法切换书库",
     "Opening {path}…": "正在打开 {path}…",
     "The new window closed before it finished opening the library.": "新窗口在打开书库前就关闭了。",
@@ -279,7 +280,9 @@ ZH = {
         "预览后 ZIP 已更改。请关闭预览，重新添加这个文件。",
     "The workbook needs a JM number column and at least one row with a JM number": "工作簿需要有「车牌号」（或 JM号、JM number）列，并且至少有一行带车牌号",
     # Screenshots and OCR
-    "Copy a listing screenshot first, then click Recognize screenshot.": "请先复制作品页截图，再点「识别截图」。",
+    "There is no picture on the clipboard. Copy a listing screenshot first, then click Recognize screenshot. "
+    "You can also press {shortcut} in the main window.":
+        "剪贴板里没有图片。先复制一张作品页截图，再点「识别截图」，也可以在主窗口按 {shortcut}。",
     "JMFolio is importing. Try again when it finishes.": "JMFolio 正在导入，完成后再试。",
     "Pasting screenshots on Linux needs wl-clipboard (Wayland) or xclip (X11). "
     "Install one of them with your package manager.":
