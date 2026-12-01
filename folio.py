@@ -2170,8 +2170,14 @@ def read():
     if not key or import_running:return
     editions=readable_editions(key)
     if not editions and not has_edition(key):
-        messagebox.showinfo(tr("No ZIP yet"),tr("There is no ZIP for this comic yet. Drag its ZIP into the window, or add it with Import files….")
-                            if DROPS else tr("There is no ZIP for this comic yet. Add it with Import files…."),parent=root)
+        if downloads.state(key) in ("running","waiting"):
+            messagebox.showinfo(tr("Still downloading"),tr("{key} is still downloading. You can read it when the download has finished.",key=key),parent=root)
+            return
+        # The details on the right offer both ways to get the ZIP.
+        messagebox.showinfo(tr("No ZIP yet"),tr("There is no ZIP for this comic yet. Click Download to library on the right to download it from JMComic. "
+                                                "If you already have its ZIP, drag it into the window or click Import ZIP….")
+                            if DROPS else tr("There is no ZIP for this comic yet. Click Download to library on the right to download it from JMComic. "
+                                             "If you already have its ZIP, click Import ZIP…."),parent=root)
         return
     idx=1
     if len(editions)>1:

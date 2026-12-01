@@ -430,8 +430,14 @@ ZH = {
         "{path} 里的 ZIP 内容不同。请先移走该文件，再还原。",
     # Reading
     "No ZIP yet": "还没有 ZIP",
-    "There is no ZIP for this comic yet. Drag its ZIP into the window, or add it with Import files….": "还没有这部作品的 ZIP。把 ZIP 拖进窗口，或用「导入文件…」添加。",
-    "There is no ZIP for this comic yet. Add it with Import files….": "还没有这部作品的 ZIP。请用「导入文件…」添加。",
+    "There is no ZIP for this comic yet. Click Download to library on the right to download it from JMComic. "
+    "If you already have its ZIP, drag it into the window or click Import ZIP….":
+        "这部作品还没有 ZIP。点右侧的「下载到书库」可以直接从 JM 下载。已经有 ZIP 的话，把它拖进窗口，或点「导入 ZIP…」。",
+    "There is no ZIP for this comic yet. Click Download to library on the right to download it from JMComic. "
+    "If you already have its ZIP, click Import ZIP….":
+        "这部作品还没有 ZIP。点右侧的「下载到书库」可以直接从 JM 下载。已经有 ZIP 的话，点「导入 ZIP…」添加。",
+    "Still downloading": "还在下载",
+    "{key} is still downloading. You can read it when the download has finished.": "{key} 还在下载，下载完成后就可以阅读。",
     "Choose edition": "选择版本",
     "{number}. {edition} · {pages} pages": "{number}. {edition} · {pages} 页",
     "ZIP not found": "找不到 ZIP",
