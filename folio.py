@@ -4,10 +4,11 @@ from concurrent.futures import ThreadPoolExecutor
 import datetime, urllib.request, webbrowser, xml.etree.ElementTree as ET
 import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, traceback, zipfile
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
+from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageTk, ImageOps, ImageGrab
 from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir
 from continuous_reader import ContinuousReader
+from dialogs import ask_number, ask_text
 from i18n import set_language, system_language
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            library_file, open_catalog, read_pointer, read_settings, remove_abandoned_check_copies,
@@ -376,8 +377,7 @@ def apply_screenshot(prepared, path=None, contents=None):
             reason = f"Confirm the JM number for {path.name}."
         else:
             reason = warning or "JMFolio could not identify a single JM number."
-        entry = simpledialog.askstring("Identify screenshot", f"{reason}\nJM number:",
-                                       initialvalue=detected or named or "", parent=root)
+        entry = ask_text(root, "Identify screenshot", f"{reason}\nJM number:", detected or named or "")
         if entry is None:
             return None
         key = canon(entry)
@@ -664,7 +664,7 @@ def apply_import(path,prepared):
     if extension in formats:
         return "" if apply_screenshot(prepared, path=path) else None
     if not key:
-        entry=simpledialog.askstring("Match archive",f"JM number for {path.name}",parent=root)
+        entry=ask_text(root,"Match archive",f"JM number for {path.name}")
         if entry is None:
             return None
         key=canon(entry)
@@ -936,7 +936,7 @@ def read():
     if not editions: messagebox.showinfo("Catalog only","Import the matching numeric ZIP to read."); return
     idx=1
     if len(editions)>1:
-        idx=simpledialog.askinteger("Choose edition","\n".join(f"{i+1}. {h[:12]} · {len(json.loads(pg))} pages" for i,(h,_,pg,_) in enumerate(editions)),minvalue=1,maxvalue=len(editions))
+        idx=ask_number(root,"Choose edition","\n".join(f"{i+1}. {h[:12]} · {len(json.loads(pg))} pages" for i,(h,_,pg,_) in enumerate(editions)),1,len(editions))
         if not idx:return
     fingerprint,path,names,pos=editions[idx-1]
     path=library_file(library,path)
@@ -1245,7 +1245,7 @@ def read():
     previous.pack(side="left",padx=3)
     following.pack(side="left",padx=3)
     def jump():
-        number=simpledialog.askinteger("Go to page","Page number",parent=win,minvalue=1,maxvalue=len(names),initialvalue=pos+1)
+        number=ask_number(win,"Go to page","Page number",1,len(names),pos+1)
         if number is not None:
             show(number-1)
     ttk.Button(bar,text="Go to page",command=jump).pack(side="left",padx=3)
