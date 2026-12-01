@@ -6,6 +6,7 @@ import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, zipfil
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk, ImageOps, ImageGrab
+from app_paths import FROZEN, pointer_file
 from continuous_reader import ContinuousReader
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            open_catalog, read_pointer, write_pointer)
@@ -20,10 +21,9 @@ if SWITCH_CHILD:
 root.title("JMFolio · Comic library")
 root.geometry("1060x740")
 root.minsize(820,520)
-APP_DIR = Path(__file__).resolve().parent
-# The last library is remembered next to the program, so deleting the
-# program folder and the library leaves nothing behind.
-POINTER = APP_DIR / ".folio-library"
+# The last library is remembered next to the program, so deleting the program folder
+# and the library leaves nothing behind. None means this copy saves no pointer.
+POINTER = pointer_file()
 # Earlier versions kept the pointer in the home folder.
 LEGACY_POINTER = Path.home() / ".folio-library"
 
@@ -66,7 +66,7 @@ def open_library():
     folder, confirmed = requested_library()
     chosen = folder is not None
     legacy = None
-    if not chosen:
+    if not chosen and POINTER is not None:
         folder = read_pointer(POINTER)
         if folder is None and not POINTER.exists() and LEGACY_POINTER != POINTER:
             folder = read_pointer(LEGACY_POINTER)
@@ -1226,7 +1226,8 @@ def switch_library():
     if target == library:
         status.set("This library is already open")
         return
-    arguments = [sys.executable, str(Path(__file__).resolve()), "--switch", str(target)]
+    # A packaged build is its own executable; a source run needs the script path.
+    arguments = [sys.executable] + ([] if FROZEN else [str(Path(__file__).resolve())]) + ["--switch", str(target)]
     if not is_library(target):
         if not confirm_new_library(target):
             return
@@ -1350,7 +1351,8 @@ root.protocol("WM_DELETE_WINDOW",request_close)
 if SWITCH_CHILD:
     root.deiconify()
     root.update_idletasks()
-write_pointer(POINTER, library, legacy)
+if POINTER is not None:
+    write_pointer(POINTER, library, legacy)
 if SWITCH_CHILD:
     reply_to_switch()
 root.mainloop()
