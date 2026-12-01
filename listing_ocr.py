@@ -3,16 +3,19 @@ from collections import defaultdict
 from contextlib import ExitStack
 from dataclasses import dataclass
 import datetime
+from io import BytesIO
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 import unicodedata
 
 from PIL import Image, ImageOps
+
+from app_paths import FROZEN, resource_dir
+from i18n import tr
 
 JM = re.compile(r"(?<![A-Z0-9])J\s*M\s*[-:：#]?\s*([0-9]{3,12})(?![0-9])", re.I)
 CJK = r"\u3040-\u30ff\u3400-\u9fff"
@@ -132,10 +135,28 @@ def padded(box, image, amount=4):
             min(image.width, right + amount), min(image.height, bottom + amount))
 
 
+def tessdata_dir():
+    """The language data folder in a form Tesseract can open.
+
+    On Windows, Tesseract opens its data with the ANSI code page, so a path that
+    contains Chinese or other non-ASCII characters fails. JMFolio runs from its
+    program folder there, and the path relative to it stays ASCII.
+    """
+    data = resource_dir() / "tessdata"
+    if os.name == "nt" and not str(data).isascii():
+        try:
+            relative = Path(os.path.relpath(data))
+        except ValueError:  # on another drive
+            return data
+        if str(relative).isascii():
+            return relative
+    return data
+
+
 class LocalOCR:
     def __enter__(self):
         self.stack = ExitStack()
-        self.data = Path(__file__).with_name("tessdata")
+        self.data = tessdata_dir()
         self.language = (os.environ.get("JMFOLIO_OCR_LANG")
                          or os.environ.get("FOLIO_OCR_LANG") or "chi_tra+jpn+eng")
         self.title_language = (os.environ.get("JMFOLIO_OCR_LANG")
@@ -155,7 +176,6 @@ class LocalOCR:
             )
         except (ImportError, OSError, RuntimeError, ValueError):
             pass
-        self.folder = Path(self.stack.enter_context(tempfile.TemporaryDirectory(prefix="jmfolio-ocr-")))
         return self
 
     def __exit__(self, *exc):
@@ -197,22 +217,22 @@ class LocalOCR:
             except OCR_ERRORS:
                 pass
         if output is None and self.engine:
-            path = self.folder / "scan.png"
-            scan.save(path)
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
                 return []
+            # The image goes through standard input, so no temporary file is written.
+            image = BytesIO()
+            scan.save(image, "PNG")
             try:
-                args = [self.engine, str(path), "stdout", "--tessdata-dir", str(self.data),
+                args = [self.engine, "stdin", "stdout", "--tessdata-dir", str(self.data),
                         "-l", self.title_language if title else self.language,
                         "--psm", str(mode), "-c", "tessedit_create_tsv=1"]
                 result = subprocess.run(
-                    args, capture_output=True, text=True, encoding="utf-8-sig", errors="replace",
-                    timeout=remaining,
+                    args, input=image.getvalue(), capture_output=True, timeout=remaining,
                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 )
                 if result.returncode == 0:
-                    output = result.stdout
+                    output = result.stdout.decode("utf-8-sig", errors="replace")
             except OCR_ERRORS:
                 pass
 
@@ -439,12 +459,12 @@ def verify_authors(image, ocr, regions, title, heading):
         boxes.append(crop)
     if values:
         return Candidate("、".join(dict.fromkeys(values)), enclosing(boxes), verified,
-                         "" if verified else "The author readings differ or a name could not be verified.")
+                         "" if verified else tr("The author readings differ or a name could not be verified."))
     inferred = re.match(r"\[[^\]]*\(([^)]+)\)", title)
     if inferred and re.search(r"\w", inferred[1]):
-        return Candidate(inferred[1].strip(), heading, False, "Suggested from the title.")
+        return Candidate(inferred[1].strip(), heading, False, tr("Suggested from the title."))
     if boxes:
-        return Candidate("", enclosing(boxes), False, "The author text could not be read.")
+        return Candidate("", enclosing(boxes), False, tr("The author text could not be read."))
 
 
 def in_box(word, box):
@@ -479,7 +499,7 @@ def verify_tags(image, ocr, region, words):
             verified &= match
         else:
             verified = False
-            uncertain.append("unreadable chip")
+            uncertain.append(tr("unreadable chip"))
     if chips:
         # Every remaining OCR word in the tag area must belong to a detected chip
         # or a control. This catches borderless and partially clipped rows.
@@ -488,7 +508,7 @@ def verify_tags(image, ocr, region, words):
         extras = literal_tags(block_text(outside))
         if extras:
             verified = False
-            uncertain.append("unmatched text")
+            uncertain.append(tr("unmatched text"))
         if not tags or extras or uncertain:
             second = read_value(block_text(ocr.read(image, crop, 6)), "Tags")
             # Prefer a complete, ordered block when a row lacks identifiable borders.
@@ -502,7 +522,7 @@ def verify_tags(image, ocr, region, words):
         second = read_value(block_text(ocr.read(image, crop, 6)), "Tags")
         controls += [match[0] for match in TAG_CONTROL.finditer(tidy(second))]
         tags = literal_tags(second or first)
-        uncertain.append("tag boundaries could not be verified")
+        uncertain.append(tr("tag boundaries could not be verified"))
     expanded = any(EXPANDED.search(control) for control in controls)
     collapsed = any(not EXPANDED.search(control) for control in controls)
     at_edge = crop[3] == image.height or any(chip[2] >= image.width - 2 for chip in chips)
@@ -510,8 +530,8 @@ def verify_tags(image, ocr, region, words):
     verified &= not (collapsed and expanded)
     note = "; ".join(dict.fromkeys(uncertain))
     return Candidate("、".join(dict.fromkeys(tags)), crop, verified and bool(tags),
-                     f"Check the tag crop ({note})." if note else
-                     ("The tag readings differ." if not verified else ""), coverage)
+                     tr("Check the tag crop ({note}).", note=note) if note else
+                     (tr("The tag readings differ.") if not verified else ""), coverage)
 
 
 def verify_listing_metadata(picture, bounds):
@@ -520,7 +540,9 @@ def verify_listing_metadata(picture, bounds):
     heading = (0, 0, picture.width, bounds[1]) if bounds and bounds[1] > 0 else full
     with LocalOCR() as ocr:
         if not ocr.available:
-            return Listing(frozenset(), {}, {}, "OCR is unavailable. Run Start JMFolio.cmd to install it.")
+            return Listing(frozenset(), {}, {}, (
+                tr("OCR is unavailable in this copy of JMFolio. Download it again from the releases page.")
+                if FROZEN else tr("OCR is unavailable. Run Start JMFolio.cmd to install it.")))
         scanned = ocr.read(picture, full, 11)
         details = ocr.read(picture, detail, 11) if detail != full else scanned
         body = block_text(details) or block_text(scanned)
@@ -541,15 +563,15 @@ def verify_listing_metadata(picture, bounds):
                 candidate = verify_tags(picture, ocr, source[0], scanned if use_full else details)
             elif source:
                 candidate = Candidate("", enclosing([item[0] for item in source]), False,
-                                      "Multiple tag sections were found. Check the listing.")
+                                      tr("Multiple tag sections were found. Check the listing."))
             else:
                 candidate = None
             if candidate is not None:
                 candidates[field] = candidate
         if not bounds and not ({"Pages", "Listed", "Uploader"} & fields.keys()) and "Author" not in candidates:
-            warning = "Confirm the JM number for this screenshot."
+            warning = tr("Confirm the JM number for this screenshot.")
         else:
             warning = ""
         if not scanned and not details:
-            warning = "OCR could not read this screenshot."
+            warning = tr("OCR could not read this screenshot.")
         return Listing(numbers, fields, candidates, warning)

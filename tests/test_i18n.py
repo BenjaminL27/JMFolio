@@ -1,0 +1,89 @@
+import ast
+import os
+import re
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import i18n
+
+SOURCES = ("folio.py", "dialogs.py", "continuous_reader.py", "library_store.py", "listing_ocr.py")
+# Texts the code passes to tr() through a variable.
+DYNAMIC = ("Export Excel", "Discover", "Open inbox", "Scan inbox", "Import files", "Paste screenshot",
+           "Switch library", "Open / Resume", "Edit metadata", "Recheck screenshot", "Open folder", "Delete entry",
+           "Title", "Author", "Status", "Partial", "All shown", "Full", "Manual", "Daily", "Weekly")
+
+
+def translated_texts():
+    root = Path(__file__).resolve().parent.parent
+    for name in SOURCES:
+        for node in ast.walk(ast.parse((root / name).read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "tr" and node.args
+                    and isinstance(node.args[0], ast.Constant)):
+                yield node.args[0].value
+    yield from DYNAMIC
+
+
+class TranslationTableTests(unittest.TestCase):
+    def test_every_text_has_chinese_with_the_same_placeholders(self):
+        placeholders = lambda text: sorted(re.findall(r"\{(\w+)\}", text))
+        for text in set(translated_texts()):
+            with self.subTest(text=text):
+                self.assertIn(text, i18n.ZH)
+                self.assertEqual(placeholders(i18n.ZH[text]), placeholders(text))
+
+    def test_no_leftover_translations(self):
+        self.assertEqual(set(i18n.ZH) - set(translated_texts()), set())
+
+    def test_every_catalog_field_has_a_chinese_header(self):
+        source = (Path(__file__).resolve().parent.parent / "folio.py").read_text(encoding="utf-8")
+        fields = next(ast.literal_eval(node.value) for node in ast.walk(ast.parse(source))
+                      if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "HEAD")
+        self.assertEqual(sorted(fields), sorted(i18n.FIELD_ZH))
+        self.assertEqual(len(set(i18n.FIELD_ZH.values())), len(i18n.FIELD_ZH))
+
+    def test_headers_in_either_language_name_the_same_field(self):
+        cases = {"JM number": "JM number", "JM号": "JM number", " 封面 ": "Cover", "Cover": "Cover",
+                 "标签完整度": "Tag coverage", "My column": "My column", None: None, "  ": None}
+        for header, field in cases.items():
+            with self.subTest(header=header):
+                self.assertEqual(i18n.field_for_header(header), field)
+
+
+class LanguageTests(unittest.TestCase):
+    def tearDown(self):
+        i18n.set_language("en")
+
+    def test_missing_translation_falls_back_to_english(self):
+        i18n.set_language("zh")
+        self.assertEqual(i18n.tr("Not translated {count}", count=3), "Not translated 3")
+
+    def test_unknown_language_means_english(self):
+        i18n.set_language("fr")
+        self.assertEqual(i18n.language, "en")
+
+    def test_field_names_follow_the_language(self):
+        self.assertEqual(i18n.field_name("JM number"), "JM number")
+        i18n.set_language("zh")
+        self.assertEqual(i18n.field_name("JM number"), "JM号")
+        self.assertEqual(i18n.field_name("Unknown field"), "Unknown field")
+
+    def test_environment_override(self):
+        for value in ("zh", "en"):
+            with patch.dict(os.environ, {"JMFOLIO_LANG": value}):
+                self.assertEqual(i18n.system_language(), value)
+
+    def test_locale_variables_on_linux(self):
+        cases = ({"LANG": "zh_CN.UTF-8"}, {"LANGUAGE": "zh_TW:en"}, {"LANG": "en_US.UTF-8"},
+                 {"LANG": "C.UTF-8"}, {})
+        expected = ("zh", "zh", "en", "en", "en")
+        names = ("JMFOLIO_LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG")
+        for variables, language in zip(cases, expected):
+            with self.subTest(variables=variables), patch.object(i18n.sys, "platform", "linux"), \
+                    patch.dict(os.environ, {name: "" for name in names}):
+                os.environ.update(variables)
+                self.assertEqual(i18n.system_language(), language)
+
+
+if __name__ == "__main__":
+    unittest.main()

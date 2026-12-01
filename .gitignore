@@ -1,6 +1,7 @@
 # Local Python environment
 .venv/
 venv/
+.tmp/
 __pycache__/
 *.py[cod]
 
@@ -36,3 +37,7 @@ discovery-cache.json
 .idea/
 Thumbs.db
 .DS_Store
+
+# Packaged build output
+build/
+dist/
