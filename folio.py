@@ -8,7 +8,7 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk, ImageOps, ImageGrab
 from continuous_reader import ContinuousReader
 from library_store import (CATALOG, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
-                           open_catalog, read_pointer, write_pointer)
+                           open_catalog, prepare_temp, read_pointer, write_pointer)
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
@@ -102,6 +102,10 @@ def remember_library(folder):
 library, library_lock, db = open_library()
 inbox = library / "Inbox"
 books = library / "Books"
+# Import copies, cover and screenshot staging and openpyxl's worksheet files stay in the
+# library. Whatever a crash left there is removed now.
+temp_dir = prepare_temp(library)
+tempfile.tempdir = str(temp_dir)
 remember_library(library)
 HEAD = ["JM number","Clean title","Author","Cover","Tags","Tag coverage","Pages","Listed","Updated","Uploader","Listing title","Description","Work / series","Notes","Characters"]
 pool = ThreadPoolExecutor(max_workers=2)
@@ -128,7 +132,7 @@ def index_zip(file):
         return sorted([i.filename for i in infos],key=natural)
 def copy_atomic(src,dest):
     if src.resolve()==dest.resolve(): return
-    tmp=tempfile.NamedTemporaryFile(dir=dest.parent,delete=False)
+    tmp=tempfile.NamedTemporaryFile(dir=temp_dir,delete=False)
     try:
         with tmp,src.open("rb") as inp: shutil.copyfileobj(inp,tmp)
         os.replace(tmp.name,dest)
@@ -147,7 +151,7 @@ def thumb(key,image):
     image=ImageOps.exif_transpose(image).convert("RGB")
     image.thumbnail((460,460),Image.Resampling.LANCZOS)
     f=directory(key)/"cover.jpg"
-    with tempfile.NamedTemporaryFile(dir=f.parent,delete=False) as temp:
+    with tempfile.NamedTemporaryFile(dir=temp_dir,delete=False) as temp:
         staging=Path(temp.name)
     try:
         image.save(staging,"JPEG",quality=89)
@@ -336,7 +340,7 @@ def apply_screenshot(prepared, path=None, contents=None):
     if path:
         copy_atomic(path, destination)
     elif not destination.exists():
-        with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as staged:
+        with tempfile.NamedTemporaryFile(dir=temp_dir, delete=False) as staged:
             staging = Path(staged.name)
             try:
                 staged.write(contents)

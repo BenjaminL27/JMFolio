@@ -1,10 +1,13 @@
 """Find, lock and open a JMFolio library folder. This module has no user interface."""
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 
 CATALOG = "catalog.sqlite"
 LOCK = ".jmfolio-lock"
+# Only JMFolio writes here, so the whole folder can be emptied when the library opens.
+TEMP = ".jmfolio-temp"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY, meta TEXT NOT NULL DEFAULT '{}', cover TEXT);
 CREATE TABLE IF NOT EXISTS editions(id TEXT, hash TEXT, path TEXT, pages TEXT, position INTEGER DEFAULT 0, PRIMARY KEY(id,hash));
@@ -78,6 +81,17 @@ def open_catalog(folder, create=False):
         db.close()
         raise
     return db
+
+
+def prepare_temp(folder):
+    """Empty the library's temp folder and return it. Call only while holding the library lock."""
+    temp = Path(folder) / TEMP
+    if temp.is_file() or temp.is_symlink():
+        temp.unlink()
+    else:
+        shutil.rmtree(temp, ignore_errors=True)
+    temp.mkdir(exist_ok=True)
+    return temp
 
 
 class LibraryLock:
