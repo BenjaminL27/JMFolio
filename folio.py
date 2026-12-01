@@ -814,10 +814,14 @@ def current():
 def refresh(*_):
     old=current(); tree.delete(*tree.get_children())
     q=query.get().strip().casefold()
-    for key,m,count in db.execute("SELECT b.id,b.meta,count(e.hash) FROM books b LEFT JOIN editions e ON b.id=e.id GROUP BY b.id ORDER BY b.id"):
+    sort_data.clear()
+    for key,m,count,rowid,added,updated,read_at in db.execute(
+            "SELECT b.id,b.meta,count(e.hash),b.rowid,b.added,b.updated,max(e.read_at) FROM books b "
+            "LEFT JOIN editions e ON b.id=e.id GROUP BY b.id ORDER BY b.id"):
         data=json.loads(m)
         if q not in (key+" "+" ".join(map(str,data.values()))).casefold(): continue
         tree.insert("","end",iid=key,values=(key,data.get("Clean title") or key,data.get("Author",""),tr("Ready") if count else tr("No file")))
+        sort_data[key]={"added":added,"updated":updated,"read":read_at,"rowid":rowid}
     if old and tree.exists(old): tree.selection_set(old)
     sort_catalog()
     status.set(tr("Library “{name}” · {count} comics",name=library.name,count=len(tree.get_children()))); detail()
@@ -840,7 +844,17 @@ def detail(*_):
     listed=m.get("Pages","")
     ep=db.execute("SELECT pages FROM editions WHERE id=? ORDER BY rowid DESC LIMIT 1",(key,)).fetchone()
     if ep and str(listed).isdigit() and int(listed)!=len(json.loads(ep[0])):m["Pages"]=tr("{listed} listed · {archived} in the ZIP",listed=listed,archived=len(json.loads(ep[0])))
-    details.set("\n\n".join(f"{field_name(k)}\n{m[k]}" for k in ("Clean title","Author","Tags","Pages","Work / series") if m.get(k)))
+    text="\n\n".join(f"{field_name(k)}\n{m[k]}" for k in ("Clean title","Author","Tags","Pages","Work / series") if m.get(k))
+    added,updated,read_at=db.execute("SELECT b.added,b.updated,max(e.read_at) FROM books b LEFT JOIN editions e ON b.id=e.id "
+                                     "WHERE b.id=? GROUP BY b.id",(key,)).fetchone()
+    dates=[]
+    if added: dates.append(tr("Added on {date}",date=local_date(added)))
+    if updated: dates.append(tr("Updated on {date}",date=local_date(updated)))
+    if read_at: dates.append(tr("Last read on {date}",date=local_date(read_at)))
+    details.set("\n\n".join(part for part in (text,"\n".join(dates)) if part))
+def local_date(stamp):
+    """A stored UTC time as a date in the computer's time zone."""
+    return datetime.datetime.fromisoformat(stamp).astimezone().strftime("%Y-%m-%d")
 def edit():
     key=current()
     if not key: return
@@ -1333,24 +1347,44 @@ def read():
         viewport.bind("<Button-5>",lambda _:scroll_strip(144) if continuous.enabled else turn(1))
     viewport.focus_set()
 
-sort_column="JM"
-sort_descending=False
 # Column headings by column id.
 COLUMN_LABELS={"JM":"JM number","Title":"Title","Author":"Author","Status":"Status"}
+# Orders offered next to the search box; the three times come from the catalog, not the columns.
+SORTS={"added":"Date added","updated":"Date updated","read":"Last read","JM":"JM number","Title":"Title","Author":"Author"}
+TIME_SORTS=("added","updated","read")
+sort_data={}
+saved_sort=read_settings(library)
+sort_column=saved_sort.get("sort") if saved_sort.get("sort") in {*SORTS,*COLUMN_LABELS} else "added"
+sort_descending=bool(saved_sort.get("descending",sort_column in TIME_SORTS))
 
 def sort_catalog(column=None):
+    """Sort the list; choosing the current order again reverses it. The choice is kept in the library."""
     global sort_column,sort_descending
     if column is not None:
-        sort_descending=not sort_descending if column==sort_column else False
+        # Times start with the newest; columns start from A or the lowest number.
+        sort_descending=not sort_descending if column==sort_column else column in TIME_SORTS
         sort_column=column
-    def key(item):
-        value=tree.set(item,sort_column)
-        return int(value[2:]) if sort_column=="JM" else value.casefold()
-    for index,item in enumerate(sorted(tree.get_children(),key=key,reverse=sort_descending)):
+        try:
+            write_settings(library,{**read_settings(library),"sort":sort_column,"descending":sort_descending})
+        except OSError:
+            pass
+    items=tree.get_children()
+    if sort_column in TIME_SORTS:
+        # Comics never read (or without a time) stay at the end in either direction.
+        known=sorted((item for item in items if sort_data[item][sort_column]),
+                     key=lambda item:(sort_data[item][sort_column],sort_data[item]["rowid"]),reverse=sort_descending)
+        ordered=known+sorted((item for item in items if not sort_data[item][sort_column]),key=lambda item:sort_data[item]["rowid"])
+    else:
+        def key(item):
+            value=tree.set(item,sort_column)
+            return int(value[2:]) if sort_column=="JM" else value.casefold()
+        ordered=sorted(items,key=key,reverse=sort_descending)
+    for index,item in enumerate(ordered):
         tree.move(item,"",index)
+    arrow=" ▼" if sort_descending else " ▲"
     for name in tree["columns"]:
-        indicator=(" ▼" if sort_descending else " ▲") if name==sort_column else ""
-        tree.heading(name,text=tr(COLUMN_LABELS[name])+indicator)
+        tree.heading(name,text=tr(COLUMN_LABELS[name])+(arrow if name==sort_column else ""))
+    sort_choice.set(tr(SORTS.get(sort_column) or COLUMN_LABELS[sort_column])+arrow)
 
 def switch_library():
     """Keep this session until the next JMFolio window reports a usable catalog."""
@@ -1488,7 +1522,8 @@ def set_actions():
     for button in selection_buttons:
         button.configure(state="normal" if selected and not busy else "disabled")
     # Read says where it will start; a comic read before continues at its saved page.
-    position=db.execute("SELECT position FROM editions WHERE id=? ORDER BY rowid DESC LIMIT 1",(selected,)).fetchone() if selected else None
+    position=db.execute("SELECT position FROM editions WHERE id=? ORDER BY read_at IS NULL, read_at DESC, rowid DESC LIMIT 1",
+                        (selected,)).fetchone() if selected else None
     read_button.configure(text=tr("Continue · page {page}",page=position[0]+1) if position and position[0] else tr("Read"))
     if selected and not busy:
         read_button.configure(state="normal" if position else "disabled")
@@ -1522,6 +1557,15 @@ import_button.pack(side="right",padx=3)
 import_buttons=[import_button,recognize_button]
 query=tk.StringVar(); status=tk.StringVar(); details=tk.StringVar()
 search=ttk.Frame(root,padding=(14,0)); search.pack(fill="x")
+# The sort choice is packed first so the search box takes only the remaining width.
+sort_choice=tk.StringVar()
+sort_box=ttk.Combobox(search,textvariable=sort_choice,values=[tr(label) for label in SORTS.values()],state="readonly",width=14)
+sort_box.pack(side="right")
+ttk.Label(search,text=tr("Sort:")).pack(side="right",padx=(12,4))
+def choose_sort(_=None):
+    chosen=sort_choice.get()
+    sort_catalog(next((column for column,label in SORTS.items() if tr(label)==chosen),sort_column))
+sort_box.bind("<<ComboboxSelected>>",choose_sort)
 ttk.Label(search,text=tr("Search library: title, author, tag, JM number")).pack(side="left")
 search_box=ttk.Entry(search,textvariable=query)
 search_box.pack(side="left",fill="x",expand=True,padx=12)
