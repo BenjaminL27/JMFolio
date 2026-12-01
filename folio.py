@@ -2,11 +2,12 @@ from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 import datetime, urllib.request, webbrowser, xml.etree.ElementTree as ET
-import hashlib, json, os, re, shutil, sqlite3, subprocess, tempfile, zipfile
+import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, zipfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk, ImageOps, ImageGrab
 from continuous_reader import ContinuousReader
+from library_store import CATALOG, LibraryError, is_library, open_catalog, read_pointer, write_pointer
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
@@ -15,24 +16,72 @@ root = tk.Tk()
 root.title("JMFolio · Comic library")
 root.geometry("1060x740")
 root.minsize(820,520)
-settings = Path.home() / ".folio-library"
-try:
-    library = Path(settings.read_text(encoding="utf-8"))
-    if not library.is_dir(): raise OSError()
-except OSError:
-    choice = filedialog.askdirectory(title="Choose a folder for your comic library")
-    if not choice: raise SystemExit
-    library = Path(choice)
-    settings.write_text(str(library), encoding="utf-8")
+APP_DIR = Path(__file__).resolve().parent
+# The last library is remembered next to the program, so deleting the
+# program folder and the library leaves nothing behind.
+POINTER = APP_DIR / ".folio-library"
+
+def requested_library():
+    """Return a library folder named on the command line and whether creating it was confirmed."""
+    arguments = sys.argv[1:]
+    paths = [argument for argument in arguments if argument != "--create"]
+    if not paths:
+        return None, False
+    folder = Path(paths[0]).expanduser()
+    if not folder.is_absolute():
+        folder = Path.cwd() / folder
+    if folder.name.casefold() == CATALOG and folder.is_file():
+        folder = folder.parent
+    return folder, "--create" in arguments
+
+def nearest_folder(path):
+    while path is not None:
+        try:
+            if path.is_dir():
+                return str(path)
+        except OSError:
+            pass
+        path = path.parent if path.parent != path else None
+    return None
+
+def open_library():
+    """Open the requested or remembered library, asking for a folder when neither works."""
+    folder, confirmed = requested_library()
+    chosen = folder is not None
+    if not chosen:
+        folder = read_pointer(POINTER)
+    hint = folder
+    while True:
+        if folder is None:
+            picked = filedialog.askdirectory(parent=root, title="Choose or create a JMFolio library folder",
+                                             initialdir=nearest_folder(hint), mustexist=True)
+            if not picked:
+                raise SystemExit
+            folder, chosen, confirmed = Path(picked), True, False
+        create = not is_library(folder)
+        if create and not folder.is_dir():
+            messagebox.showwarning("Library unavailable", f"{folder}\n\nJMFolio could not find this folder. "
+                                   "Connect its drive, or choose another folder.", parent=root)
+        elif create and not chosen:
+            messagebox.showwarning("Library unavailable", f"{folder}\n\nThis folder no longer contains a "
+                                   "JMFolio library. Choose the library folder again.", parent=root)
+        elif create and not confirmed and not messagebox.askyesno(
+                "Create library", f"This folder is not a JMFolio library yet:\n{folder}\n\n"
+                "Create a new library here?", parent=root):
+            pass
+        else:
+            try:
+                return folder, open_catalog(folder, create)
+            except (OSError, sqlite3.Error, LibraryError) as error:
+                messagebox.showerror("Could not open library", f"{folder}\n\n{error}", parent=root)
+        hint, folder = folder, None
+
+library, db = open_library()
 inbox = library / "Inbox"
 books = library / "Books"
-for folder in (inbox, books): folder.mkdir(exist_ok=True)
-db = sqlite3.connect(library / "catalog.sqlite", timeout=15)
-db.executescript("""
-CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY, meta TEXT NOT NULL DEFAULT '{}', cover TEXT);
-CREATE TABLE IF NOT EXISTS editions(id TEXT, hash TEXT, path TEXT, pages TEXT, position INTEGER DEFAULT 0, PRIMARY KEY(id,hash));
-""")
-HEAD = ["JM number","Clean title","Author","Cover","Tags","Tag coverage","Pages","Listed","Updated","Uploader","Listing title","Description","Work / series","Notes","Characters"]
+if read_pointer(POINTER) != library:
+    write_pointer(POINTER, library)
+HEAD =["JM number","Clean title","Author","Cover","Tags","Tag coverage","Pages","Listed","Updated","Uploader","Listing title","Description","Work / series","Notes","Characters"]
 pool = ThreadPoolExecutor(max_workers=2)
 imports = ThreadPoolExecutor(max_workers=1)
 import_running = False
