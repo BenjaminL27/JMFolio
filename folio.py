@@ -1653,19 +1653,20 @@ def recently_deleted():
                        count=len(chosen), names=names))
         if not messagebox.askokcancel(tr("Delete permanently"), question, parent=window, default="cancel", icon="warning"):
             return
-        deleted, failed = 0, []
+        deleted, failed = [], []
         for item in chosen:
             try:
                 delete_item(library, item["path"])
-                deleted += 1
+                deleted.append(item)
             except (OSError, ValueError) as error:
                 # It is still whole in Recently Deleted, and listed with the reason where it can be tried again.
                 failed.append(tasks.problem(tr("Delete permanently"), describe(item), tr("Could not delete"), error,
                                             retry=lambda item=item: delete_item(library, item["path"]), show=False))
         fill()
-        status.set((tr("Deleted {name} permanently", name=describe(chosen[0])) if len(chosen) == 1 and deleted else
-                    tr("Deleted {count} items permanently", count=deleted))
-                   + (" · " + tr("{count} could not be deleted", count=len(failed)) if failed else ""))
+        status.set(" · ".join(part for part in (
+            tr("Deleted {name} permanently", name=describe(deleted[0])) if len(deleted) == 1 else
+            tr("Deleted {count} items permanently", count=len(deleted)) if deleted else "",
+            tr("{count} could not be deleted", count=len(failed)) if failed else "") if part))
         if failed:
             task_list.show(failed[0])
 
@@ -2783,7 +2784,11 @@ class TaskList:
     def show(self,task=None,front=False):
         """Open the list, or bring it up to date when it is open. For a new task or a failure it opens with
         that row selected and leaves the keyboard where it was; front=True is for the user asking for it."""
-        focused=root.focus_get()
+        try:
+            focused=root.focus_get()
+        except (KeyError,tk.TclError):
+            # tkinter does not know the window of an open drop-down list.
+            focused=None
         if not self.open():
             self.build()
         self.window.deiconify()
