@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import datetime, webbrowser
 import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, traceback, zipfile
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, font as tkfont
 from PIL import Image, ImageTk, ImageOps, ImageGrab
 from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir, resource_dir
 from continuous_reader import ContinuousReader
@@ -276,6 +276,7 @@ def trade_column_widths(table):
     table.bind("<ButtonPress-1>", press, add="+")
     table.bind("<B1-Motion>", motion, add="+")
     table.bind("<ButtonRelease-1>", release, add="+")
+
 def index_zip(file):
     with zipfile.ZipFile(file) as z:
         infos = [i for i in z.infolist() if not i.is_dir() and Path(i.filename).suffix.lower() in formats and "__MACOSX" not in i.filename.split("/") and not Path(i.filename).name.startswith(".")]
@@ -1283,14 +1284,13 @@ def show_empty_state():
         elif jm_results["text"]:
             message=tr("Nothing on JMComic matches “{text}”.",text=jm_results["text"])
         else:
-            message=tr("Type a JM number or keywords and press Enter to search JMComic.")
+            message=tr("Type a JM number or keywords, then press Enter or click Search JMComic.")
     elif text:
         message=tr("Nothing in your library matches “{text}”.",text=text)
-        number=canon(text)
-        if number:
-            # A whole JM number that is not in the library may be on JMComic.
-            jm_hint.configure(text=tr("Search JMComic for {key}",key=number),command=lambda:search_jm_for(number))
-            jm_hint.place(in_=tree,relx=0.5,rely=0.55,anchor="center")
+        # What the library does not have may be on JMComic: the same words, searched there.
+        jm_hint.configure(text=tr("Search JMComic for “{text}”",text=text if len(text)<=30 else text[:29]+"…"),
+                          command=lambda:search_jm_for(text))
+        jm_hint.place(in_=tree,relx=0.5,rely=0.55,anchor="center")
     elif DROPS:
         message=tr("Your library is empty. Drag ZIPs, an Excel catalog or listing screenshots here, or click Import files….")
     else:
@@ -1517,7 +1517,7 @@ def recently_deleted():
     Tooltip(restore_button, lambda: "" if table.selection() else tr("Select what to restore first"))
     ttk.Button(actions, text=tr("Show in folder"), command=show).pack(side="left", padx=6)
     ttk.Button(actions, text=tr("Close"), command=window.destroy).pack(side="right")
-    table.bind("<<TreeviewSelect>>", update)
+    table.bind("<<TreeviewSelect>>", update, add="+")
     window.bind("<Escape>", lambda _: window.destroy())
     fill()
     try:
@@ -2639,7 +2639,7 @@ def sort_catalog(column=None):
         ordered=sorted(items,key=key,reverse=sort_descending)
     tree.set_children("", *ordered)
     arrow=" ▼" if sort_descending else " ▲"
-    for name in tree["columns"]:
+    for name in COLUMN_LABELS:
         tree.heading(name,text=tr(COLUMN_LABELS[name])+(arrow if name==sort_column else ""))
     sort_choice.set(tr(SORTS.get(sort_column) or COLUMN_LABELS[sort_column])+arrow)
 
@@ -2795,21 +2795,24 @@ def result_status(key):
     return tr("Download failed") if state=="failed" else tr("On JMComic")
 
 def set_search_mode():
+    """Show the chosen tab. What is typed in the search box stays."""
     jm=search_mode.get()=="jm"
-    search_label.configure(text=tr("Search JMComic: JM number or keywords, then Enter") if jm else
-                           tr("Search library: title, author, tag, JM number"))
+    search_label.configure(text=tr("JM number or keywords · press Enter to search online") if jm else
+                           tr("Title, author, tag or JM number · filters as you type"))
     sort_box.configure(state="disabled" if jm else "readonly")
     if jm:
+        search_button.pack(side="right",padx=(6,0),before=search_box)
         result_bar.pack(side="top",fill="x",pady=(0,6),before=scroll)
     else:
+        search_button.pack_forget()
         result_bar.pack_forget()
     refresh()
     search_box.focus_set()
 
-def search_jm_for(key):
-    """From the library's empty list: search JMComic for a whole JM number."""
+def search_jm_for(text):
+    """From the library's empty list: search JMComic for the same words."""
     search_mode.set("jm")
-    query.set(key)
+    query.set(text)
     set_search_mode()
     run_jm_search()
 
@@ -3270,24 +3273,36 @@ import_button.pack(side="right",padx=3)
 import_buttons=[import_button,recognize_button]
 query=tk.StringVar(); status=tk.StringVar(); details=tk.StringVar()
 search=ttk.Frame(root,padding=(14,0)); search.pack(fill="x")
-# The sort choice is packed first so the search box takes only the remaining width.
+# Two tabs above the search box say where it searches. My library filters the catalog while you type and
+# never goes online; JMComic online searches on Enter or with the button. The current tab is bold and underlined.
+tabs=ttk.Frame(search); tabs.pack(fill="x",pady=(0,4))
+tab_font=tkfont.nametofont("TkDefaultFont").copy()
+tab_font.configure(size=tab_font.cget("size")+1)
+current_tab_font=tab_font.copy()
+current_tab_font.configure(weight="bold",underline=True)
+style.layout("Tab.TRadiobutton",[("Radiobutton.padding",{"sticky":"nswe","children":[("Radiobutton.label",{"sticky":"nswe"})]})])
+style.configure("Tab.TRadiobutton",font=tab_font,padding=(0,2,16,2),foreground="#5b6762")
+style.map("Tab.TRadiobutton",font=[("selected",current_tab_font)],foreground=[("selected","#1f2a26"),("active","#1f2a26")])
+search_mode=tk.StringVar(value="library")
+for value,label in (("library",tr("My library")),("jm",tr("JMComic online"))):
+    ttk.Radiobutton(tabs,text=label,value=value,variable=search_mode,command=set_search_mode,
+                    style="Tab.TRadiobutton",cursor="hand2").pack(side="left")
+search_label=ttk.Label(tabs,text=tr("Title, author, tag or JM number · filters as you type"),foreground="#5b6762")
+search_label.pack(side="left",padx=(4,0))
+search_row=ttk.Frame(search); search_row.pack(fill="x")
+# What is on the right is packed first so the search box takes only the remaining width.
 sort_choice=tk.StringVar()
-sort_box=ttk.Combobox(search,textvariable=sort_choice,values=[tr(label) for label in SORTS.values()],state="readonly",width=14)
+sort_box=ttk.Combobox(search_row,textvariable=sort_choice,values=[tr(label) for label in SORTS.values()],state="readonly",width=14)
 sort_box.pack(side="right")
-ttk.Label(search,text=tr("Sort:")).pack(side="right",padx=(12,4))
+ttk.Label(search_row,text=tr("Sort:")).pack(side="right",padx=(12,4))
 def choose_sort(_=None):
     chosen=sort_choice.get()
     sort_catalog(next((column for column,label in SORTS.items() if tr(label)==chosen),sort_column))
 sort_box.bind("<<ComboboxSelected>>",choose_sort)
-# Library filters the catalog while you type and never goes online; JM searches JMComic on Enter.
-search_mode=tk.StringVar(value="library")
-for value,label in (("library",tr("Library")),("jm","JM")):
-    ttk.Radiobutton(search,text=label,value=value,variable=search_mode,command=set_search_mode,
-                    style="Toolbutton").pack(side="left")
-search_label=ttk.Label(search,text=tr("Search library: title, author, tag, JM number"))
-search_label.pack(side="left",padx=(12,0))
-search_box=ttk.Entry(search,textvariable=query)
-search_box.pack(side="left",fill="x",expand=True,padx=12)
+# Next to the box in the JMComic tab only.
+search_button=ttk.Button(search_row,text=tr("Search JMComic"),command=run_jm_search)
+search_box=ttk.Entry(search_row,textvariable=query)
+search_box.pack(side="left",fill="x",expand=True)
 search_box.bind("<Return>",run_jm_search)
 root.bind(f"<{MOD}-v>", paste_screenshot)
 def paste_into_search(event):
@@ -3394,16 +3409,16 @@ result_text=tk.StringVar()
 ttk.Button(result_bar,text=tr("Back to library"),command=lambda:go_to_library(None)).pack(side="right")
 more_button=ttk.Button(result_bar,text=tr("More results"),command=lambda:run_jm_search(more=True))
 ttk.Label(result_bar,textvariable=result_text).pack(side="left")
-tree=ttk.Treeview(body,columns=("JM","Title","Author","Status"),show="headings",selectmode="extended")
+tree=ttk.Treeview(body,columns=tuple(COLUMN_LABELS),show="headings",selectmode="extended")
 scroll=ttk.Scrollbar(body,command=tree.yview); scroll.pack(side="right",fill="y"); tree.configure(yscrollcommand=scroll.set)
 # The window's width goes to the title and the author; the JM number and the status keep theirs.
-for c,w,narrowest in zip(tree["columns"],(100,270,125,85),(90,120,60,76)):
+for c,w,narrowest in zip(COLUMN_LABELS,(100,270,125,85),(90,120,60,76)):
     tree.heading(c,text=tr(COLUMN_LABELS[c]),command=lambda name=c:sort_catalog(name))
     tree.column(c,width=w,minwidth=narrowest,stretch=c in ("Title","Author"))
 trade_column_widths(tree)
 def copy_jm(event):
     """A click on a JM number copies it, when the click selected just that row."""
-    if tree.identify_region(event.x,event.y)!="cell" or tree.identify_column(event.x)!="#1":
+    if tree.identify_region(event.x,event.y)!="cell" or tree.column(tree.identify_column(event.x),"id")!="JM":
         return
     row=tree.identify_row(event.y)
     if row and tree.selection()==(row,):
@@ -3428,7 +3443,7 @@ def select_all(_=None):
     tree.selection_set(tree.get_children())
     return "break"
 
-tree.pack(fill="both",expand=True); tree.bind("<ButtonRelease-1>",copy_jm,add="+"); tree.bind("<<TreeviewSelect>>",detail)
+tree.pack(fill="both",expand=True); tree.bind("<ButtonRelease-1>",copy_jm,add="+"); tree.bind("<<TreeviewSelect>>",detail,add="+")
 tree.bind("<Double-1>",lambda event:open_selected() if tree.identify_row(event.y) else None)
 tree.bind("<Return>",open_selected)
 tree.bind(f"<{MOD}-a>",select_all)
