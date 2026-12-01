@@ -13,7 +13,7 @@ import i18n
 from i18n import LANGUAGES, field_for_header, field_name, set_language, system_language, tr, variants
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            library_file, open_catalog, read_pointer, read_settings, remove_abandoned_check_copies,
-                           stored_path, write_pointer, write_settings)
+                           stored_path, timestamp, write_pointer, write_settings)
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
@@ -216,7 +216,14 @@ def book(key):
     row=db.execute("SELECT meta FROM books WHERE id=?",(key,)).fetchone()
     return json.loads(row[0]) if row else {}
 def save(key,meta):
-    db.execute("INSERT INTO books(id,meta) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET meta=excluded.meta",(key,json.dumps(meta,ensure_ascii=False)))
+    # A new comic records when it was added; an existing one counts as updated only when its details change.
+    now=timestamp()
+    db.execute("INSERT INTO books(id,meta,added,updated) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+               "meta=excluded.meta, updated=CASE WHEN books.meta IS excluded.meta THEN books.updated ELSE excluded.updated END",
+               (key,json.dumps(meta,ensure_ascii=False),now,now))
+def touch(key):
+    """Record that a comic's cover or editions changed."""
+    db.execute("UPDATE books SET updated=? WHERE id=?",(timestamp(),key))
 def thumb(key,image):
     image=ImageOps.exif_transpose(image).convert("RGB")
     image.thumbnail((460,460),Image.Resampling.LANCZOS)
@@ -229,6 +236,7 @@ def thumb(key,image):
     finally:
         staging.unlink(missing_ok=True)
     db.execute("UPDATE books SET cover=? WHERE id=?",(stored_path(library,f),key))
+    touch(key)
 def cover_bounds(image):
     """Find the left cover panel in a wide desktop listing screenshot."""
     width, height = image.size
@@ -693,8 +701,11 @@ def apply_import(path,prepared):
         copy_atomic(path,destination)
     with db:
         save(key,book(key))
+        new_edition=not db.execute("SELECT 1 FROM editions WHERE id=? AND hash=?",(key,fingerprint)).fetchone()
         db.execute("INSERT INTO editions(id,hash,path,pages) VALUES(?,?,?,?) ON CONFLICT(id,hash) DO UPDATE SET path=excluded.path,pages=excluded.pages",
                    (key,fingerprint,stored_path(library,destination),json.dumps(pages)))
+        if new_edition:
+            touch(key)
         if cover and not db.execute("SELECT cover FROM books WHERE id=?",(key,)).fetchone()[0]:
             thumb(key,cover)
     return "" if cover is not None else tr("The first page did not decode. The other pages can still be opened.")
@@ -973,7 +984,7 @@ def read():
         if pos == saved_pos:
             return
         with db:
-            db.execute("UPDATE editions SET position=? WHERE id=? AND hash=?",(pos,key,fingerprint))
+            db.execute("UPDATE editions SET position=?, read_at=? WHERE id=? AND hash=?",(pos,timestamp(),key,fingerprint))
         saved_pos=pos
 
     def typing_page():
