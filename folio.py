@@ -390,15 +390,16 @@ def prepare_import(path):
         return pages,digest(path),cover
     raise ValueError(tr("Choose a ZIP, XLSX, PNG, JPEG or WebP file"))
 
-def apply_screenshot(prepared, path=None, contents=None):
+def apply_screenshot(prepared, path=None, contents=None, confirmed=None):
+    """Catalog a listing screenshot. confirmed is a JM number the user already settled, as in the import preview."""
     picture, bounds, listing = prepared
     detected = listing.key
     warning = listing.warning
     fields = listing.fields.copy()
     candidates = listing.candidates
     named = canon(path.stem) if path else None
-    key = None if warning else detected
-    if path or not key:
+    key = confirmed or (None if warning else detected)
+    if not confirmed and (path or not key):
         if named and detected and named != detected:
             reason = tr("The file name and the screenshot show different JM numbers.")
         elif path and detected:
@@ -677,9 +678,10 @@ def paste_screenshot(event=None):
     ingest([], picture=picture.convert("RGB"))
     return "break"
 
-def apply_import(path,prepared):
+def apply_import(path,prepared,confirmed=None):
+    """Write a prepared file into the library. confirmed is a JM number settled in the import preview."""
     extension=path.suffix.lower()
-    key=canon(path.stem)
+    key=confirmed or canon(path.stem)
     if extension==".xlsx":
         warnings=[]
         for key,data,illustration in prepared:
@@ -693,7 +695,7 @@ def apply_import(path,prepared):
                         warnings.append(tr("{key} cover could not be imported: {error}",key=key,error=error))
         return "\n".join(warnings)
     if extension in formats:
-        return "" if apply_screenshot(prepared, path=path) else None
+        return "" if apply_screenshot(prepared, path=path, confirmed=confirmed) else None
     if not key:
         entry=ask_text(root,tr("Confirm JM number"),tr("Which JM number is this ZIP?\n{name}",name=path.name))
         if entry is None:
@@ -776,9 +778,257 @@ def ingest(paths, picture=None):
         root.after(30, finish)
     advance()
 
-def choose():
-    paths=filedialog.askopenfilenames(filetypes=[(tr("Catalog files"),"*.zip *.xlsx *.png *.jpg *.jpeg *.webp"),(tr("All files"),"*.*")])
-    ingest(map(Path,paths))
+def choose(parent=None):
+    paths=filedialog.askopenfilenames(parent=parent or root,filetypes=[(tr("Catalog files"),"*.zip *.xlsx *.png *.jpg *.jpeg *.webp"),(tr("All files"),"*.*")])
+    if paths:
+        preview.add(paths)
+
+class ImportPreview:
+    """Files are read first and listed; only the rows the user checks are written to the library.
+
+    Reading never writes anything, so closing the preview before importing leaves the library as it was.
+    """
+    IMPORTABLE=formats|{".zip",".xlsx"}
+    # States a row can be checked in.
+    CHOOSABLE=("ready","in library")
+
+    def __init__(self):
+        self.window=None
+
+    def reset(self):
+        self.rows={}; self.order=[]; self.queue=[]; self.reading=None; self.batch=[]; self.importing=False
+
+    def build(self):
+        self.reset()
+        window=self.window=tk.Toplevel(root)
+        window.title(tr("Import preview")); window.geometry("860x420"); window.minsize(640,300)
+        window.transient(root)
+        window.protocol("WM_DELETE_WINDOW",self.close)
+        frame=ttk.Frame(window,padding=12); frame.pack(fill="both",expand=True)
+        columns=("check","file","result","number","status")
+        self.table=ttk.Treeview(frame,columns=columns,show="headings",selectmode="browse")
+        for column,label,width in (("check","",34),("file",tr("File"),230),("result",tr("Recognized"),200),
+                                   ("number",tr("JM number"),100),("status",tr("Status"),260)):
+            self.table.heading(column,text=label)
+            self.table.column(column,width=width,minwidth=30,stretch=column in ("file","status"),
+                              anchor="center" if column=="check" else "w")
+        scrollbar=ttk.Scrollbar(frame,command=self.table.yview); self.table.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right",fill="y"); self.table.pack(fill="both",expand=True)
+        self.table.bind("<ButtonRelease-1>",self.clicked)
+        self.table.bind("<Double-1>",self.double_clicked)
+        self.table.bind("<space>",lambda _:self.toggle(self.table.focus()) or "break")
+        actions=ttk.Frame(window,padding=(12,0,12,12)); actions.pack(fill="x")
+        ttk.Button(actions,text=tr("Select all"),command=lambda:self.select_all(True)).pack(side="left")
+        ttk.Button(actions,text=tr("Select none"),command=lambda:self.select_all(False)).pack(side="left",padx=6)
+        ttk.Button(actions,text=tr("Add files…"),command=lambda:choose(window)).pack(side="left")
+        self.close_button=ttk.Button(actions,text=tr("Cancel"),command=self.close)
+        self.close_button.pack(side="right")
+        self.import_button=ttk.Button(actions,command=self.import_selected)
+        self.import_button.pack(side="right",padx=6)
+        self.update_buttons()
+
+    def add(self,paths):
+        if self.window is None or not self.window.winfo_exists():
+            self.build()
+        known={row["path"] for row in self.rows.values()}
+        for path in map(Path,paths):
+            if path in known:
+                continue
+            known.add(path)
+            iid=f"row{len(self.order)}"
+            supported=path.suffix.lower() in self.IMPORTABLE
+            self.rows[iid]={"path":path,"state":"reading" if supported else "unsupported","checked":False,
+                            "key":"","prepared":None,"result":"","detail":""}
+            self.order.append(iid)
+            self.table.insert("","end",iid=iid,values=self.values(iid))
+            if supported:
+                self.queue.append(iid)
+        self.read_next()
+        self.update_buttons()
+        self.window.deiconify(); self.window.lift()
+
+    def values(self,iid):
+        row=self.rows[iid]
+        texts={"reading":tr("Reading…"),"ready":tr("Ready to import"),
+               "needs number":tr("JM number needed: double-click to enter"),"in library":tr("Already in the library"),
+               "unsupported":tr("Unsupported format"),"waiting":tr("Waiting to import"),"importing":tr("Importing…"),
+               "skipped":tr("Skipped")}
+        state=row["state"]
+        if state=="damaged":
+            text=tr("Damaged file: {reason}",reason=row["detail"])
+        elif state=="failed":
+            text=tr("Import failed: {reason}",reason=row["detail"])
+        elif state=="imported":
+            text=tr("Imported · {note}",note=row["detail"]) if row["detail"] else tr("Imported")
+        else:
+            text=texts[state]
+        check=("☑" if row["checked"] else "☐") if state in self.CHOOSABLE+("needs number",) else ""
+        return (check,row["path"].name,row["result"],row["key"] or "—",text)
+
+    def refresh_row(self,iid):
+        if self.table.exists(iid):
+            self.table.item(iid,values=self.values(iid))
+
+    def read_next(self):
+        if self.reading is not None or not self.queue:
+            return
+        iid=self.queue.pop(0)
+        self.reading=(iid,imports.submit(prepare_import,self.rows[iid]["path"]))
+        self.window.after(40,self.poll)
+
+    def poll(self):
+        if self.window is None or not self.window.winfo_exists() or self.reading is None:
+            return
+        iid,future=self.reading
+        if not future.done():
+            self.window.after(40,self.poll)
+            return
+        self.reading=None
+        self.analyzed(iid,future)
+        self.read_next()
+
+    def analyzed(self,iid,future):
+        row=self.rows[iid]
+        path=row["path"]
+        try:
+            prepared=future.result()
+        except Exception as error:
+            row.update(state="damaged",detail=str(error))
+        else:
+            row["prepared"]=prepared
+            extension=path.suffix.lower()
+            if extension==".xlsx":
+                row.update(result=tr("Excel · {count} rows",count=len(prepared)),state="ready",checked=True)
+            elif extension==".zip":
+                row["result"]=tr("ZIP · {pages} pages",pages=len(prepared[0]))
+                self.settle(iid,canon(path.stem))
+            else:
+                listing=prepared[2]
+                title=listing.fields.get("Clean title") or listing.fields.get("Listing title") or ""
+                row["result"]=tr("Screenshot · {title}",title=title) if title else tr("Screenshot")
+                named,detected=canon(path.stem),listing.key
+                if listing.warning or (named and detected and named!=detected):
+                    row.update(state="needs number",key=detected or named or "")
+                else:
+                    self.settle(iid,detected or named)
+        self.refresh_row(iid)
+        self.update_buttons()
+
+    def settle(self,iid,key):
+        """Use key for a row: ready to import, unless that ZIP is already this comic's edition."""
+        row=self.rows[iid]
+        if not key:
+            row.update(state="needs number",key="")
+            return
+        row["key"]=key
+        if row["path"].suffix.lower()==".zip" and db.execute("SELECT 1 FROM editions WHERE id=? AND hash=?",
+                                                             (key,row["prepared"][1])).fetchone():
+            row.update(state="in library",checked=False)
+        else:
+            row.update(state="ready",checked=True)
+
+    def clicked(self,event):
+        if self.table.identify_region(event.x,event.y)=="cell" and self.table.identify_column(event.x)=="#1":
+            self.toggle(self.table.identify_row(event.y))
+
+    def double_clicked(self,event):
+        iid=self.table.identify_row(event.y)
+        if iid and self.table.identify_column(event.x)!="#1" and self.rows[iid]["state"] in self.CHOOSABLE+("needs number",):
+            self.enter_number(iid)
+
+    def toggle(self,iid):
+        if not iid or iid not in self.rows or self.importing and iid in self.batch:
+            return
+        row=self.rows[iid]
+        if row["state"]=="needs number":
+            self.enter_number(iid)
+        elif row["state"] in self.CHOOSABLE:
+            row["checked"]=not row["checked"]
+            self.refresh_row(iid); self.update_buttons()
+
+    def enter_number(self,iid):
+        row=self.rows[iid]
+        if row["path"].suffix.lower()==".xlsx":
+            return
+        entry=ask_text(self.window,tr("Confirm JM number"),tr("Which JM number is this file?\n{name}",name=row["path"].name),
+                       row["key"])
+        if entry is None:
+            return
+        key=canon(entry)
+        if not key:
+            messagebox.showwarning(tr("Confirm JM number"),tr("A JM number is digits only, such as 350234 or JM350234."),
+                                   parent=self.window)
+            return
+        self.settle(iid,key)
+        self.refresh_row(iid); self.update_buttons()
+
+    def select_all(self,checked):
+        for iid,row in self.rows.items():
+            if row["state"] in self.CHOOSABLE:
+                row["checked"]=checked
+                self.refresh_row(iid)
+        self.update_buttons()
+
+    def chosen(self):
+        return [iid for iid in self.order if self.rows[iid]["checked"] and self.rows[iid]["state"] in self.CHOOSABLE]
+
+    def update_buttons(self):
+        if self.window is None or not self.window.winfo_exists():
+            return
+        count=len(self.chosen())
+        self.import_button.configure(text=tr("Import selected ({count})",count=count),
+                                     state="normal" if count and not self.importing and not switch_pending else "disabled")
+
+    def import_selected(self):
+        global import_running
+        if self.importing or import_running or switch_pending:
+            return
+        # The batch is fixed now; files added while it runs wait for the next confirmation.
+        self.batch=self.chosen()
+        if not self.batch:
+            return
+        for iid in self.batch:
+            self.rows[iid].update(state="waiting",checked=False)
+            self.refresh_row(iid)
+        self.importing=True; import_running=True; self.done=0
+        set_actions(); self.update_buttons()
+        self.window.after(30,self.import_next)
+
+    def import_next(self):
+        global import_running
+        if not self.batch:
+            self.importing=False; import_running=False
+            refresh(); set_actions(); self.update_buttons()
+            if self.window is not None and self.window.winfo_exists():
+                self.close_button.configure(text=tr("Close"))
+            status.set(tr("Imported {count} file(s)",count=self.done))
+            return
+        iid=self.batch.pop(0)
+        row=self.rows[iid]
+        row["state"]="importing"; self.refresh_row(iid); self.window.update_idletasks()
+        try:
+            note=apply_import(row["path"],row["prepared"],confirmed=row["key"] or None)
+        except Exception as error:
+            row.update(state="failed",detail=str(error))
+        else:
+            if note is None:
+                row.update(state="skipped")
+            else:
+                row.update(state="imported",detail=note)
+                self.done+=1
+        self.refresh_row(iid)
+        self.window.after(30,self.import_next)
+
+    def close(self):
+        if self.importing:
+            messagebox.showinfo(tr("Import in progress"),tr("Importing. Try again when it finishes."),parent=self.window)
+            return
+        if self.reading is not None:
+            self.reading[1].cancel()
+        self.window.destroy()
+        self.window=None
+
+preview=ImportPreview()
 def export():
     name=filedialog.asksaveasfilename(defaultextension=".xlsx",initialfile=tr("Comic catalog.xlsx"))
     if not name: return
