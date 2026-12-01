@@ -1,12 +1,14 @@
 from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
+from collections import OrderedDict
 import datetime, webbrowser
 import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, traceback, zipfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font as tkfont
 from PIL import Image, ImageTk, ImageOps, ImageGrab
 from app_paths import FROZEN, RELEASES_URL, VERSION, default_library, pointer_file, program_dir, resource_dir
+from card_view import VIEWS, CardView, Thumbnails
 from continuous_reader import ContinuousReader
 import dialogs
 from dialogs import Tooltip, WrapLabel, ask_number, ask_text
@@ -316,6 +318,46 @@ def trade_column_widths(table, fixed=()):
     table.bind("<ButtonRelease-1>", release, add="+")
 
 CHECKED, UNCHECKED = "☑", "☐"
+
+class Catalog(ttk.Treeview):
+    """The table of the list. In the card views it is not on screen, yet it still holds the rows, their order
+    and the selection, so whatever fills and sorts the list works on it as before. watcher, the one that
+    shows the rows meanwhile, hears of every change through its changed() and is asked to see() a row."""
+    watcher=None
+
+    def note(self):
+        if self.watcher is not None:
+            self.watcher.changed()
+
+    def insert(self,parent,index,iid=None,**options):
+        row=super().insert(parent,index,iid,**options)
+        self.note()
+        return row
+
+    def delete(self,*rows):
+        super().delete(*rows)
+        self.note()
+
+    def set(self,row,column=None,value=None):
+        result=super().set(row,column,value)
+        if value is not None:
+            self.note()
+        return result
+
+    def item(self,row,option=None,**options):
+        result=super().item(row,option,**options)
+        if options:
+            self.note()
+        return result
+
+    def set_children(self,row,*children):
+        super().set_children(row,*children)
+        self.note()
+
+    def see(self,row):
+        super().see(row)
+        if self.watcher is not None:
+            self.watcher.see(row)
 
 class Checkboxes:
     """A column of boxes that shows which rows of a table are selected.
@@ -1387,8 +1429,8 @@ def refresh(*_):
     q=query.get().strip().casefold()
     sort_data.clear(); tag_counts.clear()
     total=0
-    for key,m,rowid,added,updated,read_at in db.execute(
-            "SELECT b.id,b.meta,b.rowid,b.added,b.updated,max(e.read_at) FROM books b "
+    for key,m,rowid,added,updated,read_at,cover in db.execute(
+            "SELECT b.id,b.meta,b.rowid,b.added,b.updated,max(e.read_at),b.cover FROM books b "
             "LEFT JOIN editions e ON b.id=e.id GROUP BY b.id ORDER BY b.id"):
         data=json.loads(m)
         total+=1
@@ -1398,7 +1440,9 @@ def refresh(*_):
         for name,spelling in tags.items():
             tag_counts.setdefault(name,[spelling,0])[1]+=1
         tree.insert("","end",iid=key,values=(key,data.get("Clean title") or key,data.get("Author",""),row_status(key)))
-        sort_data[key]={"added":added,"updated":updated,"read":read_at,"rowid":rowid}
+        # The cards show the cover and the tags too.
+        sort_data[key]={"added":added,"updated":updated,"read":read_at,"rowid":rowid,"cover":cover,
+                        "tags":"、".join(spelling for spelling in tags.values() if spelling)}
     keep=[key for key in old if tree.exists(key)]
     if keep: tree.selection_set(keep)
     list_boxes.fill()
@@ -1410,6 +1454,9 @@ def refresh(*_):
     detail()
     show_empty_state()
     tag_panel.fill()
+def list_area():
+    """The widget that shows the list now: the table, or the canvas of the cards."""
+    return tree if view_mode=="list" else cards.canvas
 def show_empty_state():
     """Say what to do when the list is empty: the library is, the search found nothing, or JM mode waits for a search."""
     jm_hint.place_forget()
@@ -1424,7 +1471,7 @@ def show_empty_state():
             message=jm_results["error"]
             if jm_results["login"] and not JM.user:
                 jm_hint.configure(text=tr("Log in to JMComic…"),command=log_in)
-                jm_hint.place(in_=tree,relx=0.5,rely=0.55,anchor="center")
+                jm_hint.place(in_=list_area(),relx=0.5,rely=0.55,anchor="center")
         elif jm_results["text"]:
             message=tr("Nothing on JMComic matches “{text}”.",text=jm_results["text"])
         else:
@@ -1433,19 +1480,19 @@ def show_empty_state():
         message=(tr("Nothing in your library matches “{text}” and has all the chosen tags.",text=text) if text else
                  tr("No comic in your library has all the chosen tags."))
         jm_hint.configure(text=tr("Clear tags"),command=clear_tags)
-        jm_hint.place(in_=tree,relx=0.5,rely=0.55,anchor="center")
+        jm_hint.place(in_=list_area(),relx=0.5,rely=0.55,anchor="center")
     elif text:
         message=tr("Nothing in your library matches “{text}”.",text=text)
         # What the library does not have may be on JMComic: the same words, searched there.
         jm_hint.configure(text=tr("Search JMComic for “{text}”",text=text if len(text)<=30 else text[:29]+"…"),
                           command=lambda:search_jm_for(text))
-        jm_hint.place(in_=tree,relx=0.5,rely=0.55,anchor="center")
+        jm_hint.place(in_=list_area(),relx=0.5,rely=0.55,anchor="center")
     elif DROPS:
         message=tr("Your library is empty. Drag ZIPs, an Excel catalog or listing screenshots here, or click Import files….")
     else:
         message=tr("Your library is empty. Click Import files… to add ZIPs, an Excel catalog or listing screenshots.")
     empty_label.configure(text=message)
-    empty_label.place(in_=tree,relx=0.5,rely=0.4,anchor="center")
+    empty_label.place(in_=list_area(),relx=0.5,rely=0.4,anchor="center")
 def detail(*_):
     result=next((item for item in tree.selection() if item.startswith("jm:")),None)
     keys=selected_keys()
@@ -3451,6 +3498,85 @@ TIME_SORTS=("added","updated","read")
 JM_SORTS={"latest":"Newest","likes":"Most liked","views":"Most viewed","pictures":"Most pictures"}
 jm_sort="latest"
 sort_data={}
+# The list as a table, as cards or as a grid of covers; the choice is kept in the library, for both tabs.
+VIEW_LABELS={"list":"List","cards":"Cards","tiles":"Large icons"}
+view_mode=read_settings(library).get("view") if read_settings(library).get("view") in VIEWS else "list"
+
+def set_view(mode=None):
+    """Show the list in the view chosen, or in mode, which is then kept in the library."""
+    global view_mode
+    if mode is not None and mode!=view_mode:
+        view_mode=mode
+        try:
+            write_settings(library,{**read_settings(library),"view":mode})
+        except OSError:
+            pass
+    chosen=tree.selection()
+    if view_mode=="list":
+        cards.canvas.pack_forget()
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.configure(command=tree.yview)
+        if not tree.winfo_manager():
+            tree.pack(fill="both",expand=True)
+    else:
+        tree.pack_forget()
+        # The scroll bar belongs to the list on screen.
+        tree.configure(yscrollcommand="")
+        scroll.configure(command=cards.yview)
+        cards.mode=view_mode
+        if not cards.canvas.winfo_manager():
+            cards.canvas.pack(fill="both",expand=True)
+        cards.changed()
+    root.update_idletasks()
+    if chosen:
+        tree.see(chosen[0])
+    show_empty_state()
+
+def choose_view(_=None):
+    view_box.selection_clear()
+    set_view(next((mode for mode,label in VIEW_LABELS.items() if tr(label)==view_choice.get()),view_mode))
+
+def card_about(row):
+    """What a card says about a row of the list, a library comic or a JM search result. A result has no
+    tags until it is looked up, so its card shows the category the search gave."""
+    about={"title":tree.set(row,"Title"),"author":tree.set(row,"Author"),"number":tree.set(row,"JM"),"status":tree.set(row,"Status")}
+    if row.startswith("jm:"):
+        about.update(tags=jm_results.get("index",{}).get(row[3:],{}).get("category",""),usual=False)
+    else:
+        about.update(tags=sort_data.get(row,{}).get("tags",""),usual=about["status"]==tr("Ready"))
+    if tasks.state(about["number"]) in ("running","waiting"):
+        # A card has the room to say how far the download is.
+        about["status"]=task_text(about["number"]) or about["status"]
+    return about
+
+def card_picture(row,box):
+    """The cover of a row for a card, as (picture or None, words for its place)."""
+    if row.startswith("jm:"):
+        number=row[3:]
+        data=jm_cover_data.get(number)
+        if data is None:
+            if number in cover_state["failed"]:
+                return None,tr("Cover unavailable for now")
+            want_cover(number)
+            return None,""
+        key=("jm",number)
+        load=lambda:Image.open(BytesIO(data))
+    else:
+        stored=sort_data.get(row,{}).get("cover")
+        path=library_file(library,stored) if stored else None
+        try:
+            stamp=path.stat() if path else None
+        except OSError:
+            stamp=None
+        if stamp is None:
+            return None,tr("No cover picture")
+        # A replaced cover is another file, or the same one with another time or size.
+        key=(str(path),stamp.st_mtime_ns,stamp.st_size)
+        load=lambda:Image.open(path)
+    photo=thumbnails.get(key,load,box)
+    return photo,tr("Cover unavailable") if photo is None and (key,box) in thumbnails.failed else ""
+
+thumbnails=Thumbnails(root,lambda:cards.changed())
 saved_sort=read_settings(library)
 sort_column=saved_sort.get("sort") if saved_sort.get("sort") in {*SORTS,*COLUMN_LABELS} else "added"
 sort_descending=bool(saved_sort.get("descending",sort_column in TIME_SORTS))
@@ -3662,6 +3788,8 @@ def set_search_mode():
         search_button.pack_forget()
         result_bar.pack_forget()
         forget_covers()
+    # The other list starts at its top.
+    cards.canvas.yview_moveto(0)
     refresh()
     search_box.focus_set()
 
@@ -3836,6 +3964,7 @@ def show_checkboxes():
             break
     tree.configure(displaycolumns=columns)
     list_boxes.fill()
+    cards.changed()
 
 def search_jm_for(text):
     """From the library's empty list: search JMComic for the same words."""
@@ -3920,6 +4049,7 @@ def show_jm_results():
         tree.insert("","end",iid="jm:"+item["number"],values=("JM"+item["number"],item["title"],item["author"],""))
     for item in jm_results["items"]:
         tree.set("jm:"+item["number"],"Status",result_status("JM"+item["number"]))
+    jm_results["index"]={item["number"]:item for item in jm_results["items"]}
     shown=len(jm_results["items"])
     if jm_results["busy"]:
         result_text.set(tr("Searching JMComic for “{text}”…",text=jm_results["text"]))
@@ -3938,18 +4068,27 @@ def show_jm_results():
 # The cover of a JM result is fetched when the result is selected, shown from memory and never written to
 # disk. The covers seen last stay, so going back to a result does not ask the site again.
 COVERS_KEPT=20
+# In the card views every result in view gets its cover: so many are kept as the site sent them, small files,
+# and so many are asked for at a time.
+COVER_FILES_KEPT=200
+COVER_REQUESTS=3
 # A selected result is looked up once the selection has rested this long, in milliseconds: stepping through
 # the rows with the arrow keys asks the site about none of them.
 DWELL=300
 jm_covers={}
-cover_state={"generation":0,"loading":set(),"failed":set(),"selected":None,"job":None}
+jm_cover_data=OrderedDict()
+cover_pool=ThreadPoolExecutor(max_workers=COVER_REQUESTS)
+cover_state={"generation":0,"loading":set(),"failed":set(),"selected":None,"job":None,"wanted":[],"wanted_job":None}
 
 def forget_covers():
     """On leaving the JM results or changing the account: drop every cover, and those still on their way."""
     jm_covers.clear()
+    jm_cover_data.clear()
+    thumbnails.forget(keep=lambda key:key[0]!="jm")
     cover_state["generation"]+=1
     cover_state["loading"].clear()
     cover_state["failed"].clear()
+    cover_state["wanted"].clear()
     result_selected(None)
 
 def result_selected(number):
@@ -3970,16 +4109,53 @@ def result_selected(number):
             fetch_details(number)
             fetch_cover(number)
             detail()
-    if number not in jm_results["details"] or number not in jm_covers:
+    if number not in jm_results["details"] or number not in jm_cover_data:
         cover_state["job"]=root.after(DWELL,load)
+
+def want_cover(number):
+    """A card in view has no cover yet. It is asked for once the cards in view have stayed the same for a
+    moment, so that scrolling past results asks the site about none of them."""
+    if number in jm_cover_data or number in cover_state["loading"] or number in cover_state["wanted"]:
+        return
+    cover_state["wanted"].append(number)
+    if cover_state["wanted_job"] is not None:
+        root.after_cancel(cover_state["wanted_job"])
+    cover_state["wanted_job"]=root.after(DWELL,fetch_wanted)
+
+def fetch_wanted():
+    """Ask for the covers of the cards still in view, a few at a time; the others wait until they show again."""
+    cover_state["wanted_job"]=None
+    in_view={row[3:] for row in cards.visible() if row.startswith("jm:")}
+    cover_state["wanted"][:]=[number for number in cover_state["wanted"] if number in in_view]
+    while cover_state["wanted"] and len(cover_state["loading"])<COVER_REQUESTS:
+        fetch_cover(cover_state["wanted"].pop(0))
+
+def detail_cover(number):
+    """The cover of a result at the size of the details, from what was fetched; None while there is none."""
+    photo=jm_covers.get(number)
+    if photo is None and number in jm_cover_data:
+        try:
+            with Image.open(BytesIO(jm_cover_data[number])) as picture:
+                picture.thumbnail((210,220))
+                photo=jm_covers[number]=ImageTk.PhotoImage(picture)
+        except Exception:
+            # The text and the download do not depend on the picture.
+            del jm_cover_data[number]
+            cover_state["failed"].add(number)
+            return None
+        while len(jm_covers)>COVERS_KEPT:
+            del jm_covers[next(iter(jm_covers))]
+    return photo
 
 def fetch_cover(number):
     """Read the small cover of a search result into memory, in the background."""
-    if number in jm_covers or number in cover_state["loading"]:
+    if number in jm_cover_data or number in cover_state["loading"]:
         return
     cover_state["loading"].add(number)
     generation=cover_state["generation"]
-    future=jm_call(JM.cover,number)
+    # Covers have threads of their own, so a page of cards does not hold up a search or a lookup.
+    future=cover_pool.submit(JM.cover,number)
+    jm_futures.add(future)
     def finish():
         if not future.done():
             root.after(150,finish)
@@ -3989,17 +4165,17 @@ def fetch_cover(number):
             return
         cover_state["loading"].discard(number)
         try:
-            with Image.open(BytesIO(future.result())) as picture:
-                picture.thumbnail((210,220))
-                jm_covers[number]=ImageTk.PhotoImage(picture)
+            jm_cover_data[number]=bytes(future.result())
         except Exception:
             # The text and the download do not depend on the picture.
             cover_state["failed"].add(number)
-        while len(jm_covers)>COVERS_KEPT:
-            del jm_covers[next(iter(jm_covers))]
+        while len(jm_cover_data)>COVER_FILES_KEPT:
+            jm_cover_data.popitem(last=False)
         # A cover that arrives late belongs to its own result: it shows only if that one is still selected.
         if tree.selection()==("jm:"+number,):
             detail()
+        cards.changed()
+        fetch_wanted()
     root.after(150,finish)
 
 def fetch_details(number):
@@ -4164,7 +4340,7 @@ def show_result_detail(number):
         if popularity:
             lines.append(" · ".join(popularity))
     result_details.set("\n\n".join(lines))
-    photo=jm_covers.get(number)
+    photo=detail_cover(number)
     if photo is not None:
         # Shown last, dropped last.
         jm_covers[number]=jm_covers.pop(number)
@@ -4447,6 +4623,11 @@ sort_choice=tk.StringVar()
 sort_box=ttk.Combobox(search_row,textvariable=sort_choice,values=[tr(label) for label in SORTS.values()],state="readonly",width=14)
 sort_box.pack(side="right")
 ttk.Label(search_row,text=tr("Sort:")).pack(side="right",padx=(12,4))
+view_choice=tk.StringVar(value=tr(VIEW_LABELS[view_mode]))
+view_box=ttk.Combobox(search_row,textvariable=view_choice,values=[tr(label) for label in VIEW_LABELS.values()],state="readonly",width=8)
+view_box.pack(side="right")
+ttk.Label(search_row,text=tr("View:")).pack(side="right",padx=(12,4))
+view_box.bind("<<ComboboxSelected>>",choose_view)
 # Opens the library's tags; the ones chosen show in a row of their own under the search box.
 tags_button=ttk.Button(search_row,text=tr("Tags"),command=lambda:tag_panel.show())
 tags_button.pack(side="right",padx=(12,0))
@@ -4593,7 +4774,7 @@ ttk.Button(result_bar,text=tr("Back to library"),command=lambda:go_to_library(No
 more_button=ttk.Button(result_bar,text=tr("More results"),command=lambda:run_jm_search(more=True))
 ttk.Label(result_bar,textvariable=result_text).pack(side="left")
 # The column of boxes that Multi-select shows is the last one, so the values of the others keep their places.
-tree=ttk.Treeview(body,columns=(*COLUMN_LABELS,"check"),displaycolumns=tuple(COLUMN_LABELS),show="headings",selectmode="extended")
+tree=Catalog(body,columns=(*COLUMN_LABELS,"check"),displaycolumns=tuple(COLUMN_LABELS),show="headings",selectmode="extended")
 scroll=ttk.Scrollbar(body,command=tree.yview); scroll.pack(side="right",fill="y"); tree.configure(yscrollcommand=scroll.set)
 # The window's width goes to the title and the author; the JM number and the status keep theirs.
 for c,w,narrowest in zip(COLUMN_LABELS,(100,270,125,85),(90,120,60,76)):
@@ -4629,7 +4810,11 @@ def select_all(_=None):
         tree.selection_set(tree.get_children())
     return "break"
 
-tree.pack(fill="both",expand=True); tree.bind("<ButtonRelease-1>",copy_jm,add="+"); tree.bind("<<TreeviewSelect>>",detail,add="+")
+tree.bind("<ButtonRelease-1>",copy_jm,add="+"); tree.bind("<<TreeviewSelect>>",detail,add="+")
+# The same rows as cards or as a grid of covers, in place of the table (see set_view).
+cards=CardView(body,tree,card_about,card_picture,open_selected,delete_selection,select_all,MOD)
+cards.scrolled=scroll.set
+tree.watcher=cards
 tree.bind("<Double-1>",lambda event:open_selected() if tree.identify_row(event.y) else None)
 tree.bind("<Return>",open_selected)
 tree.bind(f"<{MOD}-a>",select_all)
@@ -4849,6 +5034,7 @@ for button in selection_buttons[1:]:
 Tooltip(language_box,busy_reason)
 Tooltip(status_label,lambda:str(library))
 accept_drops(root)
+set_view()
 query.trace_add("write",refresh); query.trace_add("write",update_search_button); refresh()
 if AFTER_UPDATE:
     status.set(tr("Updated to JMFolio {version}",version=VERSION))
@@ -5142,6 +5328,8 @@ else:
         root.after_idle(updater.mark_started)
     root.mainloop()
 imports.shutdown(wait=False,cancel_futures=True)
+thumbnails.close()
+cover_pool.shutdown(wait=False,cancel_futures=True)
 pool.shutdown(wait=False,cancel_futures=True)
 db.close()
 library_lock.release()

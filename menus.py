@@ -185,14 +185,17 @@ class Popup:
         menu.after_idle(lambda: menu.invoke(index))
 
     def close(self):
+        """Take the menu away and give the keys back to where they were."""
         if self.window is None:
             return
         window, self.window = self.window, None
         try:
             window.grab_release()
-            window.destroy()
+            # Before the window goes: a window that is destroyed while it has the keys takes them from JMFolio,
+            # and the next menu, opened right after this one, would get none.
             if self.previous is not None and self.previous.winfo_exists():
                 self.previous.focus_set()
+            window.destroy()
         except tk.TclError:
             pass
         if self.closed is not None:

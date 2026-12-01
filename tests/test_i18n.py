@@ -13,7 +13,7 @@ SOURCES = ("folio.py", "dialogs.py", "continuous_reader.py", "library_store.py",
 DYNAMIC = ("Read", "Edit details…", "Verify details", "Manage files…", "Move to Recently Deleted",
            "JM number", "Title", "Author", "Status", "Date added", "Date updated", "Last read",
            "Partial", "All shown", "Full", "Newest", "Most liked", "Most viewed", "Most pictures", "Likes {count}", "Views {count}",
-           "Follow system", "Light", "Dark",
+           "Follow system", "Light", "Dark", "List", "Cards", "Large icons",
            "{count} running", "{count} waiting", "{count} failed", "{count} finished", "{count} canceled")
 
 
