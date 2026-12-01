@@ -942,7 +942,7 @@ def read():
     palette=ttk.Style(win)
     palette.configure("Reader.TFrame",background="#f3f3ef")
     palette.configure("Reader.TLabel",background="#f3f3ef",foreground="#343e3a")
-    palette.configure("ReaderCount.TLabel",background="#dbeae3",foreground="#224f40",padding=(9,4))
+    palette.configure("ReaderHint.TLabel",background="#f3f3ef",foreground="#a13a2b")
     palette.configure("Reader.TRadiobutton",background="#f3f3ef",foreground="#293d34",padding=3)
     palette.configure("Reader.TButton",padding=(9,4))
     bar=ttk.Frame(win,style="Reader.TFrame",padding=(12,7)); bar.pack(fill="x")
@@ -954,7 +954,6 @@ def read():
     frame.columnconfigure(0,weight=1)
     viewport=tk.Canvas(frame,bg="#151b1b",highlightthickness=0,yscrollincrement=1)
     viewport.grid(row=0,column=0,sticky="nsew")
-    counter=tk.StringVar(master=win)
     mode=tk.StringVar(master=win,value="single")
     active={}
     render_job=None
@@ -977,10 +976,21 @@ def read():
             db.execute("UPDATE editions SET position=? WHERE id=? AND hash=?",(pos,key,fingerprint))
         saved_pos=pos
 
+    def typing_page():
+        try:
+            return win.focus_get() is page_entry
+        except (KeyError,tk.TclError):
+            return False
+
     def update_controls():
-        counter.set(f"{pos+1} / {len(names)}")
-        previous.configure(state="normal" if pos else "disabled")
-        following.configure(state="normal" if pos+1<len(names) else "disabled")
+        # Leave the page box alone while the user is typing a page number into it.
+        if not typing_page():
+            page_entry.delete(0,"end")
+            page_entry.insert(0,str(pos+1))
+        for button in (first_button,previous):
+            button.configure(state="normal" if pos else "disabled")
+        for button in (following,last_button):
+            button.configure(state="normal" if pos+1<len(names) else "disabled")
 
     def continuous_position(page):
         nonlocal pos
@@ -1224,16 +1234,44 @@ def read():
             show(len(names)-1)
         return "break"
 
+    def go_to_typed_page(_=None):
+        text=page_entry.get().strip()
+        if not text.isdigit() or not 1<=int(text)<=len(names):
+            # Say what is valid and stay on the page being read.
+            page_hint.configure(text=tr("Enter a page from 1 to {total}",total=len(names)))
+            win.after(3000,lambda:page_hint.winfo_exists() and page_hint.configure(text=""))
+            page_entry.selection_range(0,"end")
+            return "break"
+        page_hint.configure(text="")
+        viewport.focus_set()
+        show(int(text)-1)
+        return "break"
+
+    def restore_page(_=None):
+        page_entry.delete(0,"end")
+        page_entry.insert(0,str(pos+1))
+
+    def leave_page_box(_=None):
+        restore_page()
+        viewport.focus_set()
+        return "break"
+
+    first_button=ttk.Button(bar,text=tr("First"),command=lambda:show(0))
     previous=ttk.Button(bar,text=tr("Previous"),command=lambda:turn(-1))
+    page_entry=ttk.Entry(bar,width=5,justify="center")
+    total_label=ttk.Label(bar,style="Reader.TLabel",text=f"/ {len(names)}")
     following=ttk.Button(bar,text=tr("Next"),command=lambda:turn(1))
-    previous.pack(side="left",padx=3)
-    following.pack(side="left",padx=3)
-    def jump():
-        number=ask_number(win,tr("Go to page"),tr("Page number"),1,len(names),pos+1)
-        if number is not None:
-            show(number-1)
-    ttk.Button(bar,text=tr("Go to page"),command=jump).pack(side="left",padx=3)
-    ttk.Label(bar,textvariable=counter,style="ReaderCount.TLabel").pack(side="right",padx=12)
+    # In continuous reading this goes to the top of the last page, so a long page is read from its start.
+    last_button=ttk.Button(bar,text=tr("Last"),command=lambda:show(len(names)-1))
+    for widget in (first_button,previous,page_entry,total_label,following,last_button):
+        widget.pack(side="left",padx=3)
+    page_hint=ttk.Label(bar,style="ReaderHint.TLabel")
+    page_hint.pack(side="left",padx=6)
+    for key_event in ("<Return>","<KP_Enter>"):
+        page_entry.bind(key_event,go_to_typed_page)
+    page_entry.bind("<Escape>",leave_page_box)
+    page_entry.bind("<FocusIn>",lambda _:page_entry.after_idle(lambda:page_entry.selection_range(0,"end")))
+    page_entry.bind("<FocusOut>",restore_page)
     ttk.Radiobutton(bar,style="Reader.TRadiobutton",text=tr("Single page"),variable=mode,value="single",
                     command=change_mode).pack(side="left",padx=(14,3))
     ttk.Radiobutton(bar,style="Reader.TRadiobutton",text=tr("Scroll"),variable=mode,value="continuous",
@@ -1258,14 +1296,17 @@ def read():
     viewport.bind("<space>",lambda _:scroll_strip(max(1,viewport.winfo_height()-48)) if continuous.enabled else turn(1))
     viewport.bind("<ButtonPress-1>",start_pan)
     viewport.bind("<B1-Motion>",pan)
-    win.bind("<Right>",lambda _:turn(1))
-    win.bind("<Left>",lambda _:turn(-1))
-    win.bind("<Home>",lambda _:show(0))
-    win.bind("<End>",lambda _:finish_book())
-    win.bind("<Prior>",lambda _:scroll_strip(-max(1,viewport.winfo_height()-48))
-             if continuous.enabled else turn(-1))
-    win.bind("<Next>",lambda _:scroll_strip(max(1,viewport.winfo_height()-48))
-             if continuous.enabled else turn(1))
+    def reader_key(action):
+        # Keys typed into the page box edit the number instead of turning pages.
+        return lambda event: None if event.widget is page_entry else action()
+    win.bind("<Right>",reader_key(lambda:turn(1)))
+    win.bind("<Left>",reader_key(lambda:turn(-1)))
+    win.bind("<Home>",reader_key(lambda:show(0)))
+    win.bind("<End>",reader_key(finish_book))
+    win.bind("<Prior>",reader_key(lambda:scroll_strip(-max(1,viewport.winfo_height()-48))
+                                  if continuous.enabled else turn(-1)))
+    win.bind("<Next>",reader_key(lambda:scroll_strip(max(1,viewport.winfo_height()-48))
+                                 if continuous.enabled else turn(1)))
     win.bind("<Escape>",lambda _:toggle_fullscreen() if fullscreen else close())
     win.protocol("WM_DELETE_WINDOW",close)
     viewport.bind("<Configure>",resized)
