@@ -1,8 +1,39 @@
+import ast
 import os
+import re
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import i18n
+
+SOURCES = ("folio.py", "dialogs.py", "continuous_reader.py", "library_store.py", "listing_ocr.py")
+# Texts the code passes to tr() through a variable.
+DYNAMIC = ("Export Excel", "Discover", "Open inbox", "Scan inbox", "Import files", "Paste screenshot",
+           "Switch library", "Open / Resume", "Edit metadata", "Recheck screenshot", "Open folder", "Delete entry",
+           "Title", "Author", "Status", "Partial", "All shown", "Full", "Manual", "Daily", "Weekly")
+
+
+def translated_texts():
+    root = Path(__file__).resolve().parent.parent
+    for name in SOURCES:
+        for node in ast.walk(ast.parse((root / name).read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "tr" and node.args
+                    and isinstance(node.args[0], ast.Constant)):
+                yield node.args[0].value
+    yield from DYNAMIC
+
+
+class TranslationTableTests(unittest.TestCase):
+    def test_every_text_has_chinese_with_the_same_placeholders(self):
+        placeholders = lambda text: sorted(re.findall(r"\{(\w+)\}", text))
+        for text in set(translated_texts()):
+            with self.subTest(text=text):
+                self.assertIn(text, i18n.ZH)
+                self.assertEqual(placeholders(i18n.ZH[text]), placeholders(text))
+
+    def test_no_leftover_translations(self):
+        self.assertEqual(set(i18n.ZH) - set(translated_texts()), set())
 
 
 class LanguageTests(unittest.TestCase):
