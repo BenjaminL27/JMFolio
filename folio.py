@@ -14,6 +14,8 @@ from i18n import LANGUAGES, field_for_header, field_name, set_language, system_l
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            library_file, open_catalog, read_pointer, read_settings, remove_abandoned_check_copies,
                            stored_path, timestamp, write_pointer, write_settings)
+from library_files import (SCREENSHOT, current_cover, edition_label, move_to_comic, rename_edition, replace_edition,
+                           trash_comic, trash_file)
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
@@ -704,7 +706,9 @@ def apply_import(path,prepared,confirmed=None):
         if not key:
             raise ValueError(tr("A JM number is digits only, such as 350234 or JM350234."))
     pages,fingerprint,cover=prepared
-    destination=directory(key)/(fingerprint+".zip")
+    # An edition keeps its file, also after it was renamed; a missing one is copied again.
+    known=db.execute("SELECT path FROM editions WHERE id=? AND hash=?",(key,fingerprint)).fetchone()
+    destination=library_file(library,known[0]) if known and library_file(library,known[0]).is_file() else directory(key)/(fingerprint+".zip")
     if not destination.exists():
         copy_atomic(path,destination)
     with db:
@@ -1138,44 +1142,6 @@ def edit():
     window.transient(root); window.grab_set()
     window.bind("<Escape>",lambda _:window.destroy())
 
-def move_entry_to_trash(key):
-    row = db.execute("SELECT meta,cover FROM books WHERE id=?", (key,)).fetchone()
-    if row is None:
-        return
-    editions = db.execute("SELECT hash,path,pages,position FROM editions WHERE id=?", (key,)).fetchall()
-    backup = {
-        "id": key,
-        "metadata": json.loads(row[0]),
-        "cover": row[1],
-        "editions": [dict(hash=h, path=p, pages=json.loads(pages), position=pos)
-                     for h, p, pages, pos in editions],
-    }
-    source = books / key
-    trash = library / "Recently Deleted"
-    trash.mkdir(exist_ok=True)
-    destination = Path(tempfile.mkdtemp(prefix=f"{key}-", dir=trash))
-    manifest = destination / "entry.json"
-    moved = False
-    try:
-        with db:
-            manifest.write_text(json.dumps(backup, ensure_ascii=False, indent=2), encoding="utf-8")
-            if source.exists():
-                source.rename(destination / key)
-                moved = True
-            db.execute("DELETE FROM editions WHERE id=?", (key,))
-            db.execute("DELETE FROM books WHERE id=?", (key,))
-    except (OSError, sqlite3.Error):
-        # A failed catalog write rolls back the rows. Put the files back as well.
-        if moved:
-            try:
-                (destination / key).rename(source)
-            except OSError as error:
-                raise OSError(tr("JMFolio kept the comic. Its files are in {path}.", path=destination)) from error
-        manifest.unlink(missing_ok=True)
-        destination.rmdir()
-        raise
-    ocr_reviews.pop(key, None)
-
 def delete_entry(event=None):
     key = current()
     if not key or import_running or root.grab_current() is not None:
@@ -1194,13 +1160,350 @@ def delete_entry(event=None):
     ):
         return "break"
     try:
-        move_entry_to_trash(key)
-    except (OSError, sqlite3.Error) as error:
+        trash_comic(db, library, key)
+    except (OSError, ValueError, sqlite3.Error) as error:
         messagebox.showerror(tr("Could not delete entry"), str(error), parent=root)
         return "break"
+    ocr_reviews.pop(key, None)
     refresh()
     status.set(tr("Deleted {key} · files and metadata are in Recently Deleted", key=key))
     return "break"
+
+
+def reveal(path):
+    """Open the folder that holds path, with path selected where the file manager can do that."""
+    try:
+        if os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", str(path)])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path.parent)])
+    except OSError as error:
+        messagebox.showerror(tr("Could not open folder"), str(error), parent=root)
+
+
+def file_facts(path):
+    """A file's size for people, such as 12.4 MB, and the day it last changed."""
+    try:
+        info = path.stat()
+    except OSError:
+        return "", ""
+    size, unit = info.st_size, "B"
+    for larger in ("KB", "MB", "GB"):
+        if size < 1024:
+            break
+        size, unit = size / 1024, larger
+    return (f"{size} B" if unit == "B" else f"{size:.1f} {unit}",
+            datetime.datetime.fromtimestamp(info.st_mtime).strftime("%Y-%m-%d"))
+
+
+def forget_review(key, screenshot):
+    """Drop a pending recognition review whose screenshot left the comic."""
+    if ocr_reviews.get(key, (None,))[0] == screenshot:
+        ocr_reviews.pop(key)
+
+
+def cover_from(key, kind, path):
+    """Give key a cover from a file moved into it, as importing the file would have, unless it has one."""
+    if current_cover(db, library, key) is not None:
+        return
+    try:
+        if kind == "edition":
+            image = page_image(path, index_zip(path)[0], (460, 460))
+        else:
+            with Image.open(path) as source:
+                picture = ImageOps.exif_transpose(source).convert("RGB")
+            bounds = cover_bounds(picture)
+            if not bounds:
+                return
+            image = picture.crop(bounds)
+        with db:
+            thumb(key, image)
+    except (OSError, ValueError, zipfile.BadZipFile, sqlite3.Error):
+        pass  # The comic stays without a cover; Replace… in Manage files can add one.
+
+
+def stage_zip(path):
+    """Check a ZIP and copy it into the library's temp folder, hashing it on the way. Runs in the background."""
+    pages = index_zip(path)
+    fingerprint = hashlib.sha256()
+    staged = tempfile.NamedTemporaryFile(dir=temp_dir, delete=False)
+    try:
+        with staged, path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1048576), b""):
+                fingerprint.update(chunk)
+                staged.write(chunk)
+    except BaseException:
+        Path(staged.name).unlink(missing_ok=True)
+        raise
+    return pages, fingerprint.hexdigest(), Path(staged.name)
+
+
+def manage_files():
+    """The comic's editions, cover and screenshots, and what can be done with each."""
+    key = current()
+    if not key or import_running or switch_pending or root.grab_current() is not None:
+        return
+    if any(entry == key for entry, _ in readers):
+        messagebox.showinfo(tr("Comic is open"), tr("Close the reader of {key} first, then manage its files.", key=key),
+                            parent=root)
+        return
+    window = tk.Toplevel(root)
+    window.title(tr("Manage files · {key}", key=key))
+    window.geometry("800x440")
+    window.minsize(680, 320)
+    window.transient(root)
+    working = False
+    # Packed from the bottom first, so a small window shrinks the list and keeps the buttons.
+    actions = ttk.Frame(window, padding=(12, 0, 12, 12))
+    actions.pack(side="bottom", fill="x")
+    note = tk.StringVar(master=window)
+    ttk.Label(window, textvariable=note, padding=(12, 2)).pack(side="bottom", fill="x")
+    frame = ttk.Frame(window, padding=(12, 12, 12, 4))
+    frame.pack(fill="both", expand=True)
+    table = ttk.Treeview(frame, columns=("details", "date"), selectmode="browse")
+    for column, label, width in (("#0", tr("File"), 340), ("details", tr("Details"), 250), ("date", tr("Modified"), 110)):
+        table.heading(column, text=label)
+        table.column(column, width=width, minwidth=90, stretch=column != "date")
+    scrollbar = ttk.Scrollbar(frame, command=table.yview)
+    table.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    table.pack(fill="both", expand=True)
+
+    def selected():
+        """("edition", fingerprint), ("cover", ""), ("cover", "none") without one, ("screenshot", name) or (None, "")."""
+        kind, _, name = next(iter(table.selection()), "").partition(":")
+        return (kind, name) if kind in ("edition", "cover", "screenshot") else (None, "")
+
+    def path_of(kind, name):
+        if kind == "edition":
+            row = db.execute("SELECT path FROM editions WHERE id=? AND hash=?", (key, name)).fetchone()
+            return library_file(library, row[0]) if row else None
+        if kind == "cover":
+            return current_cover(db, library, key)
+        return books / key / name if kind == "screenshot" else None
+
+    def describe(kind, name):
+        path = path_of(kind, name)
+        return tr("the cover") if kind == "cover" else path.name if path else name
+
+    def fill(select=None):
+        table.delete(*table.get_children())
+        editions = db.execute("SELECT hash,path,pages FROM editions WHERE id=? ORDER BY rowid", (key,)).fetchall()
+        table.insert("", "end", iid="editions", text=tr("Editions ({count})", count=len(editions)), open=True)
+        for fingerprint, stored, pages in editions:
+            path = library_file(library, stored)
+            size, day = file_facts(path)
+            details = tr("{pages} pages · {size}", pages=len(json.loads(pages)), size=size) if path.is_file() else tr("ZIP missing")
+            table.insert("editions", "end", iid="edition:" + fingerprint, text=path.name, values=(details, day))
+        table.insert("", "end", iid="covers", text=tr("Cover"), open=True)
+        cover = current_cover(db, library, key)
+        if cover is None:
+            table.insert("covers", "end", iid="cover:none", text=tr("No cover yet"), values=("", ""))
+        else:
+            table.insert("covers", "end", iid="cover:", text=cover.name, values=file_facts(cover))
+        home = books / key
+        shots = sorted(path for path in home.glob(SCREENSHOT + "*")
+                       if path.suffix.lower() in formats and path.is_file()) if home.is_dir() else []
+        table.insert("", "end", iid="screenshots", text=tr("Screenshots ({count})", count=len(shots)), open=True)
+        for path in shots:
+            table.insert("screenshots", "end", iid="screenshot:" + path.name, text=path.name, values=file_facts(path))
+        if select and table.exists(select):
+            table.selection_set(select)
+            table.focus(select)
+            table.see(select)
+        update()
+
+    def reason(action):
+        """Why action can't be used on the selected file now; empty when it can."""
+        if working:
+            return tr("Reading the new ZIP. Please wait.")
+        kind, name = selected()
+        if kind is None:
+            return "" if action == "show" else tr("Select a file first")
+        path = path_of(kind, name)
+        missing = kind == "edition" and (path is None or not path.is_file())
+        if action == "rename" and kind != "edition":
+            return tr("Only an edition's ZIP can be renamed")
+        if action == "move" and kind == "cover":
+            return tr("A cover stays with its comic. Use Replace… to change it.")
+        if action in ("rename", "move") and missing:
+            return tr("The ZIP is missing. Import the same ZIP again to restore it.")
+        if action == "replace" and kind == "screenshot":
+            return tr("To use another screenshot, copy it and click Recognize screenshot")
+        if action == "trash" and name == "none":
+            return tr("This comic has no cover")
+        return ""
+
+    def update(*_):
+        for action, button in buttons.items():
+            button.configure(state="disabled" if reason(action) else "normal")
+
+    def regrab():
+        # A text dialog takes the grab while it is open.
+        try:
+            window.grab_set()
+        except tk.TclError:
+            pass
+
+    def finish(message, select=None):
+        fill(select)
+        refresh()
+        note.set(message)
+        status.set(message)
+
+    def failed(title, error):
+        messagebox.showerror(title, str(error), parent=window)
+        fill()
+        refresh()
+
+    def rename():
+        _, fingerprint = selected()
+        path = path_of("edition", fingerprint)
+        text = ask_text(window, tr("Rename edition"), tr("New name for {name}:", name=path.name), path.stem)
+        regrab()
+        if text is None:
+            return
+        try:
+            target = rename_edition(db, library, key, fingerprint, text)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            return failed(tr("Could not rename"), error)
+        finish(tr("Renamed to {name}", name=target.name), "edition:" + fingerprint)
+
+    def move():
+        kind, name = selected()
+        label, old = describe(kind, name), path_of(kind, name)
+        text = ask_text(window, tr("Move to another comic"), tr("Move {name} to which JM number?", name=label))
+        regrab()
+        if text is None:
+            return
+        target = canon(text)
+        if not target:
+            messagebox.showwarning(tr("Move to another comic"), tr("A JM number is digits only, such as 350234 or JM350234."),
+                                   parent=window)
+            return
+        if target == key:
+            return
+        if not db.execute("SELECT 1 FROM books WHERE id=?", (target,)).fetchone() and not messagebox.askyesno(
+                tr("Move to another comic"), tr("{key} is not in your library yet. Add it and move the file there?", key=target),
+                parent=window):
+            return
+        try:
+            destination = move_to_comic(db, library, key, target, **{"fingerprint" if kind == "edition" else "screenshot": name})
+        except (OSError, ValueError, sqlite3.Error) as error:
+            return failed(tr("Could not move the file"), error)
+        if kind == "screenshot":
+            forget_review(key, old)
+        cover_from(target, kind, destination)
+        finish(tr("Moved {name} to {key}", name=label, key=target))
+
+    def replace():
+        kind, name = selected()
+        if kind == "cover":
+            replace_cover()
+        else:
+            replace_zip(name)
+
+    def replace_cover():
+        chosen = filedialog.askopenfilename(parent=window, title=tr("Choose a cover image"),
+                                            filetypes=[(tr("Images"), "*.png *.jpg *.jpeg *.webp *.gif")])
+        regrab()
+        if not chosen:
+            return
+        try:
+            with Image.open(chosen) as source:
+                picture = ImageOps.exif_transpose(source).convert("RGB")
+        except (OSError, ValueError, Image.DecompressionBombError) as error:
+            return failed(tr("Could not use this image"), error)
+        had = current_cover(db, library, key) is not None
+        try:
+            if had:
+                trash_file(db, library, key, cover=True)
+            with db:
+                thumb(key, picture)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            return failed(tr("Could not replace the cover"), error)
+        finish(tr("Replaced the cover. The old one is in Recently Deleted.") if had else tr("Added a cover"), "cover:")
+
+    def replace_zip(fingerprint):
+        nonlocal working
+        chosen = filedialog.askopenfilename(parent=window, title=tr("Choose the new ZIP"), filetypes=[("ZIP", "*.zip")])
+        regrab()
+        if not chosen:
+            return
+        working = True
+        update()
+        note.set(tr("Reading {name}…", name=Path(chosen).name))
+        future = imports.submit(stage_zip, Path(chosen))
+
+        def staged():
+            nonlocal working
+            if not future.done():
+                window.after(60, staged)
+                return
+            working = False
+            note.set("")
+            try:
+                pages, new_fingerprint, copy = future.result()
+            except (OSError, ValueError, zipfile.BadZipFile) as error:
+                return failed(tr("Could not use this ZIP"), error)
+            try:
+                replace_edition(db, library, key, fingerprint, copy, new_fingerprint, pages)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                copy.unlink(missing_ok=True)
+                return failed(tr("Could not replace the edition"), error)
+            finish(tr("Replaced the edition. The old ZIP is in Recently Deleted."), "edition:" + new_fingerprint)
+
+        window.after(60, staged)
+
+    def discard():
+        kind, name = selected()
+        label, old = describe(kind, name), path_of(kind, name)
+        if not messagebox.askyesno(tr("Move to Recently Deleted"),
+                                   tr("Move {name} to Recently Deleted?\n\nYou can restore it later from Library → Recently Deleted.",
+                                      name=label), parent=window, default="no"):
+            return
+        try:
+            if kind == "edition":
+                trash_file(db, library, key, fingerprint=name)
+            elif kind == "cover":
+                trash_file(db, library, key, cover=True)
+            else:
+                trash_file(db, library, key, screenshot=name)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            return failed(tr("Could not move to Recently Deleted"), error)
+        if kind == "screenshot":
+            forget_review(key, old)
+        finish(tr("Moved {name} to Recently Deleted", name=label))
+
+    def show():
+        kind, name = selected()
+        path = path_of(kind, name)
+        if path is not None and path.is_file():
+            reveal(path)
+        else:
+            open_folder(directory(key))
+
+    def close():
+        if not working:
+            window.destroy()
+
+    buttons = {"rename": ttk.Button(actions, text=tr("Rename…"), command=rename),
+               "move": ttk.Button(actions, text=tr("Move…"), command=move),
+               "replace": ttk.Button(actions, text=tr("Replace…"), command=replace),
+               "trash": ttk.Button(actions, text=tr("Move to Recently Deleted"), command=discard),
+               "show": ttk.Button(actions, text=tr("Show in folder"), command=show)}
+    for action, button in buttons.items():
+        button.pack(side="left", padx=(0, 6))
+        Tooltip(button, lambda action=action: reason(action))
+    ttk.Button(actions, text=tr("Close"), command=close).pack(side="right")
+    table.bind("<<TreeviewSelect>>", update)
+    table.bind("<Delete>", lambda _: None if reason("trash") else discard())
+    window.bind("<Escape>", lambda _: close())
+    window.protocol("WM_DELETE_WINDOW", close)
+    fill()
+    regrab()
 
 def read():
     key=current()
@@ -1209,7 +1512,7 @@ def read():
     if not editions: messagebox.showinfo(tr("No ZIP yet"),tr("There is no ZIP for this comic yet. Drag its ZIP into the window, or add it with Import files…."),parent=root); return
     idx=1
     if len(editions)>1:
-        choices="\n".join(tr("{number}. {edition} · {pages} pages",number=i+1,edition=h[:12],pages=len(json.loads(pg))) for i,(h,_,pg,_) in enumerate(editions))
+        choices="\n".join(tr("{number}. {edition} · {pages} pages",number=i+1,edition=edition_label(p,h),pages=len(json.loads(pg))) for i,(h,p,pg,_) in enumerate(editions))
         idx=ask_number(root,tr("Choose edition"),choices,1,len(editions))
         if not idx:return
     fingerprint,path,names,pos=editions[idx-1]
@@ -1847,7 +2150,7 @@ search_box.bind(f"<{MOD}-v>", paste_into_search)
 body=ttk.Frame(root,padding=14); body.pack(fill="both",expand=True)
 side=ttk.Frame(body,width=240,padding=8); side.pack(side="right",fill="y"); side.pack_propagate(False)
 selection_buttons=[]
-for action,func in [("Read",read),("Edit details…",edit),("Recognize screenshot again",recheck_screenshot),("Open folder",lambda:current() and open_folder(directory(current()))),("Delete entry",delete_entry)]:
+for action,func in [("Read",read),("Edit details…",edit),("Recognize screenshot again",recheck_screenshot),("Manage files…",manage_files),("Delete entry",delete_entry)]:
     button=ttk.Button(side,text=tr(action),command=func)
     button.pack(fill="x",pady=2)
     selection_buttons.append(button)
