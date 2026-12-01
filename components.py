@@ -20,7 +20,7 @@ import zipfile
 from app_paths import program_dir
 
 # The jm_source interface this JMFolio was built for.
-INTERFACE = 1
+INTERFACE = 2
 NAMES = ("jm_source", "jmcomic")
 
 

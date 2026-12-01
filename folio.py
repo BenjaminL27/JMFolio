@@ -2098,7 +2098,7 @@ class Downloads:
             try:
                 folder=Path(tempfile.mkdtemp(prefix=f"jm-{key}-",dir=temp_dir))
                 details,pages=JM.download(key[2:],folder/"pages",control=control,
-                                          progress=lambda chapter,chapters,count:task.__setitem__("progress",(chapter,chapters,count)))
+                                          progress=lambda report:task.__setitem__("progress",(report["chapter"],report["chapters"],report["pages"])))
                 archive=pack_pages(pages,folder/f"{key}.zip")
                 result.update(details=details,zip=archive,prepared=prepare_import(archive),pages=len(pages))
             except Exception as error:

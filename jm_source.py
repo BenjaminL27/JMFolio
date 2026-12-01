@@ -18,18 +18,31 @@ try:
     import jmcomic
     from jmcomic import jm_exception
     from jmcomic.jm_task_context import DownloadControl
+    from curl_cffi import CurlOpt
 except ImportError as error:
     # Without jmcomic JMFolio still opens as a library; every JM call raises Unavailable.
-    jmcomic = jm_exception = DownloadControl = None
+    jmcomic = jm_exception = DownloadControl = CurlOpt = None
     MISSING = f"{type(error).__name__}: {error}"
 else:
     MISSING = ""
 
-INTERFACE = 1
+INTERFACE = 2
+# A request gives up when the site does not connect within this many seconds, or sends nothing for as long.
+NO_RESPONSE_LIMIT = 10
+# Tries of one request, the first one included.
+TRIES = 3
+# Why download() itself stops a download, told apart from the user's cancel.
+GAVE_UP = "a page or chapter failed"
 
 
 class JmError(Exception):
-    """Something JMComic or the connection to it did not allow."""
+    """Something JMComic or the connection to it did not allow.
+
+    step is what a download was doing: "details", "chapter" or "pages"; "" outside a download.
+    no_response is True when the site did not answer within the time limit.
+    """
+    step = ""
+    no_response = False
 
 
 class NotFound(JmError):
@@ -49,7 +62,11 @@ class Cancelled(JmError):
 
 
 class Incomplete(JmError):
-    """Some pages could not be downloaded."""
+    """Some pages could not be downloaded. received and total count pages; total is 0 when it is not known."""
+
+    def __init__(self, message="", received=0, total=0):
+        super().__init__(message)
+        self.received, self.total = received, total
 
 
 class Unavailable(JmError):
@@ -76,6 +93,34 @@ def new_control():
     return DownloadControl() if DownloadControl is not None else Control()
 
 
+def request_limits(seconds=None):
+    """Settings for every request, so that a site that does not answer ends it: seconds to connect, then
+    seconds without receiving anything. A request that keeps receiving may take as long as it needs, so
+    curl_cffi's own timeout, which limits the whole request, is turned off."""
+    seconds = NO_RESPONSE_LIMIT if seconds is None else seconds
+    return {"timeout": None, "curl_options": {CurlOpt.CONNECTTIMEOUT: seconds, CurlOpt.LOW_SPEED_LIMIT: 1,
+                                              CurlOpt.LOW_SPEED_TIME: seconds}}
+
+
+def no_response(error):
+    """Whether an exception from jmcomic comes from requests the site did not answer in time."""
+    seen, waiting = set(), [error]
+    while waiting:
+        each = waiting.pop()
+        if each is None or id(each) in seen:
+            continue
+        seen.add(id(each))
+        # curl reports both the connection limit and the no-data limit as "operation timed out", 28.
+        if getattr(each, "code", None) == 28 or type(each).__name__ in ("Timeout", "ConnectTimeout", "ReadTimeout"):
+            return True
+        waiting += [each.__cause__, each.__context__]
+        context = getattr(each, "context", None)
+        if isinstance(context, dict):
+            # jmcomic keeps the error of every try.
+            waiting += [entry.get("error") for entry in context.get("retry_errors") or [] if isinstance(entry, dict)]
+    return False
+
+
 def translate(error):
     """The JmError kind for an exception from jmcomic or the network below it."""
     if isinstance(error, JmError):
@@ -88,7 +133,9 @@ def translate(error):
         return Cancelled(str(error))
     if isinstance(error, jm_exception.PartialDownloadFailedException):
         return Incomplete(str(error))
-    return Unreachable(f"{type(error).__name__}: {error}")
+    unreachable = Unreachable(f"{type(error).__name__}: {error}")
+    unreachable.no_response = no_response(error)
+    return unreachable
 
 
 def natural(name):
@@ -126,7 +173,7 @@ class Source:
             "dir_rule": {"base_dir": str(folder), "rule": "Bd / Pindex"},
             "download": {"cache": True, "image": {"decode": True, "suffix": None},
                          "threading": {"image": self.image_threads, "photo": 1}},
-            "client": {"retry_times": 2},
+            "client": {"retry_times": TRIES - 1, "postman": {"meta_data": request_limits()}},
         }
 
     def client(self):
@@ -173,6 +220,15 @@ class Source:
         self.user = username
         return username
 
+    def cover(self, number, small=True):
+        """The cover picture of number as the site serves it, in bytes: the small one of search pages, or the
+        full one. Nothing is written to disk."""
+        try:
+            address = jmcomic.JmcomicText.get_album_cover_url(str(number), size="_3x4" if small else "")
+            return bytes(self.client().get_jm_image(address).content)
+        except Exception as error:
+            raise translate(error) from error
+
     def logout(self):
         """Forget the login by starting a new session."""
         with self._lock:
@@ -202,13 +258,31 @@ class Source:
     def download(self, number, folder, progress=None, control=None):
         """Download the whole comic into folder. Returns (details, page files in reading order).
 
-        progress(chapter, chapters, pages) is called from download threads after each page.
-        control is a jmcomic DownloadControl; its cancel() stops the download.
+        progress(report) is called from download threads with a dict: "step" is "details" while the comic's
+        details are read, "chapter" while a chapter's page list is read and "pages" while pages arrive;
+        "pages" counts the pages that arrived and "total" all the pages, 0 until that is known; "chapter"
+        and "chapters" count chapters.
+        control is a switch from new_control(); its cancel() stops the download between pages.
+        A page or chapter that fails ends the download at once, because the comic cannot be complete any
+        more. Errors say in step where the download was.
         """
         client = self.client()
         option = jmcomic.JmOption.construct(self._settings(folder))
-        state = {"pages": 0, "chapter": 0, "chapters": 0}
+        control = control if control is not None else new_control()
+        state = {"step": "details", "pages": 0, "total": 0, "chapter": 0, "chapters": 0}
+        counted = {"pages": 0, "chapters": 0, "failure": None}
         lock = threading.Lock()
+
+        def report():
+            # Called with the lock held, so reports arrive in order.
+            if progress:
+                progress(dict(state))
+
+        def give_up(error):
+            with lock:
+                if counted["failure"] is None:
+                    counted["failure"] = error
+            control.cancel(GAVE_UP)
 
         class Downloader(jmcomic.JmDownloader):
             def create_client(self):
@@ -219,35 +293,82 @@ class Source:
                 # A chapter's own number leads to the whole comic, which belongs under its own number.
                 if str(album.album_id) != str(number):
                     raise NotFound(f"JM{number} is part of JM{album.album_id}")
-                state["chapters"] = len(album)
+                with lock:
+                    state.update(step="chapter", chapters=len(album), total=int(album.page_count or 0))
+                    report()
                 super().before_album(album)
+
+            def download_by_photo_detail(self, photo):
+                with lock:
+                    if not state["pages"]:
+                        state["step"] = "chapter"
+                try:
+                    return super().download_by_photo_detail(photo)
+                except jm_exception.DownloadCancelledException:
+                    raise
+                except Exception as error:
+                    give_up(error)
+                    raise
 
             def before_photo(self, photo):
                 with lock:
                     state["chapter"] += 1
+                    counted["pages"] += len(photo)
+                    counted["chapters"] += 1
+                    # The comic's own page count may be missing or stale; the chapters' lists are exact.
+                    state["total"] = counted["pages"] if counted["chapters"] == state["chapters"] \
+                        else max(state["total"], counted["pages"])
+                    state["step"] = "pages"
+                    report()
                 super().before_photo(photo)
+
+            def download_by_image_detail(self, image):
+                try:
+                    return super().download_by_image_detail(image)
+                except jm_exception.DownloadCancelledException:
+                    raise
+                except Exception as error:
+                    give_up(error)
+                    raise
 
             def after_image(self, image, img_save_path):
                 super().after_image(image, img_save_path)
                 with lock:
                     state["pages"] += 1
-                    if progress:
-                        progress(state["chapter"], state["chapters"], state["pages"])
+                    report()
 
+        if progress:
+            progress(dict(state))
         try:
             result = jmcomic.download_album(str(number), option, downloader=Downloader, control=control,
                                     check_exception=True, login=False)
         except Exception as error:
-            raise translate(error) from error
+            with lock:
+                failure, step, received, total = counted["failure"], state["step"], state["pages"], state["total"]
+            if failure is not None and control.reason == GAVE_UP:
+                # Stopped here because of failure, not by the user.
+                error = failure
+            problem = translate(error)
+            if isinstance(problem, (Unreachable, Incomplete)) and received:
+                # Some pages arrived before the rest failed.
+                stalled = problem.no_response
+                problem = Incomplete(str(error), received, total)
+                problem.no_response = stalled
+            problem.step = step
+            if problem is not error:
+                problem.__cause__ = error
+            raise problem
         album = result[0] if isinstance(result, tuple) else result
-        pages = []
+        pages, expected, complete = [], 0, True
         for photo in album:
             folder_of_chapter = Path(option.decide_image_save_dir(photo, ensure_exists=False))
-            files = sorted((p for p in folder_of_chapter.iterdir() if p.is_file()), key=lambda p: natural(p.name)) \
-                if folder_of_chapter.is_dir() else []
-            if len(files) != len(photo):
-                raise Incomplete(f"chapter {photo.index}: {len(files)} of {len(photo)} pages")
+            files = [p for p in folder_of_chapter.iterdir() if p.is_file()] if folder_of_chapter.is_dir() else []
+            files.sort(key=lambda p: natural(p.name))
+            expected += len(photo)
+            complete = complete and len(files) == len(photo)
             pages.extend(files)
-        if not pages:
-            raise Incomplete("no pages")
+        if not pages or not complete:
+            problem = Incomplete(f"{len(pages)} of {expected} pages", len(pages), expected)
+            problem.step = "pages"
+            raise problem
         return describe(album), pages
