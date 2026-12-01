@@ -5,11 +5,26 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
-from library_store import CATALOG, TEMP, LibraryError, check_catalog, open_catalog
+from library_store import CATALOG, TEMP, LibraryError, check_catalog, open_catalog, read_pointer, write_pointer
 
 
-class CatalogTests(unittest.TestCase):
+class LibraryStoreTests(unittest.TestCase):
+    def test_only_a_successfully_migrated_pointer_is_removed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pointer, legacy = root / "local", root / "legacy"
+            a, b = root / "A", root / "B"
+            legacy.write_text(str(a), encoding="utf-8")
+            write_pointer(pointer, b)
+            self.assertEqual(read_pointer(legacy), a)
+            with patch.object(Path, "replace", side_effect=PermissionError):
+                self.assertFalse(write_pointer(pointer, a, legacy))
+            self.assertEqual((read_pointer(pointer), read_pointer(legacy)), (b, a))
+            self.assertTrue(write_pointer(pointer, a, legacy))
+            self.assertFalse(legacy.exists())
+
     def test_temp_name_conflict_preserves_the_file_and_rolls_back_creation(self):
         with tempfile.TemporaryDirectory() as folder:
             conflict = Path(folder) / TEMP

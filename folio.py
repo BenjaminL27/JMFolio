@@ -14,6 +14,9 @@ from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
 
 root = tk.Tk()
+SWITCH_CHILD = "--switch" in sys.argv[1:]
+if SWITCH_CHILD:
+    root.withdraw()
 root.title("JMFolio · Comic library")
 root.geometry("1060x740")
 root.minsize(820,520)
@@ -27,7 +30,7 @@ LEGACY_POINTER = Path.home() / ".folio-library"
 def requested_library():
     """Return a library folder named on the command line and whether creating it was confirmed."""
     arguments = sys.argv[1:]
-    paths = [argument for argument in arguments if argument != "--create"]
+    paths = [argument for argument in arguments if argument not in ("--create", "--switch")]
     if not paths:
         return None, False
     folder = Path(paths[0]).expanduser()
@@ -37,15 +40,26 @@ def requested_library():
         folder = folder.parent
     return folder, "--create" in arguments
 
-def nearest_folder(path):
+def choose_library_folder(path):
     while path is not None:
         try:
             if path.is_dir():
-                return str(path)
+                break
         except OSError:
             pass
         path = path.parent if path.parent != path else None
-    return None
+    picked = filedialog.askdirectory(parent=root, title="Choose or create a JMFolio library folder",
+                                     initialdir=str(path) if path else None, mustexist=True)
+    return Path(picked) if picked else None
+
+def confirm_new_library(folder):
+    return messagebox.askyesno("Create library", f"This folder is not a JMFolio library yet:\n{folder}\n\n"
+                               "Create a new library here?", parent=root)
+
+def reply_to_switch(error=None):
+    # One JSON line on the child's private stdout pipe. null means the catalog UI is ready.
+    sys.stdout.buffer.write(json.dumps(error).encode("ascii") + b"\n")
+    sys.stdout.buffer.flush()
 
 def open_library():
     """Open the requested or remembered library, asking for a folder when neither works."""
@@ -61,35 +75,33 @@ def open_library():
     while True:
         if folder is None:
             legacy = None
-            picked = filedialog.askdirectory(parent=root, title="Choose or create a JMFolio library folder",
-                                             initialdir=nearest_folder(hint), mustexist=True)
-            if not picked:
+            folder = choose_library_folder(hint)
+            if folder is None:
                 raise SystemExit
-            folder, chosen, confirmed = Path(picked), True, False
-        create = not is_library(folder)
-        if create and not folder.is_dir():
-            messagebox.showwarning("Library unavailable", f"{folder}\n\nJMFolio could not find this folder. "
-                                   "Connect its drive, or choose another folder.", parent=root)
-        elif create and not chosen:
-            messagebox.showwarning("Library unavailable", f"{folder}\n\nThis folder no longer contains a "
-                                   "JMFolio library. Choose the library folder again.", parent=root)
-        elif create and not confirmed and not messagebox.askyesno(
-                "Create library", f"This folder is not a JMFolio library yet:\n{folder}\n\n"
-                "Create a new library here?", parent=root):
-            pass
-        else:
-            lock = LibraryLock(folder)
-            try:
-                if not create:
-                    check_catalog(folder)  # before anything is written into the folder
-                lock.acquire()
-                return folder, lock, open_catalog(folder, create, initialize_temp=True), legacy
-            except LibraryInUse:
-                lock.release()
-                messagebox.showwarning("Library in use", f"{folder}\n\nThis library is already open in another "
-                                       "JMFolio window.", parent=root)
-            except (OSError, sqlite3.Error, LibraryError) as error:
-                lock.release()
+            chosen, confirmed = True, False
+        lock = LibraryLock(folder)
+        try:
+            create = not is_library(folder)
+            if create:
+                if not folder.is_dir():
+                    raise LibraryError("This folder is unavailable. Connect its drive or choose another folder.")
+                if not chosen or (SWITCH_CHILD and not confirmed):
+                    raise LibraryError("This folder no longer contains a JMFolio library.")
+                if not confirmed and not confirm_new_library(folder):
+                    hint, folder = folder, None
+                    continue
+            else:
+                check_catalog(folder)
+            lock.acquire()
+            return folder, lock, open_catalog(folder, create, initialize_temp=True), legacy
+        except (OSError, sqlite3.Error, LibraryError) as error:
+            lock.release()
+            if SWITCH_CHILD:
+                reply_to_switch(str(error))
+                raise SystemExit(1)
+            if isinstance(error, LibraryInUse):
+                messagebox.showwarning("Library in use", f"{folder}\n\n{error}", parent=root)
+            else:
                 messagebox.showerror("Could not open library", f"{folder}\n\n{error}", parent=root)
         hint, folder = folder, None
 
@@ -101,11 +113,11 @@ books = library / "Books"
 # library. Whatever a crash left there is removed now.
 temp_dir = library / TEMP
 tempfile.tempdir = str(temp_dir)
-write_pointer(POINTER, library, legacy)
 HEAD = ["JM number","Clean title","Author","Cover","Tags","Tag coverage","Pages","Listed","Updated","Uploader","Listing title","Description","Work / series","Notes","Characters"]
 pool = ThreadPoolExecutor(max_workers=2)
 imports = ThreadPoolExecutor(max_workers=1)
 import_running = False
+switch_pending = False
 readers = {}
 ocr_reviews = {}
 formats = {".webp",".jpg",".jpeg",".png",".gif"}
@@ -610,7 +622,7 @@ def apply_import(path,prepared):
 
 def ingest(paths, picture=None):
     global import_running
-    if import_running:
+    if import_running or switch_pending:
         return
     paths = iter(paths)
     problems = []
@@ -1200,46 +1212,56 @@ def scan_inbox():
     ingest(p for p in sorted(inbox.iterdir()) if p.is_file() and p.suffix.lower() in formats | {".zip",".xlsx"})
 
 def switch_library():
-    """Restart JMFolio on another library. The new window saves the pointer once it has opened."""
+    """Keep this session until the next JMFolio window reports a usable catalog."""
+    global switch_pending
+    if switch_pending:
+        return
     if import_running:
         messagebox.showinfo("Import in progress", "Wait for the current import to finish before switching libraries.",
                             parent=root)
         return
-    picked = filedialog.askdirectory(parent=root, title="Choose or create a JMFolio library folder",
-                                     initialdir=nearest_folder(library.parent), mustexist=True)
-    if not picked:
+    target = choose_library_folder(library.parent)
+    if target is None:
         return
-    target = Path(picked)
     if target == library:
         status.set("This library is already open")
         return
-    arguments = [str(target)]
+    arguments = [sys.executable, str(Path(__file__).resolve()), "--switch", str(target)]
     if not is_library(target):
-        if not messagebox.askyesno("Create library", f"This folder is not a JMFolio library yet:\n{target}\n\n"
-                                   "Create a new library here?", parent=root):
+        if not confirm_new_library(target):
             return
         arguments.append("--create")
-    else:
-        # Report problems here, before this window closes.
-        probe = LibraryLock(target)
-        try:
-            check_catalog(target)
-            probe.acquire()
-        except LibraryInUse:
-            messagebox.showwarning("Library in use", f"{target}\n\nThis library is already open in another "
-                                   "JMFolio window.", parent=root)
-            return
-        except (OSError, sqlite3.Error, LibraryError) as error:
-            messagebox.showerror("Could not open library", f"{target}\n\n{error}", parent=root)
-            return
-        finally:
-            probe.release()
     try:
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *arguments])
+        child = subprocess.Popen(arguments, stdout=subprocess.PIPE)
     except OSError as error:
         messagebox.showerror("Could not switch libraries", str(error), parent=root)
         return
-    root.destroy()
+    switch_pending = True
+    set_actions()
+    status.set(f"Opening {target}…")
+    reply = pool.submit(child.stdout.readline)
+
+    def finish():
+        global switch_pending
+        if not reply.done():
+            root.after(50, finish)
+            return
+        try:
+            line = reply.result()
+            error = json.loads(line) if line else "The new window closed before it finished opening the library."
+        except (OSError, ValueError) as failure:
+            error = str(failure)
+        finally:
+            child.stdout.close()
+        if error is None:
+            root.destroy()
+            return
+        switch_pending = False
+        set_actions()
+        status.set(f"Library: {library}")
+        messagebox.showerror("Could not switch libraries", f"{target}\n\n{error}", parent=root)
+
+    root.after(50, finish)
 
 def open_folder(path):
     try:
@@ -1251,13 +1273,15 @@ def open_folder(path):
         messagebox.showerror("Could not open folder",str(error),parent=root)
 
 def set_actions():
+    busy = import_running or switch_pending
+    switch_button.configure(state="disabled" if switch_pending else "normal")
     for button in import_buttons:
-        button.configure(state="disabled" if import_running else "normal")
+        button.configure(state="disabled" if busy else "normal")
     selected=current()
     for button in selection_buttons:
-        button.configure(state="normal" if selected and not import_running else "disabled")
-    review_button.configure(state="normal" if selected in ocr_reviews and not import_running else "disabled")
-    if selected and not import_running:
+        button.configure(state="normal" if selected and not busy else "disabled")
+    review_button.configure(state="normal" if selected in ocr_reviews and not busy else "disabled")
+    if selected and not busy:
         has_edition=db.execute("SELECT 1 FROM editions WHERE id=? LIMIT 1",(selected,)).fetchone()
         selection_buttons[0].configure(state="normal" if has_edition else "disabled")
 
@@ -1268,7 +1292,9 @@ import_buttons=[]
 for title,func in [("Export Excel",export),("Discover",discover),("Open inbox",lambda:open_folder(inbox)),("Scan inbox",scan_inbox),("Import files",choose),("Paste screenshot",paste_screenshot),("Switch library",switch_library)]:
     button=ttk.Button(header,text=title,command=func)
     button.pack(side="right",padx=3)
-    if title in ("Import files","Paste screenshot","Scan inbox","Export Excel"):
+    if title == "Switch library":
+        switch_button = button
+    elif title in ("Import files","Paste screenshot","Scan inbox","Export Excel"):
         import_buttons.append(button)
 query=tk.StringVar(); status=tk.StringVar(); details=tk.StringVar()
 search=ttk.Frame(root,padding=(14,0)); search.pack(fill="x")
@@ -1321,7 +1347,14 @@ def request_close():
         return
     root.destroy()
 root.protocol("WM_DELETE_WINDOW",request_close)
+if SWITCH_CHILD:
+    root.deiconify()
+    root.update_idletasks()
+write_pointer(POINTER, library, legacy)
+if SWITCH_CHILD:
+    reply_to_switch()
 root.mainloop()
 imports.shutdown(wait=False,cancel_futures=True)
 pool.shutdown(wait=False,cancel_futures=True)
 db.close()
+library_lock.release()
