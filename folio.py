@@ -2993,6 +2993,8 @@ def log_in():
     buttons=ttk.Frame(frame)
     buttons.grid(row=3,column=0,columnspan=2,sticky="e")
     def submit(_=None):
+        if submit_button.instate(["disabled"]):
+            return
         user,secret=name.get().strip(),password.get()
         if not user or not secret:
             note.set(tr("Enter the account name and the password."))
@@ -3000,20 +3002,29 @@ def log_in():
         submit_button.configure(state="disabled")
         note.set(tr("Logging in…"))
         password.delete(0,"end")
-        future=jm_call(JM.login,user,secret)
+        previous=JM
+        candidate=jm_source.Source()
+        future=jm_call(candidate.login,user,secret)
         def finish():
+            global JM
             if not future.done():
                 root.after(100,finish)
+                return
+            jm_futures.discard(future)
+            if not window.winfo_exists():
+                return
+            if JM is not previous:
+                note.set(tr("Enter the account name and the password."))
+                submit_button.configure(state="normal")
                 return
             try:
                 future.result()
             except Exception as error:
-                if window.winfo_exists():
-                    note.set(jm_message(error))
-                    submit_button.configure(state="normal")
+                note.set(jm_message(error))
+                submit_button.configure(state="normal")
                 return
-            if window.winfo_exists():
-                window.destroy()
+            window.destroy()
+            JM=candidate
             # What the guest could not see is looked up again with the account.
             jm_results["details"].clear()
             update_jm_menu()
