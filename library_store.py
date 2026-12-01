@@ -1,16 +1,18 @@
 """Find, lock and open a JMFolio library folder. This module has no user interface."""
+from contextlib import closing, ExitStack
 import os
 from pathlib import Path
 import shutil
 import sqlite3
+import tempfile
 
 CATALOG = "catalog.sqlite"
 LOCK = ".jmfolio-lock"
 # Only JMFolio writes here, so the whole folder can be emptied when the library opens.
 TEMP = ".jmfolio-temp"
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY, meta TEXT NOT NULL DEFAULT '{}', cover TEXT);
-CREATE TABLE IF NOT EXISTS editions(id TEXT, hash TEXT, path TEXT, pages TEXT, position INTEGER DEFAULT 0, PRIMARY KEY(id,hash));
+CREATE TABLE books(id TEXT PRIMARY KEY, meta TEXT NOT NULL DEFAULT '{}', cover TEXT);
+CREATE TABLE editions(id TEXT, hash TEXT, path TEXT, pages TEXT, position INTEGER DEFAULT 0, PRIMARY KEY(id,hash));
 """
 
 
@@ -50,36 +52,63 @@ def is_library(folder):
         return False
 
 
+def validate_schema(db):
+    for table, required, key in (
+        ("books", {"id", "meta", "cover"}, {"id": 1}),
+        ("editions", {"id", "hash", "path", "pages", "position"}, {"id": 1, "hash": 2}),
+    ):
+        columns = {row[1]: row[5] for row in db.execute(f"PRAGMA main.table_info({table})")}
+        primary_key = {name: order for name, order in columns.items() if order}
+        if not required.issubset(columns) or primary_key != key:
+            raise LibraryError("This catalog.sqlite does not have the JMFolio library structure.")
+
+
 def check_catalog(folder):
-    """Raise LibraryError unless the folder holds a writable JMFolio catalog. Changes nothing."""
-    path = Path(folder) / CATALOG
-    if not path.is_file():
-        raise LibraryError("The library catalog is missing.")
+    """Identify a library before creating a lock file or allowing SQLite to recover it."""
+    path = (Path(folder) / CATALOG).absolute()
+    with path.open("rb") as source:
+        source.seek(18)  # SQLite's file-format read/write versions are 2 for WAL.
+        uses_wal = source.read(2) == b"\x02\x02"
     if not os.access(path, os.W_OK):
         raise LibraryError("The library catalog is read-only.")
-    db = sqlite3.connect(path, timeout=15)
-    try:
-        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    finally:
-        db.close()
-    if tables and not tables & {"books", "editions"}:
-        raise LibraryError("This catalog.sqlite was not created by JMFolio.")
+    journal = path.with_name(CATALOG + "-journal")
+    with ExitStack() as stack:
+        mode = "ro"
+        if journal.exists() or uses_wal:
+            # Recovery and WAL sidecars may write even for a schema query. Inspect a
+            # disposable snapshot; open_catalog validates the original again under lock.
+            copy_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(
+                dir=Path(__file__).resolve().parent, prefix=".jmfolio-check-")))
+            shutil.copyfile(path, copy_dir / CATALOG)
+            for sidecar in (journal, path.with_name(CATALOG + "-wal")):
+                if sidecar.is_file():
+                    shutil.copyfile(sidecar, copy_dir / sidecar.name)
+            path, mode = copy_dir / CATALOG, "rw"
+        with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)) as db:
+            validate_schema(db)
 
 
 def open_catalog(folder, create=False):
-    """Open the catalog of an existing library, or create a library in the folder."""
+    """Open the original under the library lock. Only an explicit create can add tables."""
     folder = Path(folder)
-    if not create:
-        check_catalog(folder)
-    db = sqlite3.connect(folder / CATALOG, timeout=15)
-    try:
+    path = (folder / CATALOG).absolute()
+    with ExitStack() as rollback:
+        if create:
+            path.touch(exist_ok=False)
+            rollback.callback(path.unlink, missing_ok=True)
+        db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=15)
+        rollback.callback(db.close)
         db.execute("PRAGMA temp_store=MEMORY")
-        db.executescript(SCHEMA)
+        if create:
+            db.executescript("BEGIN;\n" + SCHEMA + "COMMIT;")
+        else:
+            validate_schema(db)
         for name in ("Inbox", "Books"):
-            (folder / name).mkdir(exist_ok=True)
-    except BaseException:
-        db.close()
-        raise
+            directory = folder / name
+            if not directory.is_dir():
+                directory.mkdir()
+                rollback.callback(directory.rmdir)
+        rollback.pop_all()
     return db
 
 
