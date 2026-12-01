@@ -9,8 +9,8 @@ import i18n
 
 SOURCES = ("folio.py", "dialogs.py", "continuous_reader.py", "library_store.py", "listing_ocr.py")
 # Texts the code passes to tr() through a variable.
-DYNAMIC = ("Open / Resume", "Edit metadata", "Recheck screenshot", "Open folder", "Delete entry",
-           "Title", "Author", "Status", "Partial", "All shown", "Full")
+DYNAMIC = ("Read", "Edit details…", "Recognize screenshot again", "Open folder", "Delete entry",
+           "JM number", "Title", "Author", "Status", "Partial", "All shown", "Full")
 
 
 def translated_texts():
@@ -42,7 +42,7 @@ class TranslationTableTests(unittest.TestCase):
         self.assertEqual(len(set(i18n.FIELD_ZH.values())), len(i18n.FIELD_ZH))
 
     def test_headers_in_either_language_name_the_same_field(self):
-        cases = {"JM number": "JM number", "JM号": "JM number", " 封面 ": "Cover", "Cover": "Cover",
+        cases = {"JM number": "JM number", "车牌号": "JM number", "JM号": "JM number", " 封面 ": "Cover", "Cover": "Cover",
                  "标签完整度": "Tag coverage", "My column": "My column", None: None, "  ": None}
         for header, field in cases.items():
             with self.subTest(header=header):
@@ -64,7 +64,7 @@ class LanguageTests(unittest.TestCase):
     def test_field_names_follow_the_language(self):
         self.assertEqual(i18n.field_name("JM number"), "JM number")
         i18n.set_language("zh")
-        self.assertEqual(i18n.field_name("JM number"), "JM号")
+        self.assertEqual(i18n.field_name("JM number"), "车牌号")
         self.assertEqual(i18n.field_name("Unknown field"), "Unknown field")
 
     def test_environment_override(self):
