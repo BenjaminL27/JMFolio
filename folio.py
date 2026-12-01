@@ -2712,8 +2712,10 @@ def open_folder(path):
         messagebox.showerror(tr("Could not open folder"),str(error),parent=root)
 
 # The JM side of the search bar and the details. JM mode lists search results in place of the library.
-jm_results={"text":"","items":[],"total":0,"page":0,"busy":False,"error":"","login":False,"details":{}}
-looking_up=set()
+def empty_jm_results():
+    return {"text":"","items":[],"total":0,"page":0,"busy":False,"error":"","login":False,"details":{}}
+
+jm_results=empty_jm_results()
 
 def in_library(key):
     return db.execute("SELECT 1 FROM books WHERE id=?",(key,)).fetchone() is not None
@@ -2769,18 +2771,22 @@ def run_jm_search(event=None,more=False):
         jm_results.update(text=text,items=[],total=0,page=0,error="",login=False)
     page=jm_results["page"]+1
     number=canon(text)
+    session,results=JM,jm_results
     jm_results["busy"]=True
     show_jm_results()
     def work():
         if number and not more:
-            found=JM.lookup(number[2:])
+            found=session.lookup(number[2:])
             return [{"number":found["number"],"title":found["title"],"author":"、".join(found["authors"]),"category":""}],1,{found["number"]:found}
-        items,total=JM.search(text,page)
+        items,total=session.search(text,page)
         return items,total,{}
     future=jm_call(work)
     def finish():
         if not future.done():
             root.after(100,finish)
+            return
+        jm_futures.discard(future)
+        if results is not jm_results:
             return
         jm_results["busy"]=False
         try:
@@ -2828,19 +2834,22 @@ def show_jm_results():
 
 def fetch_details(number):
     """Look a search result up in the background, once, for its tags and the rest."""
-    if number in jm_results["details"] or number in looking_up:
+    details=jm_results["details"]
+    if number in details:
         return
-    looking_up.add(number)
+    details[number]=None
     future=jm_call(JM.lookup,number)
     def finish():
         if not future.done():
             root.after(150,finish)
             return
-        looking_up.discard(number)
+        jm_futures.discard(future)
+        if details is not jm_results["details"]:
+            return
         try:
-            jm_results["details"][number]=future.result()
+            details[number]=future.result()
         except Exception as error:
-            jm_results["details"][number]={"error":jm_message(error)}
+            details[number]={"error":jm_message(error)}
         if tree.selection()==("jm:"+number,):
             detail()
     root.after(150,finish)
@@ -2965,14 +2974,20 @@ def download_selected():
 def update_jm_menu():
     jm_menu.entryconfigure(JM_LOGIN,label=tr("Log out of JMComic ({name})",name=JM.user) if JM.user else tr("Log in to JMComic…"))
 
+def use_jm_session(session):
+    global JM,jm_results
+    JM=session
+    jm_results=empty_jm_results()
+    update_jm_menu()
+    if search_mode.get()=="jm":
+        show_jm_results()
+
 def log_in():
     """Log in to JMComic for this session, or log out. The password is sent to JMComic only, and saved nowhere."""
     if JM.user:
         JM.logout()
-        jm_results["details"].clear()
-        update_jm_menu()
+        use_jm_session(jm_source.Source())
         status.set(tr("Logged out of JMComic"))
-        detail()
         # A JM component that waited for the login to end.
         try_new_component()
         return
@@ -3006,7 +3021,6 @@ def log_in():
         candidate=jm_source.Source()
         future=jm_call(candidate.login,user,secret)
         def finish():
-            global JM
             if not future.done():
                 root.after(100,finish)
                 return
@@ -3024,17 +3038,11 @@ def log_in():
                 submit_button.configure(state="normal")
                 return
             window.destroy()
-            JM=candidate
-            # What the guest could not see is looked up again with the account.
-            jm_results["details"].clear()
-            update_jm_menu()
+            repeat_search=search_mode.get()=="jm" and query.get().strip()==jm_results["text"]
+            use_jm_session(candidate)
             status.set(tr("Logged in to JMComic as {name}",name=user))
-            if search_mode.get()=="jm" and jm_results["login"]:
-                query.set(jm_results["text"])
+            if repeat_search:
                 run_jm_search()
-            else:
-                show_empty_state()
-                detail()
         root.after(100,finish)
     submit_button=ttk.Button(buttons,text=tr("Log in"),command=submit)
     submit_button.pack(side="right")
