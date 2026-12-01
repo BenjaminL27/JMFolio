@@ -150,6 +150,7 @@ ZH = {
     "Library “{name}” · {count} comics": "书库「{name}」· {count} 部作品",
     "Copied {key}": "已复制 {key}",
     "Cover unavailable": "封面不可用",
+    "Copy": "复制",
     "{listed} listed · {archived} in the ZIP": "标注 {listed} 页 · ZIP 内 {archived} 页",
     "Check for updates": "检查更新",
     # Updates

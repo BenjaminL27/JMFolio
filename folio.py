@@ -1312,20 +1312,26 @@ def detail(*_):
         return
     show_panel(single_panel)
     key=current()
-    cover_label.config(image="",text=""); cover_label.image=None
-    details.set("")
     set_actions()
     if not key:
         details.set(tr("Select a comic to see its details"))
+        show_info(None,details.get())
         return
     m=book(key); row=db.execute("SELECT cover FROM books WHERE id=?",(key,)).fetchone()
-    if row and row[0] and library_file(library,row[0]).is_file():
+    cover=load_cover=None
+    if row and row[0]:
+        path=library_file(library,row[0])
         try:
-            with Image.open(library_file(library,row[0])) as im:
-                im.thumbnail((210,220)); photo=ImageTk.PhotoImage(im)
-            cover_label.config(image=photo); cover_label.image=photo
-        except (OSError,ValueError):
-            cover_label.config(text=tr("Cover unavailable"))
+            stamp=path.stat()
+        except OSError:
+            pass
+        else:
+            # A replaced cover is another file, or the same one with another time or size.
+            cover=(str(path),stamp.st_mtime_ns,stamp.st_size)
+            def load_cover():
+                with Image.open(path) as im:
+                    im.thumbnail((210,220))
+                    return ImageTk.PhotoImage(im)
     listed=m.get("Pages","")
     ep=db.execute("SELECT pages FROM editions WHERE id=? ORDER BY rowid DESC LIMIT 1",(key,)).fetchone()
     if ep and str(listed).isdigit() and int(listed)!=len(json.loads(ep[0])):m["Pages"]=tr("{listed} listed · {archived} in the ZIP",listed=listed,archived=len(json.loads(ep[0])))
@@ -1337,6 +1343,7 @@ def detail(*_):
     if updated: dates.append(tr("Updated on {date}",date=local_date(updated)))
     if read_at: dates.append(tr("Last read on {date}",date=local_date(read_at)))
     details.set("\n\n".join(part for part in (text,"\n".join(dates)) if part))
+    show_info(key,details.get(),cover,load_cover)
 def local_date(stamp):
     """A stored UTC time as a date in the computer's time zone."""
     return datetime.datetime.fromisoformat(stamp).astimezone().strftime("%Y-%m-%d")
@@ -2923,11 +2930,42 @@ def offer(frame,buttons,choices):
         frame.signature=signature
 
 def show_panel(panel):
+    """The buttons of one library comic, of several, or of a JM result, above the details."""
     for each in (single_panel,multi_panel,result_panel):
         if each is not panel:
             each.pack_forget()
         elif not each.winfo_manager():
-            each.pack(fill="both",expand=True)
+            each.pack(fill="x",before=info_frame)
+
+def show_info(key,text,cover=None,load_cover=None,note=""):
+    """Fill the area below the buttons with a cover, or note in its place, and text.
+
+    cover names the picture and load_cover() gives its PhotoImage. The same content again changes
+    nothing, so a refresh does not scroll the area back; the details of another key start at the top.
+    """
+    signature=(key,text,cover,note)
+    if signature==info["shown"]:
+        return
+    photo=None
+    if load_cover is not None:
+        try:
+            photo=load_cover()
+        except (OSError,ValueError):
+            note=tr("Cover unavailable")
+    top=info_text.yview()[0] if key is not None and key==info["key"] else 0.0
+    info_text.configure(state="normal")
+    info_text.delete("1.0","end")
+    if photo is not None:
+        info_text.image_create("end",image=photo)
+        info_text.insert("end","\n")
+        info_text.tag_add("cover","1.0","2.0")
+    elif note:
+        info_text.insert("end",note+"\n","cover")
+    info_text.insert("end",text)
+    info_text.configure(state="disabled")
+    # The widget shows the picture only while something refers to it.
+    info.update(shown=signature,key=key,photo=photo)
+    info_text.yview_moveto(top)
 
 def task_text(key):
     task=downloads.tasks.get(key) or {}
@@ -3001,12 +3039,14 @@ def show_result_detail(number):
             if value:
                 lines.append(f"{label}\n{value}")
     result_details.set("\n\n".join(lines))
+    show_info("jm:"+number,result_details.get())
     update_result_actions(number)
 
 def show_multi_detail(keys):
     can_read=sum(1 for key in keys if readable().get(key))
     queued=sum(1 for key in keys if downloads.state(key) in ("waiting","running"))
     missing=len(keys)-can_read-queued
+    show_info(None,"")
     multi_text.set(tr("{count} comics selected",count=len(keys))+"\n\n"+
                    tr("{readable} can be read · {missing} without a ZIP · {queued} downloading or waiting",
                       readable=can_read,missing=missing,queued=queued))
@@ -3258,7 +3298,8 @@ def paste_into_search(event):
 search_box.bind(f"<{MOD}-v>", paste_into_search)
 body=ttk.Frame(root,padding=14); body.pack(fill="both",expand=True)
 side=ttk.Frame(body,width=240,padding=8); side.pack(side="right",fill="y"); side.pack_propagate(False)
-# The side shows one of three panels: one library comic, several of them, or a JM search result.
+# The side shows the buttons of one library comic, of several, or of a JM search result (one of three panels),
+# and below them the cover and the details, which scroll when they do not fit.
 single_panel=ttk.Frame(side)
 selection_buttons=[]
 for action,func in [("Read",read),("Edit details…",edit),("Recognize screenshot again",recheck_screenshot),("Manage files…",manage_files),("Move to Recently Deleted",delete_entry)]:
@@ -3273,9 +3314,7 @@ download_text=tk.StringVar()
 ttk.Label(download_box,textvariable=download_text,wraplength=220,justify="left").pack(anchor="w",pady=(0,2))
 download_actions=ttk.Frame(download_box); download_actions.pack(fill="x")
 download_choices=[ttk.Button(download_actions) for _ in range(2)]
-cover_label=ttk.Label(single_panel); cover_label.pack(pady=(10,0))
-ttk.Label(single_panel,textvariable=details,wraplength=220).pack(anchor="w",pady=8)
-single_panel.pack(fill="both",expand=True)
+single_panel.pack(fill="x")
 multi_panel=ttk.Frame(side)
 multi_text=tk.StringVar()
 ttk.Label(multi_panel,textvariable=multi_text,wraplength=220,justify="left").pack(anchor="w",pady=(0,8))
@@ -3291,7 +3330,64 @@ result_actions=ttk.Frame(result_panel); result_actions.pack(fill="x")
 result_choices=[ttk.Button(result_actions) for _ in range(2)]
 result_state=tk.StringVar(); result_details=tk.StringVar()
 ttk.Label(result_panel,textvariable=result_state,wraplength=220,justify="left").pack(anchor="w",pady=(6,0))
-ttk.Label(result_panel,textvariable=result_details,wraplength=220,justify="left").pack(anchor="w",pady=8)
+# Read-only text: it can be selected and copied, and the wheel scrolls it. details and result_details keep
+# the same words for whoever reads them back.
+info_frame=ttk.Frame(side); info_frame.pack(fill="both",expand=True,pady=(10,0))
+info={"shown":None,"key":None,"photo":None}
+info_text=tk.Text(info_frame,wrap="word",width=1,height=1,relief="flat",borderwidth=0,highlightthickness=0,padx=0,pady=0,
+                  font="TkDefaultFont",background=style.lookup("TFrame","background"),takefocus=False,state="disabled")
+info_text.tag_configure("cover",justify="center",spacing3=8)
+# A thin bar without arrows, shown only while there is more than fits. Its place stays reserved, so the text
+# does not wrap differently when it appears.
+style.layout("Info.Vertical.TScrollbar",[("Vertical.Scrollbar.trough",{"sticky":"ns","children":[
+    ("Vertical.Scrollbar.thumb",{"expand":"1","sticky":"nswe"})]})])
+style.configure("Info.Vertical.TScrollbar",arrowsize=8,gripcount=0)
+info_bar=ttk.Scrollbar(info_frame,style="Info.Vertical.TScrollbar",command=info_text.yview)
+def info_scrolled(first,last):
+    info_bar.set(first,last)
+    if float(first)<=0 and float(last)>=1:
+        info_bar.grid_remove()
+    else:
+        info_bar.grid()
+info_text.configure(yscrollcommand=info_scrolled)
+info_text.grid(row=0,column=0,sticky="nsew")
+info_bar.grid(row=0,column=1,sticky="ns",padx=(2,0)); info_bar.grid_remove()
+info_frame.columnconfigure(0,weight=1); info_frame.columnconfigure(1,minsize=info_bar.winfo_reqwidth()+2)
+info_frame.rowconfigure(0,weight=1)
+def select_info(_=None):
+    info_text.tag_add("sel","1.0","end-1c")
+    return "break"
+info_menu=tk.Menu(info_text,tearoff=False)
+info_menu.add_command(label=tr("Copy"),command=lambda:info_text.event_generate("<<Copy>>"))
+info_menu.add_command(label=tr("Select all"),command=select_info)
+def info_context(event):
+    info_text.focus_set()
+    info_menu.entryconfigure(0,state="normal" if info_text.tag_ranges("sel") else "disabled")
+    try:
+        info_menu.tk_popup(event.x_root,event.y_root)
+    finally:
+        info_menu.grab_release()
+    return "break"
+# Tk gives a read-only text the focus on a click on Windows only; without it the selection does not show
+# and the copy shortcut goes elsewhere.
+info_text.bind("<Button-1>",lambda _:info_text.focus_set(),add="+")
+for key_event in (f"<{MOD}-a>",f"<{MOD}-A>"):
+    info_text.bind(key_event,select_info)
+for button_event in ("<Button-3>",)+(("<Button-2>","<Control-Button-1>") if WINDOWING=="aqua" else ()):
+    info_text.bind(button_event,info_context)
+# The wheel scrolls the details from anywhere in the side panel.
+root.bind_class("InfoWheel","<MouseWheel>",lambda event:info_text.event_generate("<MouseWheel>",delta=event.delta))
+if tk.TkVersion>=9:
+    root.bind_class("InfoWheel","<TouchpadScroll>",lambda event:info_text.event_generate("<TouchpadScroll>",delta=event.delta))
+elif WINDOWING=="x11":
+    root.bind_class("InfoWheel","<Button-4>",lambda _:info_text.yview_scroll(-3,"units"))
+    root.bind_class("InfoWheel","<Button-5>",lambda _:info_text.yview_scroll(3,"units"))
+def wheel_scrolls_info(widget):
+    widget.bindtags(("InfoWheel",)+widget.bindtags())
+    for child in widget.winfo_children():
+        if child not in (info_text,info_bar):
+            wheel_scrolls_info(child)
+wheel_scrolls_info(side)
 # Above the list in JM mode.
 result_bar=ttk.Frame(body)
 result_text=tk.StringVar()
@@ -3342,7 +3438,8 @@ tree.bind("<Delete>",delete_selection)
 style.configure("Empty.TLabel",background=style.lookup("Treeview","fieldbackground") or "white",foreground="#5b6762")
 empty_label=ttk.Label(body,style="Empty.TLabel",anchor="center",justify="center",wraplength=440,padding=12)
 jm_hint=ttk.Button(body)
-footer=ttk.Frame(root); footer.pack(fill="x")
+# Placed before the list, so a short window shrinks the list and keeps the footer.
+footer=ttk.Frame(root); footer.pack(side="bottom",fill="x",before=body)
 status_label=ttk.Label(footer,textvariable=status,padding=8)
 status_label.pack(side="left")
 download_status=tk.StringVar()
