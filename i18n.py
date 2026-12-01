@@ -99,7 +99,7 @@ def variants(text):
 
 ZH = {
     # Main window
-    "JMFolio {version} · Comic library": "JMFolio {version} · 漫画书库",
+    "JM Library": "JM书库",
     "Import files…": "导入文件…",
     "Recognize screenshot": "识别截图",
     "Library": "书库",

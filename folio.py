@@ -64,7 +64,7 @@ if not (AFTER_UPDATE or SWITCH_CHILD or SELF_TEST or SELF_TEST_CHILD):
 self_test_status = 0
 if SWITCH_CHILD or SELF_TEST:
     root.withdraw()
-root.title(tr("JMFolio {version} · Comic library", version=VERSION))
+root.title(tr("JM Library"))
 root.geometry("1060x740")
 root.minsize(820,520)
 # The last library is remembered next to the program, so deleting the program folder
@@ -164,7 +164,7 @@ def open_library():
 library, library_lock, db, legacy = open_library()
 # A language chosen in this library wins over the system language.
 set_language(read_settings(library).get("language") or system_language())
-root.title(tr("JMFolio {version} · Comic library", version=VERSION))
+root.title(tr("JM Library"))
 if os.name == "nt":
     # OCR then reaches its language data by an ASCII-only relative path (listing_ocr.tessdata_dir).
     try:
