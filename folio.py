@@ -2,7 +2,7 @@ from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 import datetime, urllib.request, webbrowser, xml.etree.ElementTree as ET
-import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, traceback, zipfile
+import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, traceback, zipfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk, ImageOps, ImageGrab
@@ -166,6 +166,7 @@ switch_pending = False
 readers = {}
 ocr_reviews = {}
 formats = {".webp",".jpg",".jpeg",".png",".gif"}
+SWIPE_PAGE = 60  # touchpad movement that turns a page in single-page reading
 def canon(s):
     m = re.fullmatch(r"(?:JM)?(\d+)", str(s).strip(), re.I)
     return "JM"+str(int(m[1])) if m else None
@@ -962,6 +963,7 @@ def read():
     poll_job=None
     photo=None
     wheel_remainder=0
+    swipe={"total":0,"last":0.0,"done":False}
     levels=(0.5,0.75,1.0,1.25,1.5,2.0,2.5)
     zoom=1.0
     fullscreen=False
@@ -1160,18 +1162,56 @@ def read():
         nonlocal wheel_remainder
         if not event.delta:
             return "break"
+        # Tk 9 reports 120 per wheel notch on every system. Tk 8.6 on macOS reports
+        # single steps, so each of its events counts as one notch there.
+        legacy_aqua = WINDOWING == "aqua" and tk.TkVersion < 9
         if continuous.enabled:
-            step=round(-event.delta*(16 if windowing=="aqua" else 1.2))
-            return scroll_strip(step)
-        if os.name != "nt":
-            return turn(-1 if event.delta > 0 else 1)
-        if wheel_remainder * event.delta < 0:
+            return scroll_strip(round(-event.delta * (16 if legacy_aqua else 1.2)))
+        delta = (120 if event.delta > 0 else -120) if legacy_aqua else event.delta
+        if wheel_remainder * delta < 0:
             wheel_remainder = 0
-        wheel_remainder += event.delta
+        # Precise wheels send parts of a notch; a page turns once they add up to one.
+        wheel_remainder += delta
         steps, remainder = divmod(abs(wheel_remainder), 120)
         direction = 1 if wheel_remainder >= 0 else -1
         wheel_remainder = direction * remainder
         return turn(-direction * steps)
+
+    def touchpad_scroll(event):
+        # Tk 9 packs the horizontal and vertical touchpad movement into %D.
+        try:
+            dx, dy = (int(value) for value in win.tk.splitlist(win.tk.call("tk::PreciseScrollDeltas", event.delta)))
+        except (tk.TclError, ValueError):
+            return "break"
+        scale = float(win.tk.call("tk", "scaling")) * 0.75  # the factor Tk's own widgets use
+        if dx:
+            pan_horizontally(round(-dx * scale))
+        if not dy:
+            return "break"
+        if continuous.enabled:
+            return scroll_strip(round(-dy * scale))
+        # Single page: one swipe turns one page and the rest of it, including its
+        # momentum, is ignored. A short pause starts a new swipe.
+        now = time.monotonic()
+        if now - swipe["last"] > 0.3:
+            swipe.update(total=0, done=False)
+        swipe["last"] = now
+        if swipe["done"]:
+            return "break"
+        swipe["total"] += dy
+        if abs(swipe["total"]) < SWIPE_PAGE:
+            return "break"
+        swipe["done"] = True
+        return turn(-1 if swipe["total"] > 0 else 1)
+
+    def pan_horizontally(pixels):
+        first, last = viewport.xview()
+        region = [float(value) for value in viewport.tk.splitlist(viewport.cget("scrollregion"))]
+        if last - first >= 1 or len(region) != 4 or region[2] <= region[0]:
+            return
+        viewport.xview_moveto(max(0.0, first + pixels / (region[2] - region[0])))
+        if continuous.enabled:
+            continuous.schedule()
 
     def scroll_strip(pixels):
         continuous.scroll(pixels)
@@ -1231,8 +1271,10 @@ def read():
     viewport.bind("<Configure>",resized)
     viewport.bind("<ButtonRelease-1>",click_page_side)
     win.bind("<MouseWheel>",wheel_page)
-    windowing=win.tk.call("tk","windowingsystem")
-    if windowing=="x11":
+    if tk.TkVersion>=9:
+        win.bind("<TouchpadScroll>",touchpad_scroll)
+    elif WINDOWING=="x11":
+        # Tk 8.6 on Linux reports the wheel as buttons 4 and 5; Tk 9 sends MouseWheel.
         viewport.bind("<Control-Button-4>",lambda _:zoom_step(1))
         viewport.bind("<Control-Button-5>",lambda _:zoom_step(-1))
         viewport.bind("<Button-4>",lambda _:scroll_strip(-144) if continuous.enabled else turn(-1))
