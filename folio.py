@@ -1960,10 +1960,12 @@ class Downloads:
         task.update(state="running",progress=None,error="")
         self.current=key
         self.control=jm_source.new_control()
-        folder=Path(tempfile.mkdtemp(prefix=f"jm-{key}-",dir=temp_dir))
+        folder=None
         result={}
         def work():
+            nonlocal folder
             try:
+                folder=Path(tempfile.mkdtemp(prefix=f"jm-{key}-",dir=temp_dir))
                 details,pages=JM.download(key[2:],folder/"pages",control=self.control,
                                           progress=lambda chapter,chapters,count:task.__setitem__("progress",(chapter,chapters,count)))
                 archive=pack_pages(pages,folder/f"{key}.zip")
@@ -1996,7 +1998,8 @@ class Downloads:
                     # The next comics would fail the same way: wait until the user retries.
                     self.paused=task["error"]
             finally:
-                shutil.rmtree(folder,ignore_errors=True)
+                if folder is not None:
+                    shutil.rmtree(folder,ignore_errors=True)
             refresh()
             # Between two comics: a JM component that arrived meanwhile takes over from here.
             try_new_component()
