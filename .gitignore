@@ -37,3 +37,7 @@ discovery-cache.json
 .idea/
 Thumbs.db
 .DS_Store
+
+# Packaged build output
+build/
+dist/
