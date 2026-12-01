@@ -6,8 +6,12 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+import time
 
 CATALOG = "catalog.sqlite"
+CHECK_PREFIX = "jmfolio-check-"
+# Captured at import, before JMFolio points tempfile at the library's own temp folder.
+SYSTEM_TEMP = Path(tempfile.gettempdir())
 LOCK = ".jmfolio-lock"
 # Only JMFolio writes here, so the whole folder can be emptied when the library opens.
 TEMP = ".jmfolio-temp"
@@ -101,14 +105,48 @@ def check_catalog(folder):
             if not journal.is_file() or reason not in (None, "SQLITE_READONLY_ROLLBACK"):
                 raise
     # Recovery and WAL sidecars can write during a schema query. Inspect a snapshot;
-    # open_catalog validates the original again under lock.
-    with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent, prefix=".jmfolio-check-") as scratch:
-        copy = Path(scratch) / CATALOG
-        shutil.copyfile(path, copy)
-        for sidecar in (journal, path.with_name(CATALOG + "-wal")):
-            if sidecar.is_file():
-                shutil.copyfile(sidecar, copy.with_name(sidecar.name))
-        inspect_catalog_file(copy, "rw")
+    # open_catalog validates the original again under lock. The snapshot lives in the
+    # system temp folder (never inside a packaged app) and is deleted right after use.
+    # Its lock tells remove_abandoned_check_copies that a process is still using it.
+    with tempfile.TemporaryDirectory(dir=SYSTEM_TEMP, prefix=CHECK_PREFIX) as scratch:
+        in_use = LibraryLock(scratch)
+        in_use.acquire()
+        try:
+            copy = Path(scratch) / CATALOG
+            shutil.copyfile(path, copy)
+            for sidecar in (journal, path.with_name(CATALOG + "-wal")):
+                if sidecar.is_file():
+                    shutil.copyfile(sidecar, copy.with_name(sidecar.name))
+            inspect_catalog_file(copy, "rw")
+        finally:
+            in_use.release()
+
+
+def remove_abandoned_check_copies(minimum_age=60):
+    """Delete check snapshots left by a JMFolio process that was killed.
+
+    A snapshot still locked by a running process, or created moments ago, is kept.
+    """
+    try:
+        candidates = list(SYSTEM_TEMP.glob(CHECK_PREFIX + "*"))
+    except OSError:
+        return
+    now = time.time()
+    for candidate in candidates:
+        try:
+            info = candidate.lstat()
+            reparse_point = os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            if not stat.S_ISDIR(info.st_mode) or reparse_point or now - info.st_mtime < minimum_age:
+                continue
+        except OSError:
+            continue
+        lock = LibraryLock(candidate)
+        try:
+            lock.acquire()
+        except LibraryError:
+            continue
+        lock.release()
+        shutil.rmtree(candidate, ignore_errors=True)
 
 
 def open_catalog(folder, create=False, *, initialize_temp=False):

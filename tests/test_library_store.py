@@ -1,13 +1,36 @@
+import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from library_store import CATALOG, TEMP, LibraryError, check_catalog, open_catalog, read_pointer, write_pointer
+import library_store
+from library_store import (CATALOG, CHECK_PREFIX, TEMP, LibraryError, LibraryLock, check_catalog, open_catalog,
+                           read_pointer, remove_abandoned_check_copies, write_pointer)
+
+# Dirty more pages than SQLite's cache, then end the writer without a commit.
+WRITE_AND_EXIT = """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA cache_size=5")
+db.execute("UPDATE books SET meta=?", ("b" * 800,))
+os._exit(7)
+"""
+
+
+def interrupt_a_write(folder):
+    """Leave a hot rollback journal, as a crash in the middle of a large write does."""
+    path = Path(folder) / CATALOG
+    with closing(open_catalog(folder, create=True)) as db, db:
+        db.executemany("INSERT INTO books(id,meta) VALUES(?,?)",
+                       ((str(i), "a" * 800) for i in range(500)))
+    assert subprocess.run([sys.executable, "-B", "-c", WRITE_AND_EXIT, str(path)]).returncode == 7
+    return path, path.with_name(CATALOG + "-journal")
 
 
 class LibraryStoreTests(unittest.TestCase):
@@ -49,23 +72,49 @@ class LibraryStoreTests(unittest.TestCase):
 
     def test_interrupted_transaction_is_recovered_only_on_open(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / CATALOG
-            journal = path.with_name(CATALOG + "-journal")
-            with closing(open_catalog(folder, create=True)) as db, db:
-                db.executemany("INSERT INTO books(id,meta) VALUES(?,?)",
-                               ((str(i), "a" * 800) for i in range(500)))
-            # Dirty more pages than SQLite's cache, then end the writer without a commit.
-            write_and_exit = """
-import os, sqlite3, sys
-db = sqlite3.connect(sys.argv[1])
-db.execute("PRAGMA cache_size=5")
-db.execute("UPDATE books SET meta=?", ("b" * 800,))
-os._exit(7)
-"""
-            self.assertEqual(subprocess.run([sys.executable, "-B", "-c", write_and_exit, str(path)]).returncode, 7)
+            path, journal = interrupt_a_write(folder)
             before = path.read_bytes(), journal.read_bytes()
             check_catalog(folder)
             self.assertEqual((path.read_bytes(), journal.read_bytes()), before)
             with closing(open_catalog(folder)) as db:
                 self.assertEqual(db.execute("SELECT meta FROM books LIMIT 1").fetchone(), ("a" * 800,))
             self.assertFalse(journal.exists())
+
+    def test_recovery_snapshot_stays_in_system_temp(self):
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as system_temp:
+            interrupt_a_write(folder)
+            inspected = []
+            real_inspect = library_store.inspect_catalog_file
+
+            def spy(path, mode):
+                inspected.append(Path(path))
+                return real_inspect(path, mode)
+
+            with patch.object(library_store, "SYSTEM_TEMP", Path(system_temp)), \
+                    patch.object(library_store, "inspect_catalog_file", spy):
+                check_catalog(folder)
+            snapshots = [path for path in inspected if path.parent != Path(folder)]
+            self.assertTrue(snapshots)
+            self.assertTrue(all(path.parent.parent == Path(system_temp) for path in snapshots))
+            self.assertEqual(list(Path(system_temp).iterdir()), [])
+
+    def test_only_abandoned_check_snapshots_are_removed(self):
+        with tempfile.TemporaryDirectory() as system_temp:
+            temp = Path(system_temp)
+            abandoned, in_use, fresh = (temp / (CHECK_PREFIX + name) for name in ("a", "b", "c"))
+            unrelated = temp / "unrelated"
+            for folder in (abandoned, in_use, fresh, unrelated):
+                folder.mkdir()
+                (folder / CATALOG).write_bytes(b"x")
+            holder = LibraryLock(in_use)
+            holder.acquire()
+            try:
+                old = time.time() - 3600
+                for folder in (abandoned, in_use, unrelated):
+                    os.utime(folder, (old, old))
+                with patch.object(library_store, "SYSTEM_TEMP", temp):
+                    remove_abandoned_check_copies()
+                self.assertFalse(abandoned.exists())
+                self.assertTrue(in_use.exists() and fresh.exists() and unrelated.exists())
+            finally:
+                holder.release()

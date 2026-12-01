@@ -9,7 +9,7 @@ from PIL import Image, ImageTk, ImageOps, ImageGrab
 from app_paths import FROZEN, pointer_file
 from continuous_reader import ContinuousReader
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
-                           open_catalog, read_pointer, write_pointer)
+                           open_catalog, read_pointer, remove_abandoned_check_copies, write_pointer)
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
@@ -113,6 +113,7 @@ books = library / "Books"
 # library. Whatever a crash left there is removed now.
 temp_dir = library / TEMP
 tempfile.tempdir = str(temp_dir)
+remove_abandoned_check_copies()
 HEAD = ["JM number","Clean title","Author","Cover","Tags","Tag coverage","Pages","Listed","Updated","Uploader","Listing title","Description","Work / series","Notes","Characters"]
 pool = ThreadPoolExecutor(max_workers=2)
 imports = ThreadPoolExecutor(max_workers=1)
