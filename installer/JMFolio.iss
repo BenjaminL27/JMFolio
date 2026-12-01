@@ -25,6 +25,7 @@ AppName=JMFolio
 AppVersion={#AppVersion}
 AppVerName=JMFolio {#AppVersion}
 AppPublisher=JMFolio
+SetupIconFile=..\assets\JMFolio.ico
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription=JMFolio Setup
 DefaultDirName={autopf}\JMFolio

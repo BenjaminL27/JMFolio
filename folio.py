@@ -6,7 +6,7 @@ import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, thread
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageTk, ImageOps, ImageGrab
-from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir
+from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir, resource_dir
 from continuous_reader import ContinuousReader
 from dialogs import Tooltip, ask_number, ask_text, explain_library
 import i18n
@@ -31,6 +31,8 @@ root = tk.Tk()
 # Until a library is open, the interface follows the system language.
 set_language(system_language())
 WINDOWING = root.tk.call("tk", "windowingsystem")
+if WINDOWING == "win32":
+    root.iconbitmap(default=str(resource_dir() / "assets" / "JMFolio.ico"))
 # Shortcuts use Command on macOS and Control elsewhere.
 MOD = "Command" if WINDOWING == "aqua" else "Control"
 # Files can be dragged onto the windows when TkDnD, which tkinterdnd2 bundles, loads for this Tk.

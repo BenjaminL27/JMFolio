@@ -1,4 +1,4 @@
-# JMFolio
+# <img src="assets/JMFolio.png" width="48" height="48" align="center" alt=""> JMFolio
 
 *记得车牌号，就能找到。* · [English](#english)
 
@@ -6,7 +6,7 @@ JMFolio 是一个本地JMcomic书库：给电脑里的本本 ZIP 一个能搜索
 
 ## 下载
 
-在[发布页](https://github.com/BenjaminL27/JMFolio/releases)下载对应系统的安装包，不用安装 Python。
+在[发布页](https://github.com/expldfsh/JM-Folio/releases)下载对应系统的安装包，不用安装 Python。
 
 | 系统 | 文件 | 安装 |
 | --- | --- | --- |
@@ -79,7 +79,7 @@ JMFolio is a local comic library. Give the comic ZIPs on your computer a searcha
 
 ### Download
 
-Get the package for your system from the [releases page](https://github.com/BenjaminL27/JMFolio/releases). Python is not required.
+Get the package for your system from the [releases page](https://github.com/expldfsh/JM-Folio/releases). Python is not required.
 
 | System | File | Install |
 | --- | --- | --- |

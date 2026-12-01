@@ -25,11 +25,11 @@ import tarfile
 import urllib.request
 import zipfile
 
-from app_paths import FROZEN, VERSION, pointer_file, program_dir
+from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir
 import components
 from i18n import tr
 
-MANIFEST_URL = "https://github.com/BenjaminL27/JMFolio/releases/latest/download/update.json"
+MANIFEST_URL = f"{RELEASES_URL}/latest/download/update.json"
 # The maintainers' release key: an Ed25519 public key, base64. Until it is set, JMFolio cannot verify
 # updates, and Check for updates only opens the releases page. tools/make_update_key.py makes a pair.
 PUBLIC_KEY = ""

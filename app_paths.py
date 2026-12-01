@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 
 VERSION = "1.0.0"
-RELEASES_URL = "https://github.com/BenjaminL27/JMFolio/releases"
+RELEASES_URL = "https://github.com/expldfsh/JM-Folio/releases"
 FROZEN = bool(getattr(sys, "frozen", False))
 POINTER_NAME = ".folio-library"
 

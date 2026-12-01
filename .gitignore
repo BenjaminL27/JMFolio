@@ -23,6 +23,7 @@ discovery-cache.json
 *.xlsx
 *.xls
 *.png
+!/assets/JMFolio.png
 *.jpg
 *.jpeg
 *.webp
@@ -37,6 +38,7 @@ discovery-cache.json
 .idea/
 Thumbs.db
 .DS_Store
+docc/
 
 # Packaged build output
 build/

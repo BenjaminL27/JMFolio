@@ -16,7 +16,10 @@ from collect_licenses import collect  # noqa: E402
 LICENSES = collect(Path(workpath) / "licenses", VERSION)
 datas = [(str(ROOT / "tessdata"), "tessdata")]
 binaries = []
+windows_icon = None
 if sys.platform == "win32":
+    windows_icon = str(ROOT / "assets" / "JMFolio.ico")
+    datas.append((windows_icon, "assets"))
     # curl_cffi needs python3t.dll. The Windows installer keeps its shim in abi3t-compat.
     python_dir = Path(sys.base_prefix)
     for dll in (python_dir / "python3t.dll", python_dir / "abi3t-compat" / "python3t.dll"):
@@ -44,6 +47,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="JMFolio",
+    icon=windows_icon,
     console=False,
     upx=False,
     codesign_identity=None,
