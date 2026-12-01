@@ -9,10 +9,11 @@ from PIL import Image, ImageTk, ImageOps, ImageGrab
 from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir
 from continuous_reader import ContinuousReader
 from dialogs import ask_number, ask_text
-from i18n import field_name, set_language, system_language, tr, variants
+import i18n
+from i18n import LANGUAGES, field_name, set_language, system_language, tr, variants
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            library_file, open_catalog, read_pointer, read_settings, remove_abandoned_check_copies,
-                           stored_path, write_pointer)
+                           stored_path, write_pointer, write_settings)
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
@@ -1167,6 +1168,8 @@ def read():
         stop_single()
         readers.pop(edition,None)
         win.destroy()
+    # Lets a restart close the reader the same way, saving the last position.
+    win.close_reader=close
     def turn(amount):
         number = max(0, min(pos + amount, len(names) - 1))
         if number != pos:
@@ -1355,20 +1358,52 @@ def switch_library():
     if target == library:
         status.set(tr("This library is already open"))
         return
+    create = not is_library(target)
+    if create and not confirm_new_library(target):
+        return
+    reopen(target, create, tr("Opening {path}…", path=target), tr("Could not switch libraries"))
+
+def reopen(target, create, progress, failure_title, undo=None):
+    """Open target in a new JMFolio window and close this one once that window reports a
+    usable catalog. On failure this window stays as it was and undo() runs."""
+    global switch_pending
+    same_library = target == library
     # A packaged build is its own executable; a source run needs the script path.
     arguments = [sys.executable] + ([] if FROZEN else [str(Path(__file__).resolve())]) + ["--switch", str(target)]
-    if not is_library(target):
-        if not confirm_new_library(target):
-            return
+    if create:
         arguments.append("--create")
+    if same_library:
+        # The new window takes this library over, lock included.
+        library_lock.release()
+
+    def fail(error, child=None):
+        if same_library:
+            if child is not None:
+                # The new window releases the lock when it exits.
+                try:
+                    child.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+            try:
+                library_lock.acquire()
+            except LibraryError:
+                messagebox.showerror(tr("Library in use"), tr("Another JMFolio window opened this library. "
+                                                              "This window will close."), parent=root)
+                root.destroy()
+                return
+        if undo is not None:
+            undo()
+        messagebox.showerror(failure_title, f"{target}\n\n{error}", parent=root)
+
     try:
         child = subprocess.Popen(arguments, stdout=subprocess.PIPE)
     except OSError as error:
-        messagebox.showerror(tr("Could not switch libraries"), str(error), parent=root)
+        fail(error)
         return
     switch_pending = True
     set_actions()
-    status.set(tr("Opening {path}…", path=target))
+    status.set(progress)
     reply = pool.submit(child.stdout.readline)
 
     def finish():
@@ -1384,14 +1419,45 @@ def switch_library():
         finally:
             child.stdout.close()
         if error is None:
+            for reader in list(readers.values()):
+                reader.close_reader()
             root.destroy()
             return
         switch_pending = False
         set_actions()
         status.set(tr("Library: {path}", path=library))
-        messagebox.showerror(tr("Could not switch libraries"), f"{target}\n\n{error}", parent=root)
+        fail(error, child)
 
     root.after(50, finish)
+
+def change_language(_=None):
+    """Save the chosen language in the library and reopen the window in it."""
+    code = next(code for code, name in LANGUAGES.items() if name == language_choice.get())
+    current_language = i18n.language
+    if code == current_language:
+        return
+    if import_running or switch_pending:
+        language_choice.set(LANGUAGES[current_language])
+        messagebox.showinfo(tr("Import in progress"),
+                            tr("Wait for the current import to finish before changing the language."), parent=root)
+        return
+    settings = read_settings(library)
+    try:
+        write_settings(library, {**settings, "language": code})
+    except OSError as error:
+        language_choice.set(LANGUAGES[current_language])
+        messagebox.showerror(tr("Could not change the language"), str(error), parent=root)
+        return
+
+    def undo():
+        language_choice.set(LANGUAGES[current_language])
+        try:
+            write_settings(library, settings)
+        except OSError:
+            pass
+
+    reopen(library, False, tr("Switching to {language}…", language=LANGUAGES[code]),
+           tr("Could not change the language"), undo)
 
 def open_folder(path):
     try:
@@ -1405,6 +1471,7 @@ def open_folder(path):
 def set_actions():
     busy = import_running or switch_pending
     switch_button.configure(state="disabled" if switch_pending else "normal")
+    language_box.configure(state="disabled" if busy else "readonly")
     for button in import_buttons:
         button.configure(state="disabled" if busy else "normal")
     selected=current()
@@ -1470,6 +1537,11 @@ ttk.Label(footer,textvariable=status,padding=8).pack(side="left")
 update_button=ttk.Button(footer,text=tr("Check for updates"),command=lambda:webbrowser.open(RELEASES_URL))
 update_button.pack(side="right",padx=8,pady=4)
 ttk.Label(footer,text=tr("Version {version}",version=VERSION)).pack(side="right")
+# The language is saved in the library; the window reopens to show it.
+language_choice=tk.StringVar(value=LANGUAGES[i18n.language])
+language_box=ttk.Combobox(footer,textvariable=language_choice,values=list(LANGUAGES.values()),state="readonly",width=8)
+language_box.pack(side="right",padx=(0,10))
+language_box.bind("<<ComboboxSelected>>",change_language)
 query.trace_add("write",refresh); refresh()
 try:
     cfg=json.loads((library/"discovery.json").read_text(encoding="utf-8"))

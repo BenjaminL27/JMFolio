@@ -141,6 +141,12 @@ ZH = {
     "The new window closed before it finished opening the library.": "新窗口在打开书库前就关闭了。",
     "Library: {path}": "书库：{path}",
     "Could not open folder": "无法打开文件夹",
+    "Another JMFolio window opened this library. This window will close.":
+        "另一个 JMFolio 窗口打开了这个书库，本窗口将关闭。",
+    # Language
+    "Switching to {language}…": "正在切换到 {language}…",
+    "Could not change the language": "无法切换语言",
+    "Wait for the current import to finish before changing the language.": "请等当前导入完成后再切换语言。",
     # Importing
     "Catalog files": "可导入的文件",
     "All files": "所有文件",
