@@ -6,7 +6,7 @@ import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, zipfil
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk, ImageOps, ImageGrab
-from app_paths import FROZEN, pointer_file
+from app_paths import FROZEN, pointer_file, program_dir
 from continuous_reader import ContinuousReader
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            open_catalog, read_pointer, remove_abandoned_check_copies, write_pointer)
@@ -107,6 +107,12 @@ def open_library():
 
 # library_lock stays referenced for the whole session; the lock ends with the process.
 library, library_lock, db, legacy = open_library()
+if os.name == "nt":
+    # OCR then reaches its language data by an ASCII-only relative path (listing_ocr.tessdata_dir).
+    try:
+        os.chdir(program_dir())
+    except OSError:
+        pass
 inbox = library / "Inbox"
 books = library / "Books"
 # Import copies, cover and screenshot staging and openpyxl's worksheet files stay in the

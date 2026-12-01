@@ -14,6 +14,8 @@ import unicodedata
 
 from PIL import Image, ImageOps
 
+from app_paths import resource_dir
+
 JM = re.compile(r"(?<![A-Z0-9])J\s*M\s*[-:：#]?\s*([0-9]{3,12})(?![0-9])", re.I)
 CJK = r"\u3040-\u30ff\u3400-\u9fff"
 LABELS = {
@@ -132,10 +134,28 @@ def padded(box, image, amount=4):
             min(image.width, right + amount), min(image.height, bottom + amount))
 
 
+def tessdata_dir():
+    """The language data folder in a form Tesseract can open.
+
+    On Windows, Tesseract opens its data with the ANSI code page, so a path that
+    contains Chinese or other non-ASCII characters fails. JMFolio runs from its
+    program folder there, and the path relative to it stays ASCII.
+    """
+    data = resource_dir() / "tessdata"
+    if os.name == "nt" and not str(data).isascii():
+        try:
+            relative = Path(os.path.relpath(data))
+        except ValueError:  # on another drive
+            return data
+        if str(relative).isascii():
+            return relative
+    return data
+
+
 class LocalOCR:
     def __enter__(self):
         self.stack = ExitStack()
-        self.data = Path(__file__).with_name("tessdata")
+        self.data = tessdata_dir()
         self.language = (os.environ.get("JMFOLIO_OCR_LANG")
                          or os.environ.get("FOLIO_OCR_LANG") or "chi_tra+jpn+eng")
         self.title_language = (os.environ.get("JMFOLIO_OCR_LANG")
