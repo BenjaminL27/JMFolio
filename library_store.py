@@ -1,6 +1,7 @@
 """Find, lock and open a JMFolio library folder. This module has no user interface."""
 from contextlib import closing, ExitStack
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -282,9 +283,61 @@ def open_catalog(folder, create=False, *, initialize_temp=False):
                 directory.mkdir()
                 rollback.callback(directory.rmdir)
         if initialize_temp:
+            if not create:
+                finish_interrupted_installs(db, folder)
             prepare_temp(folder)
         rollback.pop_all()
     return db
+
+
+# Written before an import or download moves a new ZIP into Books/, removed once the catalog has it.
+INSTALL_NOTE = "install-{hash}.json"
+
+
+def install_note(folder, key, fingerprint, stored):
+    """Note that a new ZIP is about to go into the library. Returns the note's path, to remove when saved."""
+    note = Path(folder) / TEMP / INSTALL_NOTE.format(hash=fingerprint[:16])
+    note.write_text(json.dumps({"key": key, "hash": fingerprint, "path": stored}), encoding="utf-8")
+    return note
+
+
+def finish_interrupted_installs(db, folder):
+    """Remove ZIPs that an import or download put into Books/ but never registered because JMFolio stopped
+    in between. Only a file whose contents match its note goes; returns the removed paths."""
+    notes = sorted((Path(folder) / TEMP).glob(INSTALL_NOTE.format(hash="*")))
+    if not notes:
+        return []
+    registered = {library_file(folder, stored) for (stored,) in db.execute("SELECT path FROM editions") if stored}
+    removed = []
+    for note in notes:
+        try:
+            data = json.loads(note.read_text(encoding="utf-8"))
+            if not data["key"]:
+                continue
+            fingerprint, stored = str(data["hash"]), str(data["path"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if not stored.replace("\\", "/").startswith("Books/") or ".." in Path(stored.replace("\\", "/")).parts:
+            continue
+        path = library_file(folder, stored)
+        if path in registered:
+            continue
+        try:
+            hasher = hashlib.sha256()
+            with open(path, "rb") as stream:
+                for chunk in iter(lambda: stream.read(1 << 20), b""):
+                    hasher.update(chunk)
+            if hasher.hexdigest() == fingerprint:
+                path.unlink()
+                removed.append(stored)
+        except OSError:
+            continue
+        # The comic's folder goes too when that ZIP was all it held; it is made again when needed.
+        try:
+            path.parent.rmdir()
+        except OSError:
+            pass
+    return removed
 
 
 def prepare_temp(folder):

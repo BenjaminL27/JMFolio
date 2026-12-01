@@ -1,3 +1,4 @@
+import hashlib
 import os
 import sqlite3
 import subprocess
@@ -40,6 +41,43 @@ class LibraryStoreTests(unittest.TestCase):
         self.assertEqual(stored_path(library, library / "Books" / "JM1" / "cover.jpg"), "Books/JM1/cover.jpg")
         for saved in ("Books/JM1/a.zip", "Books\\JM1\\a.zip"):
             self.assertEqual(library_file(library, saved), library / "Books" / "JM1" / "a.zip")
+
+    def test_an_interrupted_install_is_cleaned_up_when_the_library_opens(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with closing(open_catalog(root, create=True, initialize_temp=True)) as db, db:
+                db.execute("INSERT INTO books(id) VALUES ('JM1')")
+                db.execute("INSERT INTO editions(id,hash,path,pages) VALUES ('JM1',?,?,'[]')",
+                           (hashlib.sha256(b"kept").hexdigest(), r"Books\JM1\kept.zip"))
+                # A repair moved a second copy, but the catalog still points at the old path.
+                db.execute("INSERT INTO editions(id,hash,path,pages) VALUES ('JM1',?,?,'[]')",
+                           (hashlib.sha256(b"orphan").hexdigest(), "Books/JM1/original.zip"))
+            (root / "Books" / "JM1").mkdir()
+            files = {}
+            for name, data in (("kept", b"kept"), ("orphan", b"orphan"), ("other", b"other")):
+                files[name] = root / "Books" / "JM1" / f"{name}.zip"
+                files[name].write_bytes(data)
+            library_store.install_note(root, "JM1", hashlib.sha256(b"kept").hexdigest(), "Books/JM1/kept.zip")
+            library_store.install_note(root, "JM1", hashlib.sha256(b"orphan").hexdigest(), "Books/JM1/orphan.zip")
+            # A note whose file was replaced by something else leaves that file alone.
+            library_store.install_note(root, "JM1", hashlib.sha256(b"was here").hexdigest(), "Books/JM1/other.zip")
+            with closing(open_catalog(root, initialize_temp=True)):
+                pass
+            self.assertTrue(files["kept"].is_file())
+            self.assertFalse(files["orphan"].exists())
+            self.assertTrue(files["other"].is_file())
+            self.assertEqual(list((root / TEMP).iterdir()), [])
+
+    def test_the_folder_of_an_interrupted_new_comic_goes_with_its_zip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            open_catalog(root, create=True, initialize_temp=True).close()
+            (root / "Books" / "JM2").mkdir()
+            (root / "Books" / "JM2" / "new.zip").write_bytes(b"new")
+            library_store.install_note(root, "JM2", hashlib.sha256(b"new").hexdigest(), "Books/JM2/new.zip")
+            with closing(open_catalog(root, initialize_temp=True)):
+                pass
+            self.assertEqual(list((root / "Books").iterdir()), [])
 
     def test_new_catalogs_record_the_format_and_times(self):
         with tempfile.TemporaryDirectory() as folder, closing(open_catalog(folder, create=True)) as db:

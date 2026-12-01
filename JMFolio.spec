@@ -15,6 +15,14 @@ from collect_licenses import collect  # noqa: E402
 # License texts of everything the package ships, taken from this build environment.
 LICENSES = collect(Path(workpath) / "licenses", VERSION)
 datas = [(str(ROOT / "tessdata"), "tessdata")]
+binaries = []
+if sys.platform == "win32":
+    # curl_cffi needs python3t.dll. The Windows installer keeps its shim in abi3t-compat.
+    python_dir = Path(sys.base_prefix)
+    for dll in (python_dir / "python3t.dll", python_dir / "abi3t-compat" / "python3t.dll"):
+        if dll.is_file():
+            binaries.append((str(dll), "."))
+            break
 if sys.platform == "darwin":
     # Inside the .app, which is signed afterwards; Windows and Linux get a visible folder instead.
     datas.append((str(LICENSES), "licenses"))
@@ -22,8 +30,11 @@ if sys.platform == "darwin":
 a = Analysis(
     [str(ROOT / "folio.py")],
     pathex=[str(ROOT)],
+    binaries=binaries,
     datas=datas,
-    hiddenimports=["tesserocr"],
+    # pycryptodome loads the module of each curve by name, which the analysis cannot see; the
+    # update check needs the Ed25519 one. components.py imports jm_source by name.
+    hiddenimports=["tesserocr", "Crypto.PublicKey._edwards", "jm_source"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

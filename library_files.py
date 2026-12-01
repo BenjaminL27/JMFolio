@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import tempfile
+import zipfile
 
 from i18n import tr
 from library_store import library_file, stored_path, timestamp
@@ -35,6 +36,22 @@ RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1, 10)), *(f"
 
 def comic_folder(folder, key):
     return Path(folder) / BOOKS / key
+
+
+def pack_pages(pages, target):
+    """Write downloaded pages, in reading order, into a ZIP named chapter/page with fixed dates and
+    system fields: the same pages always give the same bytes, so a repeated download is the same edition."""
+    counts = {}
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as archive:
+        for page in map(Path, pages):
+            chapter = page.parent.name
+            counts[chapter] = counts.get(chapter, 0) + 1
+            index = int(chapter) if chapter.isdigit() else len(counts)
+            info = zipfile.ZipInfo(f"{index:05d}/{counts[chapter]:06d}{page.suffix.lower()}", date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, page.read_bytes())
+    return target
 
 
 def file_name(stored):
