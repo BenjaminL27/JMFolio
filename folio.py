@@ -1200,6 +1200,48 @@ def sort_catalog(column=None):
 def scan_inbox():
     ingest(p for p in sorted(inbox.iterdir()) if p.is_file() and p.suffix.lower() in formats | {".zip",".xlsx"})
 
+def switch_library():
+    """Restart JMFolio on another library. The new window saves the pointer once it has opened."""
+    if import_running:
+        messagebox.showinfo("Import in progress", "Wait for the current import to finish before switching libraries.",
+                            parent=root)
+        return
+    picked = filedialog.askdirectory(parent=root, title="Choose or create a JMFolio library folder",
+                                     initialdir=nearest_folder(library.parent), mustexist=True)
+    if not picked:
+        return
+    target = Path(picked)
+    if target == library:
+        status.set("This library is already open")
+        return
+    arguments = [str(target)]
+    if not is_library(target):
+        if not messagebox.askyesno("Create library", f"This folder is not a JMFolio library yet:\n{target}\n\n"
+                                   "Create a new library here?", parent=root):
+            return
+        arguments.append("--create")
+    else:
+        # Report problems here, before this window closes.
+        probe = LibraryLock(target)
+        try:
+            check_catalog(target)
+            probe.acquire()
+        except LibraryInUse:
+            messagebox.showwarning("Library in use", f"{target}\n\nThis library is already open in another "
+                                   "JMFolio window.", parent=root)
+            return
+        except (OSError, sqlite3.Error, LibraryError) as error:
+            messagebox.showerror("Could not open library", f"{target}\n\n{error}", parent=root)
+            return
+        finally:
+            probe.release()
+    try:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *arguments])
+    except OSError as error:
+        messagebox.showerror("Could not switch libraries", str(error), parent=root)
+        return
+    root.destroy()
+
 def open_folder(path):
     try:
         if os.name=="nt":
@@ -1224,7 +1266,7 @@ style=ttk.Style(); style.theme_use("clam"); style.configure("Treeview",rowheight
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
 ttk.Label(header,text="JMFolio",font=("Georgia",26,"bold")).pack(side="left")
 import_buttons=[]
-for title,func in [("Export Excel",export),("Discover",discover),("Open inbox",lambda:open_folder(inbox)),("Scan inbox",scan_inbox),("Import files",choose),("Paste screenshot",paste_screenshot)]:
+for title,func in [("Export Excel",export),("Discover",discover),("Open inbox",lambda:open_folder(inbox)),("Scan inbox",scan_inbox),("Import files",choose),("Paste screenshot",paste_screenshot),("Switch library",switch_library)]:
     button=ttk.Button(header,text=title,command=func)
     button.pack(side="right",padx=3)
     if title in ("Import files","Paste screenshot","Scan inbox","Export Excel"):
