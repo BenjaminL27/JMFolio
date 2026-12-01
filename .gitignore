@@ -1,6 +1,7 @@
 # Local Python environment
 .venv/
 venv/
+.tmp/
 __pycache__/
 *.py[cod]
 
