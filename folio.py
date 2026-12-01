@@ -2110,27 +2110,32 @@ def import_zip_for(key):
     if path:
         preview.add([path],key=key)
 
+def readable_editions(key):
+    """Local ZIPs for the reader, most recently read first."""
+    rows=db.execute("SELECT hash,path,pages,position FROM editions WHERE id=? ORDER BY read_at DESC,rowid DESC",(key,))
+    return [row for row in rows if library_file(library,row[1]).is_file()]
+
 def read():
     key=current()
     if not key or import_running:return
-    editions=db.execute("SELECT hash,path,pages,position FROM editions WHERE id=? ORDER BY rowid DESC",(key,)).fetchall()
-    if not editions:
+    editions=readable_editions(key)
+    if not editions and not has_edition(key):
         messagebox.showinfo(tr("No ZIP yet"),tr("There is no ZIP for this comic yet. Drag its ZIP into the window, or add it with Import files….")
                             if DROPS else tr("There is no ZIP for this comic yet. Add it with Import files…."),parent=root)
         return
     idx=1
     if len(editions)>1:
         choices="\n".join(tr("{number}. {edition} · {pages} pages",number=i+1,edition=edition_label(p,h),pages=len(json.loads(pg))) for i,(h,p,pg,_) in enumerate(editions))
-        idx=ask_number(root,tr("Choose edition"),choices,1,len(editions))
+        idx=ask_number(root,tr("Choose edition"),choices,1,len(editions),1)
         if not idx:return
-    fingerprint,path,names,pos=editions[idx-1]
-    path=library_file(library,path)
-    if not path.is_file():
+    path=library_file(library,editions[idx-1][1]) if editions else None
+    if path is None or not path.is_file():
         messagebox.showerror(tr("ZIP not found"),tr("This edition's ZIP is missing; it may have been moved or deleted. Import the same ZIP again to restore it. Your reading position is kept."),parent=root)
         # Moved outside JMFolio: look again which comics can be read, so the list and details say so.
         forget_readable()
         refresh()
         return
+    fingerprint,_,names,pos=editions[idx-1]
     edition=(key,fingerprint)
     if edition in readers:
         readers[edition].lift()
@@ -3100,11 +3105,13 @@ def set_actions():
     for button in selection_buttons:
         button.configure(state="normal" if selected and not busy else "disabled")
     # Read says where it will start; a comic read before continues at its saved page.
-    position=db.execute("SELECT position FROM editions WHERE id=? ORDER BY read_at IS NULL, read_at DESC, rowid DESC LIMIT 1",
-                        (selected,)).fetchone() if selected else None
-    read_button.configure(text=tr("Continue · page {page}",page=position[0]+1) if position and position[0] else tr("Read"))
-    if selected and not busy:
-        read_button.configure(state="normal" if readable().get(selected) else "disabled")
+    editions=readable_editions(selected) if selected else []
+    position=editions[0][3] if editions else 0
+    read_button.configure(text=tr("Continue · page {page}",page=position+1) if position else tr("Read"),
+                          state="normal" if editions and not busy else "disabled")
+    if selected and readable().get(selected)!=bool(editions):
+        readable()[selected]=bool(editions)
+        tree.set(selected,"Status",row_status(selected))
     # Review recognition appears only when there is something to review.
     pending=ocr_reviews.get(selected,(None,{}))[1] if selected else {}
     if pending:
