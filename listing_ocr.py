@@ -3,12 +3,12 @@ from collections import defaultdict
 from contextlib import ExitStack
 from dataclasses import dataclass
 import datetime
+from io import BytesIO
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 import unicodedata
 
@@ -155,7 +155,6 @@ class LocalOCR:
             )
         except (ImportError, OSError, RuntimeError, ValueError):
             pass
-        self.folder = Path(self.stack.enter_context(tempfile.TemporaryDirectory(prefix="jmfolio-ocr-")))
         return self
 
     def __exit__(self, *exc):
@@ -197,22 +196,22 @@ class LocalOCR:
             except OCR_ERRORS:
                 pass
         if output is None and self.engine:
-            path = self.folder / "scan.png"
-            scan.save(path)
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
                 return []
+            # The image goes through standard input, so no temporary file is written.
+            image = BytesIO()
+            scan.save(image, "PNG")
             try:
-                args = [self.engine, str(path), "stdout", "--tessdata-dir", str(self.data),
+                args = [self.engine, "stdin", "stdout", "--tessdata-dir", str(self.data),
                         "-l", self.title_language if title else self.language,
                         "--psm", str(mode), "-c", "tessedit_create_tsv=1"]
                 result = subprocess.run(
-                    args, capture_output=True, text=True, encoding="utf-8-sig", errors="replace",
-                    timeout=remaining,
+                    args, input=image.getvalue(), capture_output=True, timeout=remaining,
                     creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 )
                 if result.returncode == 0:
-                    output = result.stdout
+                    output = result.stdout.decode("utf-8-sig", errors="replace")
             except OCR_ERRORS:
                 pass
 
