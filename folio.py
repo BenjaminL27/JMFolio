@@ -231,6 +231,51 @@ def directory(key):
     return d
 def natural(name):
     return [int(x) if i%2 else x.casefold() for i,x in enumerate(re.split(r"(\d+)",name))]
+def trade_column_widths(table):
+    """Dragging a divider in table's heading trades width between the two columns beside it.
+
+    ttk's own dragging takes the width from the stretching columns, wherever they are, and cannot move
+    the right edge of a column that stretches. No column gets narrower than its minwidth.
+    """
+    drag = {}
+
+    def narrowest(column):
+        return int(table.column(column, "minwidth"))
+
+    def press(event):
+        drag.clear()
+        if table.identify_region(event.x, event.y) != "separator":
+            return None
+        left = table.identify_column(event.x)
+        right = f"#{int(left[1:]) + 1}"
+        try:
+            widths = table.column(left, "width"), table.column(right, "width")
+        except tk.TclError:
+            # The right edge of the last column: there is no neighbor to trade with.
+            return "break"
+        drag.update(left=left, right=right, x=event.x, widths=widths)
+        return "break"
+
+    def motion(event):
+        if not drag:
+            return None
+        total = sum(drag["widths"])
+        low = narrowest(drag["left"])
+        high = max(total - narrowest(drag["right"]), low)
+        width = min(max(drag["widths"][0] + event.x - drag["x"], low), high)
+        table.column(drag["left"], width=width)
+        table.column(drag["right"], width=total - width)
+        return "break"
+
+    def release(event):
+        if not drag:
+            return None
+        drag.clear()
+        return "break"
+
+    table.bind("<ButtonPress-1>", press, add="+")
+    table.bind("<B1-Motion>", motion, add="+")
+    table.bind("<ButtonRelease-1>", release, add="+")
 def index_zip(file):
     with zipfile.ZipFile(file) as z:
         infos = [i for i in z.infolist() if not i.is_dir() and Path(i.filename).suffix.lower() in formats and "__MACOSX" not in i.filename.split("/") and not Path(i.filename).name.startswith(".")]
@@ -930,8 +975,9 @@ class ImportPreview:
         for column,label,width in (("check","",34),("file",tr("File"),230),("result",tr("Recognized"),200),
                                    ("number",tr("JM number"),100),("status",tr("Status"),260)):
             self.table.heading(column,text=label)
-            self.table.column(column,width=width,minwidth=30,stretch=column in ("file","status"),
-                              anchor="center" if column=="check" else "w")
+            self.table.column(column,width=width,minwidth=34 if column=="check" else 90,
+                              stretch=column in ("file","status"),anchor="center" if column=="check" else "w")
+        trade_column_widths(self.table)
         scrollbar=ttk.Scrollbar(frame,command=self.table.yview); self.table.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right",fill="y"); self.table.pack(fill="both",expand=True)
         self.table.bind("<ButtonRelease-1>",self.clicked)
@@ -1401,7 +1447,8 @@ def recently_deleted():
     table = ttk.Treeview(frame, columns=("item", "kind", "deleted"), show="headings", selectmode="extended")
     for column, label, width in (("item", tr("Item"), 400), ("kind", tr("Kind"), 110), ("deleted", tr("Deleted on"), 120)):
         table.heading(column, text=label)
-        table.column(column, width=width, minwidth=80, stretch=column == "item")
+        table.column(column, width=width, minwidth=160 if column == "item" else 80, stretch=column == "item")
+    trade_column_widths(table)
     scrollbar = ttk.Scrollbar(frame, command=table.yview)
     table.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side="right", fill="y")
@@ -1567,7 +1614,8 @@ def manage_files():
     table = ttk.Treeview(frame, columns=("details", "date"), selectmode="browse")
     for column, label, width in (("#0", tr("File"), 340), ("details", tr("Details"), 250), ("date", tr("Modified"), 110)):
         table.heading(column, text=label)
-        table.column(column, width=width, minwidth=90, stretch=column != "date")
+        table.column(column, width=width, minwidth=160 if column == "#0" else 90, stretch=column != "date")
+    trade_column_widths(table)
     scrollbar = ttk.Scrollbar(frame, command=table.yview)
     table.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side="right", fill="y")
@@ -3246,9 +3294,11 @@ more_button=ttk.Button(result_bar,text=tr("More results"),command=lambda:run_jm_
 ttk.Label(result_bar,textvariable=result_text).pack(side="left")
 tree=ttk.Treeview(body,columns=("JM","Title","Author","Status"),show="headings",selectmode="extended")
 scroll=ttk.Scrollbar(body,command=tree.yview); scroll.pack(side="right",fill="y"); tree.configure(yscrollcommand=scroll.set)
-for c,w in zip(tree["columns"],(100,270,125,85)):
+# The window's width goes to the title and the author; the JM number and the status keep theirs.
+for c,w,narrowest in zip(tree["columns"],(100,270,125,85),(90,120,60,76)):
     tree.heading(c,text=tr(COLUMN_LABELS[c]),command=lambda name=c:sort_catalog(name))
-    tree.column(c,width=w,minwidth=50,stretch=c=="Title")
+    tree.column(c,width=w,minwidth=narrowest,stretch=c in ("Title","Author"))
+trade_column_widths(tree)
 def copy_jm(event):
     """A click on a JM number copies it, when the click selected just that row."""
     if tree.identify_region(event.x,event.y)!="cell" or tree.identify_column(event.x)!="#1":
