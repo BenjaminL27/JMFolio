@@ -1,19 +1,21 @@
 from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
-import datetime, urllib.request, webbrowser, xml.etree.ElementTree as ET
+import datetime, webbrowser
 import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, traceback, zipfile
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageTk, ImageOps, ImageGrab
 from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir
 from continuous_reader import ContinuousReader
-from dialogs import ask_number, ask_text
+from dialogs import Tooltip, ask_number, ask_text, explain_library
 import i18n
 from i18n import LANGUAGES, field_for_header, field_name, set_language, system_language, tr, variants
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            library_file, open_catalog, read_pointer, read_settings, remove_abandoned_check_copies,
-                           stored_path, write_pointer, write_settings)
+                           stored_path, timestamp, write_pointer, write_settings)
+from library_files import (SCREENSHOT, TRASH, current_cover, edition_label, edition_path, free_path, move_to_comic,
+                           rename_edition, replace_edition, restore, trash_comic, trash_file, trash_items)
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
@@ -24,6 +26,14 @@ set_language(system_language())
 WINDOWING = root.tk.call("tk", "windowingsystem")
 # Shortcuts use Command on macOS and Control elsewhere.
 MOD = "Command" if WINDOWING == "aqua" else "Control"
+# Files can be dragged onto the windows when TkDnD, which tkinterdnd2 bundles, loads for this Tk.
+# Without it, Import files… still adds them.
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    TkinterDnD.require(root)
+    DROPS = True
+except (ImportError, RuntimeError, tk.TclError):
+    DROPS = False
 SWITCH_CHILD = "--switch" in sys.argv[1:]
 # Hidden options for automated checks of a built package (see run_self_test).
 SELF_TEST = "--self-test" in sys.argv[1:]
@@ -67,8 +77,9 @@ def choose_library_folder(path):
     return Path(picked) if picked else None
 
 def confirm_new_library(folder):
-    return messagebox.askyesno(tr("Create library"), tr("This folder is not a JMFolio library yet:\n{folder}\n\n"
-                                                        "Create a new library here?", folder=folder), parent=root)
+    return messagebox.askyesno(tr("Create library"), tr("Create a new library in this folder?\n{folder}\n\n"
+                                                        "Files already in it are left as they are.", folder=folder),
+                               parent=root)
 
 def reply_to_switch(error=None):
     # One JSON line on the child's private stdout pipe. null means the catalog UI is ready.
@@ -86,9 +97,15 @@ def open_library():
             folder = read_pointer(LEGACY_POINTER)
             legacy = LEGACY_POINTER
     hint = folder
+    # A true first start (nothing requested or remembered yet) first explains what a library is.
+    first_start = folder is None and not chosen and POINTER is not None and not POINTER.exists()
     while True:
         if folder is None:
             legacy = None
+            if first_start:
+                first_start = False
+                if not explain_library(root):
+                    raise SystemExit
             folder = choose_library_folder(hint)
             if folder is None:
                 raise SystemExit
@@ -132,7 +149,6 @@ if os.name == "nt":
         os.chdir(program_dir())
     except OSError:
         pass
-inbox = library / "Inbox"
 books = library / "Books"
 # Import copies, cover and screenshot staging and openpyxl's worksheet files stay in the
 # library. Whatever a crash left there is removed now.
@@ -216,19 +232,46 @@ def book(key):
     row=db.execute("SELECT meta FROM books WHERE id=?",(key,)).fetchone()
     return json.loads(row[0]) if row else {}
 def save(key,meta):
-    db.execute("INSERT INTO books(id,meta) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET meta=excluded.meta",(key,json.dumps(meta,ensure_ascii=False)))
-def thumb(key,image):
+    # A new comic records when it was added; an existing one counts as updated only when its details change.
+    now=timestamp()
+    db.execute("INSERT INTO books(id,meta,added,updated) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+               "meta=excluded.meta, updated=CASE WHEN books.meta IS excluded.meta THEN books.updated ELSE excluded.updated END",
+               (key,json.dumps(meta,ensure_ascii=False),now,now))
+def touch(key):
+    """Record that a comic's cover or editions changed."""
+    db.execute("UPDATE books SET updated=? WHERE id=?",(timestamp(),key))
+def cover_jpeg(image):
     image=ImageOps.exif_transpose(image).convert("RGB")
     image.thumbnail((460,460),Image.Resampling.LANCZOS)
-    f=directory(key)/"cover.jpg"
+    with BytesIO() as buffer:
+        image.save(buffer, "JPEG", quality=89)
+        return buffer.getvalue()
+
+def thumb(key,image,destination=None):
+    f=destination or directory(key)/"cover.jpg"
     with tempfile.NamedTemporaryFile(dir=temp_dir,delete=False) as temp:
         staging=Path(temp.name)
     try:
-        image.save(staging,"JPEG",quality=89)
+        staging.write_bytes(cover_jpeg(image))
+        db.execute("UPDATE books SET cover=? WHERE id=?",(stored_path(library,f),key))
+        touch(key)
         staging.replace(f)
     finally:
         staging.unlink(missing_ok=True)
-    db.execute("UPDATE books SET cover=? WHERE id=?",(stored_path(library,f),key))
+    return f
+
+def replace_cover_image(key, image, previous):
+    backup = trash_file(db, library, key, cover=True) if previous else None
+    written = None
+    try:
+        with db:
+            written = thumb(key, image, previous)
+    except Exception:
+        if written is not None:
+            written.unlink(missing_ok=True)
+        if backup is not None:
+            restore(db, library, backup)
+        raise
 def cover_bounds(image):
     """Find the left cover panel in a wide desktop listing screenshot."""
     width, height = image.size
@@ -268,9 +311,9 @@ def cover_bounds(image):
     return (max(0,round((left-1)*scale)),max(0,round((start-1)*scale)),
             min(width,round((right+1)*scale)),min(height,round(bottom*scale)))
 
-def choose_crop(pic, bounds):
+def choose_crop(pic, bounds, *, replacing=None):
     dialog=tk.Toplevel(root)
-    dialog.title(tr("Cover thumbnail"))
+    dialog.title(tr("Replace the cover for {key}?", key=replacing) if replacing else tr("Choose the cover"))
     preview=pic.copy()
     preview.thumbnail((min(1050,root.winfo_screenwidth()-90),min(680,root.winfo_screenheight()-170)))
     canvas=tk.Canvas(dialog,width=preview.width,height=preview.height,highlightthickness=0)
@@ -287,8 +330,8 @@ def choose_crop(pic, bounds):
         x,y,a,b=canvas.coords(rect)
         x,a=sorted((max(0,min(x,preview.width)),max(0,min(a,preview.width))))
         y,b=sorted((max(0,min(y,preview.height)),max(0,min(b,preview.height))))
-        if a-x<8 or b-y<8:
-            messagebox.showinfo(tr("Select cover"),tr("Drag a rectangle around the cover first."),parent=dialog)
+        if a-x<min(8,preview.width) or b-y<min(8,preview.height):
+            messagebox.showinfo(tr("Choose the cover"),tr("Drag a rectangle around the cover first."),parent=dialog)
             return
         result.append(pic.crop((round(x*sx),round(y*sy),round(a*sx),round(b*sy))))
         dialog.destroy()
@@ -298,8 +341,8 @@ def choose_crop(pic, bounds):
     dialog.bind("<Escape>",lambda _:dialog.destroy())
     dialog.bind("<Return>",lambda _:use())
     ttk.Label(dialog,text=tr("Adjust the rectangle by dragging over the full cover.")).pack(pady=5)
-    ttk.Button(dialog,text=tr("Use crop"),command=use).pack(side="right",padx=8,pady=6)
-    ttk.Button(dialog,text=tr("Skip thumbnail"),command=dialog.destroy).pack(side="right")
+    ttk.Button(dialog,text=tr("Replace cover") if replacing else tr("Use as cover"),command=use).pack(side="right",padx=8,pady=6)
+    ttk.Button(dialog,text=tr("Keep current cover") if replacing else tr("No cover"),command=dialog.destroy).pack(side="right")
     dialog.transient(root);dialog.grab_set();root.wait_window(dialog)
     return result[0] if result else None
 
@@ -329,7 +372,7 @@ def read_catalog(path):
         finally:
             workbook.close()
     if not result:
-        raise ValueError(tr("Workbook needs a JM number column and at least one numbered entry"))
+        raise ValueError(tr("The workbook needs a JM number column and at least one row with a JM number"))
     return result
 
 def page_image(path,name,size,include_dimensions=False,fit=False):
@@ -368,41 +411,37 @@ def prepare_import(path):
             picture=ImageOps.exif_transpose(original)
         return prepare_screenshot(picture)
     if extension==".zip":
-        pages=index_zip(path)
-        try:
-            cover=page_image(path,pages[0],(460,460))
-        except (OSError,ValueError,zipfile.BadZipFile):
-            cover=None
-        return pages,digest(path),cover
+        return index_zip(path), digest(path)
     raise ValueError(tr("Choose a ZIP, XLSX, PNG, JPEG or WebP file"))
 
-def apply_screenshot(prepared, path=None, contents=None):
+def apply_screenshot(prepared, path=None, contents=None, confirmed=None):
+    """Catalog a listing screenshot. confirmed is a JM number the user already settled, as in the import preview."""
     picture, bounds, listing = prepared
     detected = listing.key
     warning = listing.warning
     fields = listing.fields.copy()
     candidates = listing.candidates
     named = canon(path.stem) if path else None
-    key = None if warning else detected
-    if path or not key:
+    key = confirmed or (None if warning else detected)
+    if not confirmed and (path or not key):
         if named and detected and named != detected:
-            reason = tr("The filename and screenshot contain different JM numbers.")
+            reason = tr("The file name and the screenshot show different JM numbers.")
         elif path and detected:
             reason = tr("Confirm the JM number for {name}.", name=path.name)
         else:
-            reason = warning or tr("JMFolio could not identify a single JM number.")
-        entry = ask_text(root, tr("Identify screenshot"), tr("{reason}\nJM number:", reason=reason),
+            reason = warning or tr("JMFolio could not tell which JM number this is.")
+        entry = ask_text(root, tr("Confirm JM number"), tr("{reason}\nJM number (JM is optional):", reason=reason),
                          detected or named or "")
         if entry is None:
             return None
         key = canon(entry)
         if not key:
-            raise ValueError(tr("Enter the JM number using digits, optionally preceded by JM."))
+            raise ValueError(tr("A JM number is digits only, such as 350234 or JM350234."))
         if listing.numbers and listing.numbers != {key}:
             numbers = ", ".join(sorted(listing.numbers))
             if not messagebox.askyesno(
                 tr("Verify screenshot"),
-                tr("OCR read {numbers}. Does this screenshot belong to {key}?", numbers=numbers, key=key),
+                tr("The screenshot shows {numbers}. Does it belong to {key}?", numbers=numbers, key=key),
                 parent=root,
             ):
                 return None
@@ -469,7 +508,7 @@ def review_ocr():
         return
 
     window = tk.Toplevel(root)
-    window.title(tr("Review OCR · {key}", key=key))
+    window.title(tr("Review recognition · {key}", key=key))
     window.geometry("720x480")
     window.minsize(630, 420)
     window.transient(root)
@@ -512,7 +551,7 @@ def review_ocr():
         ocr_reviews.pop(key, None)
         close()
         set_actions()
-        status.set(tr("Kept saved metadata for {key}", key=key))
+        status.set(tr("Kept the saved details of {key}", key=key))
 
     def commit():
         selected = {field: (entry.get().strip(), coverage_value(coverage.get()))
@@ -542,12 +581,12 @@ def review_ocr():
                             metadata["Tag coverage"] = coverage
                     save(key, metadata)
             if stale:
-                messagebox.showwarning(tr("Metadata changed"), tr("Open Review OCR again to see the latest values."),
+                messagebox.showwarning(tr("Details changed"), tr("Open Review recognition again to see the latest values."),
                                        parent=window)
                 close()
                 return
         except sqlite3.Error as error:
-            messagebox.showerror(tr("Could not save OCR changes"), str(error), parent=window)
+            messagebox.showerror(tr("Could not save the changes"), str(error), parent=window)
             return
         remaining = {field: candidate for field, candidate in candidates.items() if field not in selected}
         if remaining:
@@ -556,7 +595,7 @@ def review_ocr():
             ocr_reviews.pop(key, None)
         close()
         refresh()
-        status.set(tr("Updated OCR metadata for {key}", key=key))
+        status.set(tr("Updated the details of {key}", key=key))
 
     actions = ttk.Frame(window, padding=(12, 0, 12, 12))
     actions.pack(fill="x")
@@ -583,25 +622,25 @@ def recheck_screenshot():
             continue
     sources = [path for _, path in sorted(sources, reverse=True)]
     if not sources:
-        messagebox.showinfo(tr("No saved screenshot"), tr("Paste a listing screenshot to run OCR for this entry."),
+        messagebox.showinfo(tr("No saved screenshot"), tr("This comic has no saved screenshot yet. Copy its listing screenshot and click Recognize screenshot."),
                             parent=root)
         return
     screenshot = sources[0]
     if len(sources) > 1:
-        chosen = filedialog.askopenfilename(title=tr("Choose a saved listing screenshot"),
+        chosen = filedialog.askopenfilename(title=tr("Choose a saved screenshot"),
                                             initialdir=screenshot.parent, initialfile=screenshot.name,
-                                            filetypes=[(tr("Listing screenshots"), "listing-*")],
+                                            filetypes=[(tr("Screenshots"), "listing-*")],
                                             parent=root)
         if not chosen:
             return
         screenshot = Path(chosen)
         if screenshot not in sources:
-            messagebox.showinfo(tr("Choose a saved listing"), tr("Select a listing screenshot saved for this entry."),
+            messagebox.showinfo(tr("Choose a saved screenshot"), tr("Choose one of this comic's saved screenshots."),
                                 parent=root)
             return
     import_running = True
     set_actions()
-    status.set(tr("Rechecking screenshot for {key}…", key=key))
+    status.set(tr("Recognizing the screenshot of {key} again…", key=key))
     future = imports.submit(prepare_import, screenshot)
 
     def finish():
@@ -614,15 +653,15 @@ def recheck_screenshot():
             _, _, listing = future.result()
             if listing.numbers != {key} and not messagebox.askyesno(
                 tr("Verify screenshot"),
-                tr("OCR read {numbers}. Does this screenshot belong to {key}?",
+                tr("The screenshot shows {numbers}. Does it belong to {key}?",
                    numbers=", ".join(sorted(listing.numbers)) or tr("no JM number"), key=key), parent=root,
             ):
                 status.set(tr("Screenshot recheck canceled"))
                 return
             if listing.candidates:
                 queue_ocr_review(key, screenshot, listing.candidates)
-                status.set(tr("Screenshot checked for {key}", key=key) + " · "
-                           + (tr("OCR review available") if key in ocr_reviews else tr("metadata agrees")))
+                status.set(tr("Recognized the screenshot of {key} again", key=key) + " · "
+                           + (tr("recognition to review") if key in ocr_reviews else tr("details match")))
             else:
                 status.set(listing.warning or tr("No author or tag text found in the screenshot."))
         except (OSError, RuntimeError, ValueError) as error:
@@ -651,52 +690,86 @@ def paste_screenshot(event=None):
             hint = tr("Pasting screenshots on Linux needs wl-clipboard (Wayland) or xclip (X11). "
                       "Install one of them with your package manager.")
             if event is None:
-                messagebox.showinfo(tr("Paste screenshot"), hint, parent=root)
+                messagebox.showinfo(tr("Recognize screenshot"), hint, parent=root)
             else:
                 status.set(hint)
         elif event is None:
-            status.set(tr("Copy a screenshot to the clipboard, then paste it here."))
+            status.set(tr("Copy a listing screenshot first, then click Recognize screenshot."))
         return
     if import_running:
-        status.set(tr("JMFolio is importing. Paste again when it finishes."))
+        status.set(tr("JMFolio is importing. Try again when it finishes."))
         return "break"
     ingest([], picture=picture.convert("RGB"))
     return "break"
 
-def apply_import(path,prepared):
+def import_catalog_cover(key, illustration):
+    previous = current_cover(db, library, key)
+    with Image.open(BytesIO(illustration)) as image:
+        if previous:
+            old = previous.read_bytes()
+            if old == illustration or old == cover_jpeg(image):
+                return
+            picture = ImageOps.exif_transpose(image)
+            image = choose_crop(picture, (0, 0, *picture.size), replacing=key)
+            if image is None:
+                return
+        replace_cover_image(key, image, previous)
+
+def apply_import(path,prepared,confirmed=None):
+    """Write a prepared file into the library. confirmed is a JM number settled in the import preview."""
     extension=path.suffix.lower()
-    key=canon(path.stem)
+    key=confirmed or canon(path.stem)
     if extension==".xlsx":
         warnings=[]
         for key,data,illustration in prepared:
             with db:
                 save(key,{**book(key),**data})
-                if illustration:
-                    try:
-                        with Image.open(BytesIO(illustration)) as image:
-                            thumb(key,image)
-                    except (OSError,ValueError) as error:
-                        warnings.append(tr("{key} cover could not be imported: {error}",key=key,error=error))
+            if illustration:
+                try:
+                    import_catalog_cover(key, illustration)
+                except (OSError,ValueError) as error:
+                    warnings.append(tr("{key} cover could not be imported: {error}",key=key,error=error))
         return "\n".join(warnings)
     if extension in formats:
-        return "" if apply_screenshot(prepared, path=path) else None
+        return "" if apply_screenshot(prepared, path=path, confirmed=confirmed) else None
     if not key:
-        entry=ask_text(root,tr("Match archive"),tr("JM number for {name}",name=path.name))
+        entry=ask_text(root,tr("Confirm JM number"),tr("Which JM number is this ZIP?\n{name}",name=path.name))
         if entry is None:
             return None
         key=canon(entry)
         if not key:
-            raise ValueError(tr("Enter the JM number using digits, optionally preceded by JM."))
-    pages,fingerprint,cover=prepared
-    destination=directory(key)/(fingerprint+".zip")
-    if not destination.exists():
-        copy_atomic(path,destination)
-    with db:
-        save(key,book(key))
-        db.execute("INSERT INTO editions(id,hash,path,pages) VALUES(?,?,?,?) ON CONFLICT(id,hash) DO UPDATE SET path=excluded.path,pages=excluded.pages",
-                   (key,fingerprint,stored_path(library,destination),json.dumps(pages)))
-        if cover and not db.execute("SELECT cover FROM books WHERE id=?",(key,)).fetchone()[0]:
-            thumb(key,cover)
+            raise ValueError(tr("A JM number is digits only, such as 350234 or JM350234."))
+    pages, fingerprint, staged = stage_zip(path)
+    installed = None
+    try:
+        if (pages, fingerprint) != prepared:
+            raise ValueError(tr("This ZIP changed after preview. Close the preview and add the file again."))
+        try:
+            cover = page_image(staged, pages[0], (460, 460))
+        except (OSError, ValueError, zipfile.BadZipFile):
+            cover = None
+        known = edition_path(db, library, key, fingerprint)
+        destination = known or directory(key) / (fingerprint + ".zip")
+        if os.path.lexists(destination) and (not destination.is_file() or digest(destination) != fingerprint):
+            destination = free_path(destination.parent, destination.name)
+        with db:
+            save(key, book(key))
+            if not destination.is_file():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                staged.replace(destination)
+                installed = destination
+            db.execute("INSERT INTO editions(id,hash,path,pages) VALUES(?,?,?,?) ON CONFLICT(id,hash) DO UPDATE SET path=excluded.path,pages=excluded.pages",
+                       (key, fingerprint, stored_path(library, destination), json.dumps(pages)))
+            if known is None or installed is not None:
+                touch(key)
+            if cover and not db.execute("SELECT cover FROM books WHERE id=?", (key,)).fetchone()[0]:
+                thumb(key, cover)
+    except Exception:
+        if installed is not None:
+            installed.unlink(missing_ok=True)
+        raise
+    finally:
+        staged.unlink(missing_ok=True)
     return "" if cover is not None else tr("The first page did not decode. The other pages can still be opened.")
 
 def ingest(paths, picture=None):
@@ -724,12 +797,12 @@ def ingest(paths, picture=None):
                 if tree.exists(pasted_key):
                     tree.selection_set(pasted_key)
                     tree.see(pasted_key)
-                status.set(tr("Cataloged {key}", key=pasted_key)
-                           + (" · " + tr("OCR review available") if pasted_key in ocr_reviews else ""))
+                status.set(tr("Added {key}", key=pasted_key)
+                           + (" · " + tr("recognition to review") if pasted_key in ocr_reviews else ""))
             elif picture is not None:
                 status.set(tr("Screenshot import canceled") if not problems else tr("Screenshot could not be imported"))
             else:
-                status.set(tr("Processed {count} file(s) · {visible} visible entries",
+                status.set(tr("Processed {count} file(s) · {visible} comics shown",
                               count=completed, visible=len(tree.get_children())))
             if problems:
                 messagebox.showwarning(tr("Import report"), "\n".join(problems[:15]), parent=root)
@@ -759,58 +832,293 @@ def ingest(paths, picture=None):
         root.after(30, finish)
     advance()
 
-def discover():
-    win=tk.Toplevel(root); win.title(tr("Discover")); win.geometry("660x430")
-    ttk.Label(win,text=tr("Discover comics"),font=("Georgia",20)).pack(anchor="w",padx=14,pady=8)
-    ttk.Label(win,text=tr("Publisher feed: xkcd. Rank new strips by your own keywords.")).pack(anchor="w",padx=14)
-    prefs=library/"discovery.json"; cache=library/"discovery-cache.json"
-    try: config=json.loads(prefs.read_text(encoding="utf-8"))
-    except (OSError,ValueError): config={}
-    # The cadence is saved in English and shown in the interface language.
-    cadences=("Manual","Daily","Weekly")
-    saved_cadence=config.get("cadence","Manual")
-    terms=tk.StringVar(value=config.get("terms","")); cadence=tk.StringVar(value=tr(saved_cadence if saved_cadence in cadences else "Manual"))
-    def chosen_cadence():
-        return next((value for value in cadences if cadence.get()==tr(value)),"Manual")
-    frame=ttk.Frame(win,padding=12); frame.pack(fill="x")
-    ttk.Entry(frame,textvariable=terms).pack(side="left",expand=True,fill="x")
-    ttk.Combobox(frame,textvariable=cadence,values=[tr(value) for value in cadences],state="readonly",width=9).pack(side="left")
-    msg=tk.StringVar(); ttk.Label(win,textvariable=msg).pack(anchor="w",padx=12)
-    results=tk.Listbox(win); results.pack(fill="both",expand=True,padx=12,pady=6)
-    links=[]
-    def draw(items):
-        results.delete(0,"end"); links.clear()
-        words=[w.strip().casefold() for w in terms.get().split(",") if w.strip()]
-        def score(item):return sum(w in (item[0]+" "+item[2]).casefold() for w in words)
-        for title,url,description in sorted(items,key=score,reverse=True):
-            links.append(url); results.insert("end",title)
-    def fetch():
-        with urllib.request.urlopen("https://xkcd.com/rss.xml",timeout=12) as response:
-            feed=ET.fromstring(response.read(1024*1024))
-        return [(i.findtext("title",""),i.findtext("link",""),i.findtext("description","")) for i in feed.findall("./channel/item") if re.fullmatch(r"https://(?:www\.)?xkcd\.com/\d+/?",i.findtext("link",""))]
-    def update():
-        config.update(terms=terms.get(),cadence=chosen_cadence())
-        prefs.write_text(json.dumps(config),encoding="utf-8"); msg.set(tr("Fetching publisher feed…"))
-        f=pool.submit(fetch)
-        def receive():
-            if not win.winfo_exists():return
-            if not f.done():win.after(100,receive);return
-            try:
-                items=f.result(); cache.write_text(json.dumps(items),encoding="utf-8")
-                config["checked"]=datetime.date.today().toordinal(); prefs.write_text(json.dumps(config),encoding="utf-8")
-                draw(items);msg.set(tr("{count} recent strips · double-click to open",count=len(items)))
-            except Exception as e:msg.set(str(e))
-        receive()
-    results.bind("<Double-1>",lambda _:results.curselection() and webbrowser.open(links[results.curselection()[0]]))
-    ttk.Button(win,text=tr("Save preferences and check feed"),command=update).pack(pady=8)
-    if cache.exists():
-        try:draw(json.loads(cache.read_text(encoding="utf-8")))
-        except (OSError,ValueError):pass
-    if chosen_cadence()!="Manual" and datetime.date.today().toordinal()-config.get("checked",0)>=(7 if chosen_cadence()=="Weekly" else 1):update()
+def choose(parent=None):
+    paths=filedialog.askopenfilenames(parent=parent or root,filetypes=[(tr("Catalog files"),"*.zip *.xlsx *.png *.jpg *.jpeg *.webp"),(tr("All files"),"*.*")])
+    if paths:
+        preview.add(paths)
 
-def choose():
-    paths=filedialog.askopenfilenames(filetypes=[(tr("Catalog files"),"*.zip *.xlsx *.png *.jpg *.jpeg *.webp"),(tr("All files"),"*.*")])
-    ingest(map(Path,paths))
+def dropped_paths(items):
+    """The files of a drop. A folder brings the ZIPs and Excel catalogs directly inside it, but not its
+    pictures: a folder of extracted pages would otherwise be read as screenshots one by one."""
+    paths=[]
+    for item in map(Path,items):
+        inside=[]
+        if item.is_dir():
+            try:
+                inside=sorted((p for p in item.iterdir() if p.suffix.lower() in (".zip",".xlsx") and p.is_file()),
+                              key=lambda p:natural(p.name))
+            except OSError:
+                pass
+        paths.extend(inside or [item])
+    return paths
+
+def accept_drops(window):
+    """Files dropped anywhere on window go to the Import preview, unless a dialog is open or a library is opening."""
+    if not DROPS:
+        return
+    def allowed():
+        return not switch_pending and root.grab_current() is None
+    def drop(data):
+        if not allowed():
+            return "refuse_drop"
+        items=window.tk.splitlist(data)
+        # Return first: the program the files come from waits for the drop to finish.
+        root.after_idle(lambda:preview.add(dropped_paths(items)))
+        return "copy"
+    window.tk.call("tkdnd::drop_target","register",window._w,(DND_FILES,))
+    window.tk.call("bind",window._w,"<<DropPosition>>",window.register(lambda:"copy" if allowed() else "refuse_drop"))
+    window.tk.call("bind",window._w,"<<Drop:DND_Files>>",window.register(drop)+" %D")
+
+class ImportPreview:
+    """Files are read first and listed; only the rows the user checks are written to the library.
+
+    Reading never writes anything, so closing the preview before importing leaves the library as it was.
+    """
+    IMPORTABLE=formats|{".zip",".xlsx"}
+    # States a row can be checked in.
+    CHOOSABLE=("ready","in library")
+
+    def __init__(self):
+        self.window=None
+
+    def reset(self):
+        self.rows={}; self.order=[]; self.queue=[]; self.reading=None; self.batch=[]; self.importing=False
+
+    def build(self):
+        self.reset()
+        window=self.window=tk.Toplevel(root)
+        window.title(tr("Import preview")); window.geometry("860x420"); window.minsize(640,300)
+        window.transient(root)
+        window.protocol("WM_DELETE_WINDOW",self.close)
+        # Packed from the bottom first, so a short window shrinks the list and keeps the buttons.
+        actions=ttk.Frame(window,padding=(12,0,12,12)); actions.pack(side="bottom",fill="x")
+        frame=ttk.Frame(window,padding=12); frame.pack(fill="both",expand=True)
+        columns=("check","file","result","number","status")
+        self.table=ttk.Treeview(frame,columns=columns,show="headings",selectmode="browse")
+        for column,label,width in (("check","",34),("file",tr("File"),230),("result",tr("Recognized"),200),
+                                   ("number",tr("JM number"),100),("status",tr("Status"),260)):
+            self.table.heading(column,text=label)
+            self.table.column(column,width=width,minwidth=30,stretch=column in ("file","status"),
+                              anchor="center" if column=="check" else "w")
+        scrollbar=ttk.Scrollbar(frame,command=self.table.yview); self.table.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right",fill="y"); self.table.pack(fill="both",expand=True)
+        self.table.bind("<ButtonRelease-1>",self.clicked)
+        self.table.bind("<Double-1>",self.double_clicked)
+        self.table.bind("<space>",lambda _:self.toggle(self.table.focus()) or "break")
+        ttk.Button(actions,text=tr("Select all"),command=lambda:self.select_all(True)).pack(side="left")
+        ttk.Button(actions,text=tr("Select none"),command=lambda:self.select_all(False)).pack(side="left",padx=6)
+        ttk.Button(actions,text=tr("Add files…"),command=lambda:choose(window)).pack(side="left")
+        self.close_button=ttk.Button(actions,text=tr("Cancel"),command=self.close)
+        self.close_button.pack(side="right")
+        self.import_button=ttk.Button(actions,command=self.import_selected)
+        self.import_button.pack(side="right",padx=6)
+        self.update_buttons()
+        accept_drops(window)
+
+    def add(self,paths):
+        if self.window is None or not self.window.winfo_exists():
+            self.build()
+        known={row["path"] for row in self.rows.values()}
+        for path in map(Path,paths):
+            if path in known:
+                continue
+            known.add(path)
+            iid=f"row{len(self.order)}"
+            supported=path.suffix.lower() in self.IMPORTABLE and not path.is_dir()
+            self.rows[iid]={"path":path,"state":"reading" if supported else "unsupported","checked":False,
+                            "key":"","prepared":None,"result":"","detail":""}
+            self.order.append(iid)
+            self.table.insert("","end",iid=iid,values=self.values(iid))
+            if supported:
+                self.queue.append(iid)
+        self.read_next()
+        self.update_buttons()
+        self.window.deiconify(); self.window.lift()
+
+    def values(self,iid):
+        row=self.rows[iid]
+        texts={"reading":tr("Reading…"),"ready":tr("Ready to import"),
+               "needs number":tr("JM number needed: double-click to enter"),"in library":tr("Already in the library"),
+               "unsupported":tr("Unsupported format"),"waiting":tr("Waiting to import"),"importing":tr("Importing…"),
+               "skipped":tr("Skipped")}
+        state=row["state"]
+        if state=="damaged":
+            text=tr("Damaged file: {reason}",reason=row["detail"])
+        elif state=="failed":
+            text=tr("Import failed: {reason}",reason=row["detail"])
+        elif state=="imported":
+            text=tr("Imported · {note}",note=row["detail"]) if row["detail"] else tr("Imported")
+        elif state=="unsupported" and row["path"].is_dir():
+            text=tr("No ZIP or Excel catalog directly in this folder")
+        else:
+            text=texts[state]
+        check=("☑" if row["checked"] else "☐") if state in self.CHOOSABLE+("needs number",) else ""
+        return (check,row["path"].name,row["result"],row["key"] or "—",text)
+
+    def refresh_row(self,iid):
+        if self.table.exists(iid):
+            self.table.item(iid,values=self.values(iid))
+
+    def read_next(self):
+        if self.reading is not None or not self.queue:
+            return
+        iid=self.queue.pop(0)
+        self.reading=(iid,imports.submit(prepare_import,self.rows[iid]["path"]))
+        self.window.after(40,self.poll)
+
+    def poll(self):
+        if self.window is None or not self.window.winfo_exists() or self.reading is None:
+            return
+        iid,future=self.reading
+        if not future.done():
+            self.window.after(40,self.poll)
+            return
+        self.reading=None
+        self.analyzed(iid,future)
+        self.read_next()
+
+    def analyzed(self,iid,future):
+        row=self.rows[iid]
+        path=row["path"]
+        try:
+            prepared=future.result()
+        except Exception as error:
+            row.update(state="damaged",detail=str(error))
+        else:
+            row["prepared"]=prepared
+            extension=path.suffix.lower()
+            if extension==".xlsx":
+                row.update(result=tr("Excel · {count} rows",count=len(prepared)),state="ready",checked=True)
+            elif extension==".zip":
+                row["result"]=tr("ZIP · {pages} pages",pages=len(prepared[0]))
+                self.settle(iid,canon(path.stem))
+            else:
+                listing=prepared[2]
+                title=listing.fields.get("Clean title") or listing.fields.get("Listing title") or ""
+                row["result"]=tr("Screenshot · {title}",title=title) if title else tr("Screenshot")
+                named,detected=canon(path.stem),listing.key
+                if listing.warning or (named and detected and named!=detected):
+                    row.update(state="needs number",key=detected or named or "")
+                else:
+                    self.settle(iid,detected or named)
+        self.refresh_row(iid)
+        self.update_buttons()
+
+    def settle(self,iid,key):
+        """Use key for a row: ready to import, unless that ZIP is already this comic's edition."""
+        row=self.rows[iid]
+        if not key:
+            row.update(state="needs number",key="")
+            return
+        row["key"]=key
+        existing = edition_path(db, library, key, row["prepared"][1]) if row["path"].suffix.lower() == ".zip" else None
+        if existing is not None and existing.is_file():
+            row.update(state="in library",checked=False)
+        else:
+            row.update(state="ready",checked=True)
+
+    def clicked(self,event):
+        if self.table.identify_region(event.x,event.y)=="cell" and self.table.identify_column(event.x)=="#1":
+            self.toggle(self.table.identify_row(event.y))
+
+    def double_clicked(self,event):
+        iid=self.table.identify_row(event.y)
+        if iid and self.table.identify_column(event.x)!="#1" and self.rows[iid]["state"] in self.CHOOSABLE+("needs number",):
+            self.enter_number(iid)
+
+    def toggle(self,iid):
+        if not iid or iid not in self.rows or self.importing and iid in self.batch:
+            return
+        row=self.rows[iid]
+        if row["state"]=="needs number":
+            self.enter_number(iid)
+        elif row["state"] in self.CHOOSABLE:
+            row["checked"]=not row["checked"]
+            self.refresh_row(iid); self.update_buttons()
+
+    def enter_number(self,iid):
+        row=self.rows[iid]
+        if row["path"].suffix.lower()==".xlsx":
+            return
+        entry=ask_text(self.window,tr("Confirm JM number"),tr("Which JM number is this file?\n{name}",name=row["path"].name),
+                       row["key"])
+        if entry is None:
+            return
+        key=canon(entry)
+        if not key:
+            messagebox.showwarning(tr("Confirm JM number"),tr("A JM number is digits only, such as 350234 or JM350234."),
+                                   parent=self.window)
+            return
+        self.settle(iid,key)
+        self.refresh_row(iid); self.update_buttons()
+
+    def select_all(self,checked):
+        for iid,row in self.rows.items():
+            if row["state"] in self.CHOOSABLE:
+                row["checked"]=checked
+                self.refresh_row(iid)
+        self.update_buttons()
+
+    def chosen(self):
+        return [iid for iid in self.order if self.rows[iid]["checked"] and self.rows[iid]["state"] in self.CHOOSABLE]
+
+    def update_buttons(self):
+        if self.window is None or not self.window.winfo_exists():
+            return
+        count=len(self.chosen())
+        self.import_button.configure(text=tr("Import selected ({count})",count=count),
+                                     state="normal" if count and not self.importing and not switch_pending else "disabled")
+
+    def import_selected(self):
+        global import_running
+        if self.importing or import_running or switch_pending:
+            return
+        # The batch is fixed now; files added while it runs wait for the next confirmation.
+        self.batch=self.chosen()
+        if not self.batch:
+            return
+        for iid in self.batch:
+            self.rows[iid].update(state="waiting",checked=False)
+            self.refresh_row(iid)
+        self.importing=True; import_running=True; self.done=0
+        set_actions(); self.update_buttons()
+        self.window.after(30,self.import_next)
+
+    def import_next(self):
+        global import_running
+        if not self.batch:
+            self.importing=False; import_running=False
+            refresh(); set_actions(); self.update_buttons()
+            if self.window is not None and self.window.winfo_exists():
+                self.close_button.configure(text=tr("Close"))
+            status.set(tr("Imported {count} file(s)",count=self.done))
+            return
+        iid=self.batch.pop(0)
+        row=self.rows[iid]
+        row["state"]="importing"; self.refresh_row(iid); self.window.update_idletasks()
+        try:
+            note=apply_import(row["path"],row["prepared"],confirmed=row["key"] or None)
+        except Exception as error:
+            row.update(state="failed",detail=str(error))
+        else:
+            if note is None:
+                row.update(state="skipped")
+            else:
+                row.update(state="imported",detail=note)
+                self.done+=1
+        self.refresh_row(iid)
+        self.window.after(30,self.import_next)
+
+    def close(self):
+        if self.importing:
+            messagebox.showinfo(tr("Import in progress"),tr("Importing. Try again when it finishes."),parent=self.window)
+            return
+        if self.reading is not None:
+            self.reading[1].cancel()
+        self.window.destroy()
+        self.window=None
+
+preview=ImportPreview()
 def export():
     name=filedialog.asksaveasfilename(defaultextension=".xlsx",initialfile=tr("Comic catalog.xlsx"))
     if not name: return
@@ -852,19 +1160,40 @@ def current():
 def refresh(*_):
     old=current(); tree.delete(*tree.get_children())
     q=query.get().strip().casefold()
-    for key,m,count in db.execute("SELECT b.id,b.meta,count(e.hash) FROM books b LEFT JOIN editions e ON b.id=e.id GROUP BY b.id ORDER BY b.id"):
+    sort_data.clear()
+    for key,m,count,rowid,added,updated,read_at in db.execute(
+            "SELECT b.id,b.meta,count(e.hash),b.rowid,b.added,b.updated,max(e.read_at) FROM books b "
+            "LEFT JOIN editions e ON b.id=e.id GROUP BY b.id ORDER BY b.id"):
         data=json.loads(m)
         if q not in (key+" "+" ".join(map(str,data.values()))).casefold(): continue
-        tree.insert("","end",iid=key,values=(key,data.get("Clean title") or key,data.get("Author",""),tr("Ready") if count else tr("Cataloged")))
+        tree.insert("","end",iid=key,values=(key,data.get("Clean title") or key,data.get("Author",""),tr("Ready") if count else tr("No file")))
+        sort_data[key]={"added":added,"updated":updated,"read":read_at,"rowid":rowid}
     if old and tree.exists(old): tree.selection_set(old)
     sort_catalog()
-    status.set(tr("{count} entries · {library}",count=len(tree.get_children()),library=library)); detail()
+    status.set(tr("Library “{name}” · {count} comics",name=library.name,count=len(tree.get_children()))); detail()
+    show_empty_state()
+def show_empty_state():
+    """Say what to do when the list is empty, either because the library is or because of the search."""
+    if tree.get_children():
+        empty_label.place_forget()
+        return
+    text=query.get().strip()
+    if text:
+        message=tr("Nothing in your library matches “{text}”.",text=text)
+    elif DROPS:
+        message=tr("Your library is empty. Drag ZIPs, an Excel catalog or listing screenshots here, or click Import files….")
+    else:
+        message=tr("Your library is empty. Click Import files… to add ZIPs, an Excel catalog or listing screenshots.")
+    empty_label.configure(text=message)
+    empty_label.place(in_=tree,relx=0.5,rely=0.4,anchor="center")
 def detail(*_):
     key=current()
     cover_label.config(image="",text=""); cover_label.image=None
     details.set("")
     set_actions()
-    if not key: return
+    if not key:
+        details.set(tr("Select a comic to see its details"))
+        return
     m=book(key); row=db.execute("SELECT cover FROM books WHERE id=?",(key,)).fetchone()
     if row and row[0] and library_file(library,row[0]).is_file():
         try:
@@ -872,15 +1201,25 @@ def detail(*_):
                 im.thumbnail((210,220)); photo=ImageTk.PhotoImage(im)
             cover_label.config(image=photo); cover_label.image=photo
         except (OSError,ValueError):
-            cover_label.config(text=tr("Thumbnail unavailable"))
+            cover_label.config(text=tr("Cover unavailable"))
     listed=m.get("Pages","")
     ep=db.execute("SELECT pages FROM editions WHERE id=? ORDER BY rowid DESC LIMIT 1",(key,)).fetchone()
-    if ep and str(listed).isdigit() and int(listed)!=len(json.loads(ep[0])):m["Pages"]=tr("{listed} listed · {archived} in archive",listed=listed,archived=len(json.loads(ep[0])))
-    details.set("\n\n".join(f"{field_name(k)}\n{m[k]}" for k in ("Clean title","Author","Tags","Pages","Work / series") if m.get(k)))
+    if ep and str(listed).isdigit() and int(listed)!=len(json.loads(ep[0])):m["Pages"]=tr("{listed} listed · {archived} in the ZIP",listed=listed,archived=len(json.loads(ep[0])))
+    text="\n\n".join(f"{field_name(k)}\n{m[k]}" for k in ("Clean title","Author","Tags","Pages","Work / series") if m.get(k))
+    added,updated,read_at=db.execute("SELECT b.added,b.updated,max(e.read_at) FROM books b LEFT JOIN editions e ON b.id=e.id "
+                                     "WHERE b.id=? GROUP BY b.id",(key,)).fetchone()
+    dates=[]
+    if added: dates.append(tr("Added on {date}",date=local_date(added)))
+    if updated: dates.append(tr("Updated on {date}",date=local_date(updated)))
+    if read_at: dates.append(tr("Last read on {date}",date=local_date(read_at)))
+    details.set("\n\n".join(part for part in (text,"\n".join(dates)) if part))
+def local_date(stamp):
+    """A stored UTC time as a date in the computer's time zone."""
+    return datetime.datetime.fromisoformat(stamp).astimezone().strftime("%Y-%m-%d")
 def edit():
     key=current()
     if not key: return
-    m=book(key); window=tk.Toplevel(root); window.title(tr("Edit {key}",key=key)); fields={}
+    m=book(key); window=tk.Toplevel(root); window.title(tr("Edit details · {key}",key=key)); fields={}
     for i,k in enumerate(x for x in HEAD if x not in ("Cover","JM number")):
         ttk.Label(window,text=field_name(k)).grid(row=i,column=0,sticky="w",padx=10,pady=3)
         value=m.get(k,"")
@@ -893,84 +1232,469 @@ def edit():
     window.transient(root); window.grab_set()
     window.bind("<Escape>",lambda _:window.destroy())
 
-def move_entry_to_trash(key):
-    row = db.execute("SELECT meta,cover FROM books WHERE id=?", (key,)).fetchone()
-    if row is None:
-        return
-    editions = db.execute("SELECT hash,path,pages,position FROM editions WHERE id=?", (key,)).fetchall()
-    backup = {
-        "id": key,
-        "metadata": json.loads(row[0]),
-        "cover": row[1],
-        "editions": [dict(hash=h, path=p, pages=json.loads(pages), position=pos)
-                     for h, p, pages, pos in editions],
-    }
-    source = books / key
-    trash = library / "Recently Deleted"
-    trash.mkdir(exist_ok=True)
-    destination = Path(tempfile.mkdtemp(prefix=f"{key}-", dir=trash))
-    manifest = destination / "entry.json"
-    moved = False
-    try:
-        with db:
-            manifest.write_text(json.dumps(backup, ensure_ascii=False, indent=2), encoding="utf-8")
-            if source.exists():
-                source.rename(destination / key)
-                moved = True
-            db.execute("DELETE FROM editions WHERE id=?", (key,))
-            db.execute("DELETE FROM books WHERE id=?", (key,))
-    except (OSError, sqlite3.Error):
-        # A failed catalog write rolls back the rows. Put the files back as well.
-        if moved:
-            try:
-                (destination / key).rename(source)
-            except OSError as error:
-                raise OSError(tr("JMFolio kept the catalog entry. Its files are in {path}.", path=destination)) from error
-        manifest.unlink(missing_ok=True)
-        destination.rmdir()
-        raise
-    ocr_reviews.pop(key, None)
-
 def delete_entry(event=None):
     key = current()
-    if not key or import_running or root.grab_current() is not None:
+    if not key or import_running or switch_pending or root.grab_current() is not None:
         return "break"
     if any(entry == key for entry, _ in readers):
-        messagebox.showinfo(tr("Entry is open"), tr("Close its reader window before deleting the entry."), parent=root)
+        messagebox.showinfo(tr("Comic is open"), tr("Close its reader window before moving it to Recently Deleted."),
+                            parent=root)
         return "break"
     title = book(key).get("Clean title") or key
     label = key if title == key else f"{key} · {title}"
     if not messagebox.askyesno(
-        tr("Delete entry"),
-        tr("Remove {entry} from the catalog?\n\n"
-           "JMFolio will move its metadata and library files to Recently Deleted.", entry=label),
+        tr("Move to Recently Deleted"),
+        tr("Move {name} to Recently Deleted?\n\nYou can restore it later from Library → Recently Deleted.", name=label),
         parent=root,
         default="no",
     ):
         return "break"
     try:
-        move_entry_to_trash(key)
-    except (OSError, sqlite3.Error) as error:
-        messagebox.showerror(tr("Could not delete entry"), str(error), parent=root)
+        trash_comic(db, library, key)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        messagebox.showerror(tr("Could not move to Recently Deleted"), str(error), parent=root)
         return "break"
+    ocr_reviews.pop(key, None)
     refresh()
-    status.set(tr("Deleted {key} · files and metadata are in Recently Deleted", key=key))
+    status.set(tr("Moved {name} to Recently Deleted", name=label))
     return "break"
+
+
+def recently_deleted():
+    """What was moved to Recently Deleted, with a way to put it back."""
+    if import_running or switch_pending or root.grab_current() is not None:
+        return
+    window = tk.Toplevel(root)
+    window.title(tr("Recently Deleted"))
+    window.geometry("720x400")
+    window.minsize(520, 280)
+    window.transient(root)
+    actions = ttk.Frame(window, padding=(12, 0, 12, 12))
+    actions.pack(side="bottom", fill="x")
+    frame = ttk.Frame(window, padding=(12, 12, 12, 8))
+    frame.pack(fill="both", expand=True)
+    table = ttk.Treeview(frame, columns=("item", "kind", "deleted"), show="headings", selectmode="extended")
+    for column, label, width in (("item", tr("Item"), 400), ("kind", tr("Kind"), 110), ("deleted", tr("Deleted on"), 120)):
+        table.heading(column, text=label)
+        table.column(column, width=width, minwidth=80, stretch=column == "item")
+    scrollbar = ttk.Scrollbar(frame, command=table.yview)
+    table.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    table.pack(fill="both", expand=True)
+    empty = ttk.Label(frame, text=tr("Recently Deleted is empty."), style="Empty.TLabel", padding=12)
+    kinds = {"comic": tr("Comic"), "edition": tr("Edition"), "cover": tr("Cover"), "screenshot": tr("Screenshot")}
+    items = {}
+
+    def describe(item):
+        if item["kind"] == "comic":
+            return f"{item['id']} · {item['title']}" if item["title"] else item["id"]
+        return f"{item['id']} · {item['name']}"
+
+    def fill():
+        table.delete(*table.get_children())
+        items.clear()
+        for number, item in enumerate(trash_items(library)):
+            items[f"item{number}"] = item
+            table.insert("", "end", iid=f"item{number}",
+                         values=(describe(item), kinds[item["kind"]], local_date(item["deleted"])))
+        if items:
+            empty.place_forget()
+        else:
+            empty.place(in_=table, relx=0.5, rely=0.4, anchor="center")
+        update()
+
+    def update(*_):
+        restore_button.configure(state="normal" if table.selection() else "disabled")
+
+    def put_back():
+        # Comics first, so a file restored with its comic goes into the comic with its details.
+        chosen = sorted((items[iid] for iid in table.selection()), key=lambda item: item["kind"] != "comic")
+        restored = []
+        for item in chosen:
+            try:
+                restored.append(restore(db, library, item["path"]))
+            except (OSError, ValueError, sqlite3.Error) as error:
+                messagebox.showerror(tr("Could not restore"), f"{describe(item)}\n\n{error}", parent=window)
+                break
+        fill()
+        refresh()
+        if restored:
+            if tree.exists(restored[0]):
+                tree.selection_set(restored[0])
+                tree.see(restored[0])
+            status.set(tr("Restored {name}", name=describe(chosen[0])) if len(restored) == 1
+                       else tr("Restored {count} items", count=len(restored)))
+
+    def show():
+        chosen = table.selection()
+        if len(chosen) == 1:
+            reveal(items[chosen[0]]["path"])
+        else:
+            (library / TRASH).mkdir(exist_ok=True)
+            open_folder(library / TRASH)
+
+    restore_button = ttk.Button(actions, text=tr("Restore"), command=put_back)
+    restore_button.pack(side="left")
+    Tooltip(restore_button, lambda: "" if table.selection() else tr("Select what to restore first"))
+    ttk.Button(actions, text=tr("Show in folder"), command=show).pack(side="left", padx=6)
+    ttk.Button(actions, text=tr("Close"), command=window.destroy).pack(side="right")
+    table.bind("<<TreeviewSelect>>", update)
+    window.bind("<Escape>", lambda _: window.destroy())
+    fill()
+    try:
+        window.grab_set()
+    except tk.TclError:
+        pass
+
+
+def reveal(path):
+    """Open the folder that holds path, with path selected where the file manager can do that."""
+    try:
+        if os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", str(path)])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path.parent)])
+    except OSError as error:
+        messagebox.showerror(tr("Could not open folder"), str(error), parent=root)
+
+
+def file_facts(path):
+    """A file's size for people, such as 12.4 MB, and the day it last changed."""
+    try:
+        info = path.stat()
+    except OSError:
+        return "", ""
+    size, unit = info.st_size, "B"
+    for larger in ("KB", "MB", "GB"):
+        if size < 1024:
+            break
+        size, unit = size / 1024, larger
+    return (f"{size} B" if unit == "B" else f"{size:.1f} {unit}",
+            datetime.datetime.fromtimestamp(info.st_mtime).strftime("%Y-%m-%d"))
+
+
+def forget_review(key, screenshot):
+    """Drop a pending recognition review whose screenshot left the comic."""
+    if ocr_reviews.get(key, (None,))[0] == screenshot:
+        ocr_reviews.pop(key)
+
+
+def cover_from(key, kind, path):
+    """Give key a cover from a file moved into it, as importing the file would have, unless it has one."""
+    if current_cover(db, library, key) is not None:
+        return
+    try:
+        if kind == "edition":
+            image = page_image(path, index_zip(path)[0], (460, 460))
+        else:
+            with Image.open(path) as source:
+                picture = ImageOps.exif_transpose(source).convert("RGB")
+            bounds = cover_bounds(picture)
+            if not bounds:
+                return
+            image = picture.crop(bounds)
+        with db:
+            thumb(key, image)
+    except (OSError, ValueError, zipfile.BadZipFile, sqlite3.Error):
+        pass  # The comic stays without a cover; Replace… in Manage files can add one.
+
+
+def stage_zip(path):
+    """Copy and hash a ZIP, then index the same bytes that will go into the library."""
+    fingerprint = hashlib.sha256()
+    staged = tempfile.NamedTemporaryFile(dir=temp_dir, delete=False)
+    try:
+        with staged, path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1048576), b""):
+                fingerprint.update(chunk)
+                staged.write(chunk)
+        pages = index_zip(staged.name)
+    except BaseException:
+        Path(staged.name).unlink(missing_ok=True)
+        raise
+    return pages, fingerprint.hexdigest(), Path(staged.name)
+
+
+def manage_files():
+    """The comic's editions, cover and screenshots, and what can be done with each."""
+    key = current()
+    if not key or import_running or switch_pending or root.grab_current() is not None:
+        return
+    if any(entry == key for entry, _ in readers):
+        messagebox.showinfo(tr("Comic is open"), tr("Close the reader of {key} first, then manage its files.", key=key),
+                            parent=root)
+        return
+    window = tk.Toplevel(root)
+    window.title(tr("Manage files · {key}", key=key))
+    window.geometry("800x440")
+    window.minsize(680, 320)
+    window.transient(root)
+    working = False
+    # Packed from the bottom first, so a small window shrinks the list and keeps the buttons.
+    actions = ttk.Frame(window, padding=(12, 0, 12, 12))
+    actions.pack(side="bottom", fill="x")
+    note = tk.StringVar(master=window)
+    ttk.Label(window, textvariable=note, padding=(12, 2)).pack(side="bottom", fill="x")
+    frame = ttk.Frame(window, padding=(12, 12, 12, 4))
+    frame.pack(fill="both", expand=True)
+    table = ttk.Treeview(frame, columns=("details", "date"), selectmode="browse")
+    for column, label, width in (("#0", tr("File"), 340), ("details", tr("Details"), 250), ("date", tr("Modified"), 110)):
+        table.heading(column, text=label)
+        table.column(column, width=width, minwidth=90, stretch=column != "date")
+    scrollbar = ttk.Scrollbar(frame, command=table.yview)
+    table.configure(yscrollcommand=scrollbar.set)
+    scrollbar.pack(side="right", fill="y")
+    table.pack(fill="both", expand=True)
+
+    def selected():
+        """("edition", fingerprint), ("cover", ""), ("cover", "none") without one, ("screenshot", name) or (None, "")."""
+        kind, _, name = next(iter(table.selection()), "").partition(":")
+        return (kind, name) if kind in ("edition", "cover", "screenshot") else (None, "")
+
+    def path_of(kind, name):
+        if kind == "edition":
+            return edition_path(db, library, key, name)
+        if kind == "cover":
+            return current_cover(db, library, key)
+        return books / key / name if kind == "screenshot" else None
+
+    def describe(kind, name):
+        path = path_of(kind, name)
+        return tr("the cover") if kind == "cover" else path.name if path else name
+
+    def fill(select=None):
+        table.delete(*table.get_children())
+        editions = db.execute("SELECT hash,path,pages FROM editions WHERE id=? ORDER BY rowid", (key,)).fetchall()
+        table.insert("", "end", iid="editions", text=tr("Editions ({count})", count=len(editions)), open=True)
+        for fingerprint, stored, pages in editions:
+            path = library_file(library, stored)
+            size, day = file_facts(path)
+            details = tr("{pages} pages · {size}", pages=len(json.loads(pages)), size=size) if path.is_file() else tr("ZIP missing")
+            table.insert("editions", "end", iid="edition:" + fingerprint, text=path.name, values=(details, day))
+        table.insert("", "end", iid="covers", text=tr("Cover"), open=True)
+        cover = current_cover(db, library, key)
+        if cover is None:
+            table.insert("covers", "end", iid="cover:none", text=tr("No cover yet"), values=("", ""))
+        else:
+            table.insert("covers", "end", iid="cover:", text=cover.name, values=file_facts(cover))
+        home = books / key
+        shots = sorted(path for path in home.glob(SCREENSHOT + "*")
+                       if path.suffix.lower() in formats and path.is_file()) if home.is_dir() else []
+        table.insert("", "end", iid="screenshots", text=tr("Screenshots ({count})", count=len(shots)), open=True)
+        for path in shots:
+            table.insert("screenshots", "end", iid="screenshot:" + path.name, text=path.name, values=file_facts(path))
+        if select and table.exists(select):
+            table.selection_set(select)
+            table.focus(select)
+            table.see(select)
+        update()
+
+    def reason(action):
+        """Why action can't be used on the selected file now; empty when it can."""
+        if working:
+            return tr("Reading the new ZIP. Please wait.")
+        kind, name = selected()
+        if kind is None:
+            return "" if action == "show" else tr("Select a file first")
+        path = path_of(kind, name)
+        missing = kind == "edition" and (path is None or not path.is_file())
+        if action == "rename" and kind != "edition":
+            return tr("Only an edition's ZIP can be renamed")
+        if action == "move" and kind == "cover":
+            return tr("A cover stays with its comic. Use Replace… to change it.")
+        if action in ("rename", "move") and missing:
+            return tr("The ZIP is missing. Import the same ZIP again to restore it.")
+        if action == "replace" and kind == "screenshot":
+            return tr("To use another screenshot, copy it and click Recognize screenshot")
+        if action == "trash" and name == "none":
+            return tr("This comic has no cover")
+        return ""
+
+    def update(*_):
+        for action, button in buttons.items():
+            button.configure(state="disabled" if reason(action) else "normal")
+
+    def regrab():
+        # A text dialog takes the grab while it is open.
+        try:
+            window.grab_set()
+        except tk.TclError:
+            pass
+
+    def finish(message, select=None):
+        fill(select)
+        refresh()
+        note.set(message)
+        status.set(message)
+
+    def failed(title, error):
+        messagebox.showerror(title, str(error), parent=window)
+        fill()
+        refresh()
+
+    def rename():
+        _, fingerprint = selected()
+        path = path_of("edition", fingerprint)
+        text = ask_text(window, tr("Rename edition"), tr("New name for {name}:", name=path.name), path.stem)
+        regrab()
+        if text is None:
+            return
+        try:
+            target = rename_edition(db, library, key, fingerprint, text)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            return failed(tr("Could not rename"), error)
+        finish(tr("Renamed to {name}", name=target.name), "edition:" + fingerprint)
+
+    def move():
+        kind, name = selected()
+        label, old = describe(kind, name), path_of(kind, name)
+        text = ask_text(window, tr("Move to another comic"), tr("Move {name} to which JM number?", name=label))
+        regrab()
+        if text is None:
+            return
+        target = canon(text)
+        if not target:
+            messagebox.showwarning(tr("Move to another comic"), tr("A JM number is digits only, such as 350234 or JM350234."),
+                                   parent=window)
+            return
+        if target == key:
+            return
+        if not db.execute("SELECT 1 FROM books WHERE id=?", (target,)).fetchone() and not messagebox.askyesno(
+                tr("Move to another comic"), tr("{key} is not in your library yet. Add it and move the file there?", key=target),
+                parent=window):
+            return
+        try:
+            destination = move_to_comic(db, library, key, target, **{"fingerprint" if kind == "edition" else "screenshot": name})
+        except (OSError, ValueError, sqlite3.Error) as error:
+            return failed(tr("Could not move the file"), error)
+        if kind == "screenshot":
+            forget_review(key, old)
+        cover_from(target, kind, destination)
+        finish(tr("Moved {name} to {key}", name=label, key=target))
+
+    def replace():
+        kind, name = selected()
+        if kind == "cover":
+            replace_cover()
+        else:
+            replace_zip(name)
+
+    def replace_cover():
+        chosen = filedialog.askopenfilename(parent=window, title=tr("Choose a cover image"),
+                                            filetypes=[(tr("Images"), "*.png *.jpg *.jpeg *.webp *.gif")])
+        regrab()
+        if not chosen:
+            return
+        try:
+            with Image.open(chosen) as source:
+                picture = ImageOps.exif_transpose(source).convert("RGB")
+        except (OSError, ValueError, Image.DecompressionBombError) as error:
+            return failed(tr("Could not use this image"), error)
+        previous = current_cover(db, library, key)
+        try:
+            replace_cover_image(key, picture, previous)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            return failed(tr("Could not replace the cover"), error)
+        finish(tr("Replaced the cover. The old one is in Recently Deleted.") if previous else tr("Added a cover"), "cover:")
+
+    def replace_zip(fingerprint):
+        nonlocal working
+        chosen = filedialog.askopenfilename(parent=window, title=tr("Choose the new ZIP"), filetypes=[("ZIP", "*.zip")])
+        regrab()
+        if not chosen:
+            return
+        working = True
+        update()
+        note.set(tr("Reading {name}…", name=Path(chosen).name))
+        future = imports.submit(stage_zip, Path(chosen))
+
+        def staged():
+            nonlocal working
+            if not future.done():
+                window.after(60, staged)
+                return
+            working = False
+            note.set("")
+            try:
+                pages, new_fingerprint, copy = future.result()
+            except (OSError, ValueError, zipfile.BadZipFile) as error:
+                return failed(tr("Could not use this ZIP"), error)
+            try:
+                replace_edition(db, library, key, fingerprint, copy, new_fingerprint, pages)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                copy.unlink(missing_ok=True)
+                return failed(tr("Could not replace the edition"), error)
+            finish(tr("Replaced the edition. The old ZIP is in Recently Deleted."), "edition:" + new_fingerprint)
+
+        window.after(60, staged)
+
+    def discard():
+        kind, name = selected()
+        label, old = describe(kind, name), path_of(kind, name)
+        if not messagebox.askyesno(tr("Move to Recently Deleted"),
+                                   tr("Move {name} to Recently Deleted?\n\nYou can restore it later from Library → Recently Deleted.",
+                                      name=label), parent=window, default="no"):
+            return
+        try:
+            if kind == "edition":
+                trash_file(db, library, key, fingerprint=name)
+            elif kind == "cover":
+                trash_file(db, library, key, cover=True)
+            else:
+                trash_file(db, library, key, screenshot=name)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            return failed(tr("Could not move to Recently Deleted"), error)
+        if kind == "screenshot":
+            forget_review(key, old)
+        finish(tr("Moved {name} to Recently Deleted", name=label))
+
+    def show():
+        kind, name = selected()
+        path = path_of(kind, name)
+        if path is not None and path.is_file():
+            reveal(path)
+        else:
+            open_folder(directory(key))
+
+    def close():
+        if not working:
+            window.destroy()
+
+    buttons = {"rename": ttk.Button(actions, text=tr("Rename…"), command=rename),
+               "move": ttk.Button(actions, text=tr("Move…"), command=move),
+               "replace": ttk.Button(actions, text=tr("Replace…"), command=replace),
+               "trash": ttk.Button(actions, text=tr("Move to Recently Deleted"), command=discard),
+               "show": ttk.Button(actions, text=tr("Show in folder"), command=show)}
+    for action, button in buttons.items():
+        button.pack(side="left", padx=(0, 6))
+        Tooltip(button, lambda action=action: reason(action))
+    ttk.Button(actions, text=tr("Close"), command=close).pack(side="right")
+    table.bind("<<TreeviewSelect>>", update)
+    table.bind("<Delete>", lambda _: None if reason("trash") else discard())
+    window.bind("<Escape>", lambda _: close())
+    window.protocol("WM_DELETE_WINDOW", close)
+    fill()
+    regrab()
 
 def read():
     key=current()
     if not key or import_running:return
     editions=db.execute("SELECT hash,path,pages,position FROM editions WHERE id=? ORDER BY rowid DESC",(key,)).fetchall()
-    if not editions: messagebox.showinfo(tr("Catalog only"),tr("Import the matching numeric ZIP to read."),parent=root); return
+    if not editions:
+        messagebox.showinfo(tr("No ZIP yet"),tr("There is no ZIP for this comic yet. Drag its ZIP into the window, or add it with Import files….")
+                            if DROPS else tr("There is no ZIP for this comic yet. Add it with Import files…."),parent=root)
+        return
     idx=1
     if len(editions)>1:
-        choices="\n".join(tr("{number}. {edition} · {pages} pages",number=i+1,edition=h[:12],pages=len(json.loads(pg))) for i,(h,_,pg,_) in enumerate(editions))
+        choices="\n".join(tr("{number}. {edition} · {pages} pages",number=i+1,edition=edition_label(p,h),pages=len(json.loads(pg))) for i,(h,p,pg,_) in enumerate(editions))
         idx=ask_number(root,tr("Choose edition"),choices,1,len(editions))
         if not idx:return
     fingerprint,path,names,pos=editions[idx-1]
     path=library_file(library,path)
     if not path.is_file():
-        messagebox.showerror(tr("Archive missing"),tr("Reimport the same ZIP to restore this edition and its reading position."),parent=root)
+        messagebox.showerror(tr("ZIP not found"),tr("This edition's ZIP is missing; it may have been moved or deleted. Import the same ZIP again to restore it. Your reading position is kept."),parent=root)
         return
     edition=(key,fingerprint)
     if edition in readers:
@@ -989,7 +1713,7 @@ def read():
     palette=ttk.Style(win)
     palette.configure("Reader.TFrame",background="#f3f3ef")
     palette.configure("Reader.TLabel",background="#f3f3ef",foreground="#343e3a")
-    palette.configure("ReaderCount.TLabel",background="#dbeae3",foreground="#224f40",padding=(9,4))
+    palette.configure("ReaderHint.TLabel",background="#f3f3ef",foreground="#a13a2b")
     palette.configure("Reader.TRadiobutton",background="#f3f3ef",foreground="#293d34",padding=3)
     palette.configure("Reader.TButton",padding=(9,4))
     bar=ttk.Frame(win,style="Reader.TFrame",padding=(12,7)); bar.pack(fill="x")
@@ -1001,7 +1725,6 @@ def read():
     frame.columnconfigure(0,weight=1)
     viewport=tk.Canvas(frame,bg="#151b1b",highlightthickness=0,yscrollincrement=1)
     viewport.grid(row=0,column=0,sticky="nsew")
-    counter=tk.StringVar(master=win)
     mode=tk.StringVar(master=win,value="single")
     active={}
     render_job=None
@@ -1021,13 +1744,28 @@ def read():
         if pos == saved_pos:
             return
         with db:
-            db.execute("UPDATE editions SET position=? WHERE id=? AND hash=?",(pos,key,fingerprint))
+            db.execute("UPDATE editions SET position=?, read_at=? WHERE id=? AND hash=?",(pos,timestamp(),key,fingerprint))
         saved_pos=pos
+        if key in sort_data:
+            sort_data[key]["read"] = db.execute("SELECT max(read_at) FROM editions WHERE id=?", (key,)).fetchone()[0]
+            if sort_column == "read":
+                sort_catalog()
+
+    def typing_page():
+        try:
+            return win.focus_get() is page_entry
+        except (KeyError,tk.TclError):
+            return False
 
     def update_controls():
-        counter.set(f"{pos+1} / {len(names)}")
-        previous.configure(state="normal" if pos else "disabled")
-        following.configure(state="normal" if pos+1<len(names) else "disabled")
+        # Leave the page box alone while the user is typing a page number into it.
+        if not typing_page():
+            page_entry.delete(0,"end")
+            page_entry.insert(0,str(pos+1))
+        for button in (first_button,previous):
+            button.configure(state="normal" if pos else "disabled")
+        for button in (following,last_button):
+            button.configure(state="normal" if pos+1<len(names) else "disabled")
 
     def continuous_position(page):
         nonlocal pos
@@ -1093,6 +1831,7 @@ def read():
             win.after_cancel(poll_job)
             poll_job=None
         pos=number
+        save_position()
         size=(max(viewport.winfo_width()-12,1),max(viewport.winfo_height()-12,1))
         if min(size)<10:
             return
@@ -1126,7 +1865,6 @@ def read():
                 viewport.create_image(width//2,height//2,image=photo)
                 viewport.xview_moveto(max(0,(width-viewport.winfo_width())/(2*width)))
                 viewport.yview_moveto(0)
-                save_position()
             except Exception as error:
                 viewport.create_text(*center,text=tr("Page could not open\n{error}",error=error),fill="#f2e3e3",width=max(size[0]-40,100))
         display()
@@ -1173,6 +1911,8 @@ def read():
         stop_single()
         readers.pop(edition,None)
         win.destroy()
+        if current() == key:
+            detail()
     # Lets a restart close the reader the same way, saving the last position.
     win.close_reader=close
     def turn(amount):
@@ -1271,19 +2011,47 @@ def read():
             show(len(names)-1)
         return "break"
 
+    def go_to_typed_page(_=None):
+        text=page_entry.get().strip()
+        if not text.isdigit() or not 1<=int(text)<=len(names):
+            # Say what is valid and stay on the page being read.
+            page_hint.configure(text=tr("Enter a page from 1 to {total}",total=len(names)))
+            win.after(3000,lambda:page_hint.winfo_exists() and page_hint.configure(text=""))
+            page_entry.selection_range(0,"end")
+            return "break"
+        page_hint.configure(text="")
+        viewport.focus_set()
+        show(int(text)-1)
+        return "break"
+
+    def restore_page(_=None):
+        page_entry.delete(0,"end")
+        page_entry.insert(0,str(pos+1))
+
+    def leave_page_box(_=None):
+        restore_page()
+        viewport.focus_set()
+        return "break"
+
+    first_button=ttk.Button(bar,text=tr("First"),command=lambda:show(0))
     previous=ttk.Button(bar,text=tr("Previous"),command=lambda:turn(-1))
+    page_entry=ttk.Entry(bar,width=5,justify="center")
+    total_label=ttk.Label(bar,style="Reader.TLabel",text=f"/ {len(names)}")
     following=ttk.Button(bar,text=tr("Next"),command=lambda:turn(1))
-    previous.pack(side="left",padx=3)
-    following.pack(side="left",padx=3)
-    def jump():
-        number=ask_number(win,tr("Go to page"),tr("Page number"),1,len(names),pos+1)
-        if number is not None:
-            show(number-1)
-    ttk.Button(bar,text=tr("Go to page"),command=jump).pack(side="left",padx=3)
-    ttk.Label(bar,textvariable=counter,style="ReaderCount.TLabel").pack(side="right",padx=12)
+    # In continuous reading this goes to the top of the last page, so a long page is read from its start.
+    last_button=ttk.Button(bar,text=tr("Last"),command=lambda:show(len(names)-1))
+    for widget in (first_button,previous,page_entry,total_label,following,last_button):
+        widget.pack(side="left",padx=3)
+    page_hint=ttk.Label(bar,style="ReaderHint.TLabel")
+    page_hint.pack(side="left",padx=6)
+    for key_event in ("<Return>","<KP_Enter>"):
+        page_entry.bind(key_event,go_to_typed_page)
+    page_entry.bind("<Escape>",leave_page_box)
+    page_entry.bind("<FocusIn>",lambda _:page_entry.after_idle(lambda:page_entry.selection_range(0,"end")))
+    page_entry.bind("<FocusOut>",restore_page)
     ttk.Radiobutton(bar,style="Reader.TRadiobutton",text=tr("Single page"),variable=mode,value="single",
                     command=change_mode).pack(side="left",padx=(14,3))
-    ttk.Radiobutton(bar,style="Reader.TRadiobutton",text=tr("Continuous"),variable=mode,value="continuous",
+    ttk.Radiobutton(bar,style="Reader.TRadiobutton",text=tr("Scroll"),variable=mode,value="continuous",
                     command=change_mode).pack(side="left",padx=3)
     ttk.Label(tools_bar,style="Reader.TLabel",text=tr("Zoom")).pack(side="left",padx=(0,8))
     smaller=ttk.Button(tools_bar,style="Reader.TButton",text="−",width=3,command=lambda:zoom_step(-1))
@@ -1292,8 +2060,9 @@ def read():
     zoom_label.pack(side="left")
     larger=ttk.Button(tools_bar,style="Reader.TButton",text="+",width=3,command=lambda:zoom_step(1))
     larger.pack(side="left")
-    ttk.Button(tools_bar,style="Reader.TButton",text=tr("Reset zoom"),command=lambda:set_zoom(1.0)).pack(side="left",padx=8)
+    ttk.Button(tools_bar,style="Reader.TButton",text=tr("Fit to window"),command=lambda:set_zoom(1.0)).pack(side="left",padx=8)
     screen_button=ttk.Button(tools_bar,style="Reader.TButton",text=tr("Full screen"),command=toggle_fullscreen)
+    Tooltip(screen_button,tr("Shortcut: F11. Press Esc to leave full screen."))
     screen_button.pack(side="right")
     for key_event in ("plus","equal","KP_Add"):
         win.bind(f"<{MOD}-{key_event}>",lambda _:zoom_step(1))
@@ -1305,14 +2074,17 @@ def read():
     viewport.bind("<space>",lambda _:scroll_strip(max(1,viewport.winfo_height()-48)) if continuous.enabled else turn(1))
     viewport.bind("<ButtonPress-1>",start_pan)
     viewport.bind("<B1-Motion>",pan)
-    win.bind("<Right>",lambda _:turn(1))
-    win.bind("<Left>",lambda _:turn(-1))
-    win.bind("<Home>",lambda _:show(0))
-    win.bind("<End>",lambda _:finish_book())
-    win.bind("<Prior>",lambda _:scroll_strip(-max(1,viewport.winfo_height()-48))
-             if continuous.enabled else turn(-1))
-    win.bind("<Next>",lambda _:scroll_strip(max(1,viewport.winfo_height()-48))
-             if continuous.enabled else turn(1))
+    def reader_key(action):
+        # Keys typed into the page box edit the number instead of turning pages.
+        return lambda event: None if event.widget is page_entry else action()
+    win.bind("<Right>",reader_key(lambda:turn(1)))
+    win.bind("<Left>",reader_key(lambda:turn(-1)))
+    win.bind("<Home>",reader_key(lambda:show(0)))
+    win.bind("<End>",reader_key(finish_book))
+    win.bind("<Prior>",reader_key(lambda:scroll_strip(-max(1,viewport.winfo_height()-48))
+                                  if continuous.enabled else turn(-1)))
+    win.bind("<Next>",reader_key(lambda:scroll_strip(max(1,viewport.winfo_height()-48))
+                                 if continuous.enabled else turn(1)))
     win.bind("<Escape>",lambda _:toggle_fullscreen() if fullscreen else close())
     win.protocol("WM_DELETE_WINDOW",close)
     viewport.bind("<Configure>",resized)
@@ -1328,25 +2100,43 @@ def read():
         viewport.bind("<Button-5>",lambda _:scroll_strip(144) if continuous.enabled else turn(1))
     viewport.focus_set()
 
-sort_column="JM"
-sort_descending=False
+# Column headings by column id.
+COLUMN_LABELS={"JM":"JM number","Title":"Title","Author":"Author","Status":"Status"}
+# Orders offered next to the search box; the three times come from the catalog, not the columns.
+SORTS={"added":"Date added","updated":"Date updated","read":"Last read","JM":"JM number","Title":"Title","Author":"Author"}
+TIME_SORTS=("added","updated","read")
+sort_data={}
+saved_sort=read_settings(library)
+sort_column=saved_sort.get("sort") if saved_sort.get("sort") in {*SORTS,*COLUMN_LABELS} else "added"
+sort_descending=bool(saved_sort.get("descending",sort_column in TIME_SORTS))
 
 def sort_catalog(column=None):
+    """Sort the list; choosing the current order again reverses it. The choice is kept in the library."""
     global sort_column,sort_descending
     if column is not None:
-        sort_descending=not sort_descending if column==sort_column else False
+        # Times start with the newest; columns start from A or the lowest number.
+        sort_descending=not sort_descending if column==sort_column else column in TIME_SORTS
         sort_column=column
-    def key(item):
-        value=tree.set(item,sort_column)
-        return int(value[2:]) if sort_column=="JM" else value.casefold()
-    for index,item in enumerate(sorted(tree.get_children(),key=key,reverse=sort_descending)):
-        tree.move(item,"",index)
+        try:
+            write_settings(library,{**read_settings(library),"sort":sort_column,"descending":sort_descending})
+        except OSError:
+            pass
+    items=tree.get_children()
+    if sort_column in TIME_SORTS:
+        # Comics never read (or without a time) stay at the end in either direction.
+        known=sorted((item for item in items if sort_data[item][sort_column]),
+                     key=lambda item:(sort_data[item][sort_column],sort_data[item]["rowid"]),reverse=sort_descending)
+        ordered=known+sorted((item for item in items if not sort_data[item][sort_column]),key=lambda item:sort_data[item]["rowid"])
+    else:
+        def key(item):
+            value=tree.set(item,sort_column)
+            return int(value[2:]) if sort_column=="JM" else value.casefold()
+        ordered=sorted(items,key=key,reverse=sort_descending)
+    tree.set_children("", *ordered)
+    arrow=" ▼" if sort_descending else " ▲"
     for name in tree["columns"]:
-        indicator=(" ▼" if sort_descending else " ▲") if name==sort_column else ""
-        tree.heading(name,text=tr(name)+indicator)
-
-def scan_inbox():
-    ingest(p for p in sorted(inbox.iterdir()) if p.is_file() and p.suffix.lower() in formats | {".zip",".xlsx"})
+        tree.heading(name,text=tr(COLUMN_LABELS[name])+(arrow if name==sort_column else ""))
+    sort_choice.set(tr(SORTS.get(sort_column) or COLUMN_LABELS[sort_column])+arrow)
 
 def switch_library():
     """Keep this session until the next JMFolio window reports a usable catalog."""
@@ -1475,32 +2265,62 @@ def open_folder(path):
 
 def set_actions():
     busy = import_running or switch_pending
-    switch_button.configure(state="disabled" if switch_pending else "normal")
+    library_menu.entryconfigure(MENU_SWITCH, state="disabled" if switch_pending else "normal")
+    library_menu.entryconfigure(MENU_EXPORT, state="disabled" if busy else "normal")
+    library_menu.entryconfigure(MENU_TRASH, state="disabled" if busy else "normal")
     language_box.configure(state="disabled" if busy else "readonly")
     for button in import_buttons:
         button.configure(state="disabled" if busy else "normal")
     selected=current()
     for button in selection_buttons:
         button.configure(state="normal" if selected and not busy else "disabled")
-    review_button.configure(state="normal" if selected in ocr_reviews and not busy else "disabled")
+    # Read says where it will start; a comic read before continues at its saved page.
+    position=db.execute("SELECT position FROM editions WHERE id=? ORDER BY read_at IS NULL, read_at DESC, rowid DESC LIMIT 1",
+                        (selected,)).fetchone() if selected else None
+    read_button.configure(text=tr("Continue · page {page}",page=position[0]+1) if position and position[0] else tr("Read"))
     if selected and not busy:
-        has_edition=db.execute("SELECT 1 FROM editions WHERE id=? LIMIT 1",(selected,)).fetchone()
-        selection_buttons[0].configure(state="normal" if has_edition else "disabled")
+        read_button.configure(state="normal" if position else "disabled")
+    # Review recognition appears only when there is something to review.
+    pending=ocr_reviews.get(selected,(None,{}))[1] if selected else {}
+    if pending:
+        review_button.configure(text=tr("Review recognition ({count})",count=len(pending)),state="disabled" if busy else "normal")
+        if not review_button.winfo_manager():
+            review_button.pack(fill="x",pady=2,after=selection_buttons[-1])
+    else:
+        review_button.pack_forget()
 
 style=ttk.Style(); style.theme_use("clam"); style.configure("Treeview",rowheight=34)
+# Occasional library actions live in the Library menu; the toolbar keeps the two ways to add comics.
+menubar=tk.Menu(root)
+library_menu=tk.Menu(menubar,tearoff=False)
+library_menu.add_command(label=tr("Switch library…"),command=switch_library)
+library_menu.add_command(label=tr("Export to Excel…"),command=export)
+library_menu.add_command(label=tr("Recently Deleted…"),command=recently_deleted)
+library_menu.add_separator()
+library_menu.add_command(label=tr("Show in folder"),command=lambda:open_folder(library))
+MENU_SWITCH,MENU_EXPORT,MENU_TRASH=0,1,2
+menubar.add_cascade(label=tr("Library"),menu=library_menu)
+root.configure(menu=menubar)
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
 ttk.Label(header,text="JMFolio",font=("Georgia",26,"bold")).pack(side="left")
-import_buttons=[]
-for action,func in [("Export Excel",export),("Discover",discover),("Open inbox",lambda:open_folder(inbox)),("Scan inbox",scan_inbox),("Import files",choose),("Paste screenshot",paste_screenshot),("Switch library",switch_library)]:
-    button=ttk.Button(header,text=tr(action),command=func)
-    button.pack(side="right",padx=3)
-    if action == "Switch library":
-        switch_button = button
-    elif action in ("Import files","Paste screenshot","Scan inbox","Export Excel"):
-        import_buttons.append(button)
+# Packed from the right, so the first button ends up rightmost.
+recognize_button=ttk.Button(header,text=tr("Recognize screenshot"),command=paste_screenshot)
+recognize_button.pack(side="right",padx=3)
+import_button=ttk.Button(header,text=tr("Import files…"),command=choose)
+import_button.pack(side="right",padx=3)
+import_buttons=[import_button,recognize_button]
 query=tk.StringVar(); status=tk.StringVar(); details=tk.StringVar()
 search=ttk.Frame(root,padding=(14,0)); search.pack(fill="x")
-ttk.Label(search,text=tr("Search titles, authors, tags or JM number")).pack(side="left")
+# The sort choice is packed first so the search box takes only the remaining width.
+sort_choice=tk.StringVar()
+sort_box=ttk.Combobox(search,textvariable=sort_choice,values=[tr(label) for label in SORTS.values()],state="readonly",width=14)
+sort_box.pack(side="right")
+ttk.Label(search,text=tr("Sort:")).pack(side="right",padx=(12,4))
+def choose_sort(_=None):
+    chosen=sort_choice.get()
+    sort_catalog(next((column for column,label in SORTS.items() if tr(label)==chosen),sort_column))
+sort_box.bind("<<ComboboxSelected>>",choose_sort)
+ttk.Label(search,text=tr("Search library: title, author, tag, JM number")).pack(side="left")
 search_box=ttk.Entry(search,textvariable=query)
 search_box.pack(side="left",fill="x",expand=True,padx=12)
 root.bind(f"<{MOD}-v>", paste_screenshot)
@@ -1513,18 +2333,18 @@ search_box.bind(f"<{MOD}-v>", paste_into_search)
 body=ttk.Frame(root,padding=14); body.pack(fill="both",expand=True)
 side=ttk.Frame(body,width=240,padding=8); side.pack(side="right",fill="y"); side.pack_propagate(False)
 selection_buttons=[]
-for action,func in [("Open / Resume",read),("Edit metadata",edit),("Recheck screenshot",recheck_screenshot),("Open folder",lambda:current() and open_folder(directory(current()))),("Delete entry",delete_entry)]:
+for action,func in [("Read",read),("Edit details…",edit),("Recognize screenshot again",recheck_screenshot),("Manage files…",manage_files),("Move to Recently Deleted",delete_entry)]:
     button=ttk.Button(side,text=tr(action),command=func)
     button.pack(fill="x",pady=2)
     selection_buttons.append(button)
-review_button = ttk.Button(side, text=tr("Review OCR"), command=review_ocr)
-review_button.pack(fill="x", pady=2)
+read_button=selection_buttons[0]
+review_button=ttk.Button(side,command=review_ocr)
 cover_label=ttk.Label(side); cover_label.pack(pady=(10,0))
 ttk.Label(side,textvariable=details,wraplength=220).pack(anchor="w",pady=8)
 tree=ttk.Treeview(body,columns=("JM","Title","Author","Status"),show="headings",selectmode="browse")
 scroll=ttk.Scrollbar(body,command=tree.yview); scroll.pack(side="right",fill="y"); tree.configure(yscrollcommand=scroll.set)
 for c,w in zip(tree["columns"],(100,270,125,85)):
-    tree.heading(c,text=tr(c),command=lambda name=c:sort_catalog(name)); tree.column(c,width=w,minwidth=50,stretch=c=="Title")
+    tree.heading(c,text=tr(COLUMN_LABELS[c]),command=lambda name=c:sort_catalog(name)); tree.column(c,width=w,minwidth=50,stretch=c=="Title")
 def copy_jm(event):
     if tree.identify_region(event.x,event.y)!="cell" or tree.identify_column(event.x)!="#1":
         return
@@ -1536,8 +2356,12 @@ def copy_jm(event):
 
 tree.pack(fill="both",expand=True); tree.bind("<ButtonRelease-1>",copy_jm,add="+"); tree.bind("<<TreeviewSelect>>",detail); tree.bind("<Double-1>",lambda event:read() if tree.identify_row(event.y) else None); tree.bind("<Return>",lambda _:read())
 tree.bind("<Delete>",delete_entry)
+# Shown over the list when it is empty (see show_empty_state).
+style.configure("Empty.TLabel",background=style.lookup("Treeview","fieldbackground") or "white",foreground="#5b6762")
+empty_label=ttk.Label(body,style="Empty.TLabel",anchor="center",justify="center",wraplength=440,padding=12)
 footer=ttk.Frame(root); footer.pack(fill="x")
-ttk.Label(footer,textvariable=status,padding=8).pack(side="left")
+status_label=ttk.Label(footer,textvariable=status,padding=8)
+status_label.pack(side="left")
 # Updates are manual: this only opens the download page in the browser.
 update_button=ttk.Button(footer,text=tr("Check for updates"),command=lambda:webbrowser.open(RELEASES_URL))
 update_button.pack(side="right",padx=8,pady=4)
@@ -1546,13 +2370,32 @@ ttk.Label(footer,text=tr("Version {version}",version=VERSION)).pack(side="right"
 language_choice=tk.StringVar(value=LANGUAGES[i18n.language])
 language_box=ttk.Combobox(footer,textvariable=language_choice,values=list(LANGUAGES.values()),state="readonly",width=8)
 language_box.pack(side="right",padx=(0,10))
+ttk.Label(footer,text=tr("Language:")).pack(side="right",padx=(0,4))
 language_box.bind("<<ComboboxSelected>>",change_language)
+# Hover hints say why a button cannot be used right now, or how to use it.
+def busy_reason():
+    if import_running:
+        return tr("Importing. Try again when it finishes.")
+    if switch_pending:
+        return tr("Opening the other window. Please wait.")
+    return ""
+def selection_reason():
+    return busy_reason() or ("" if current() else tr("Select a comic first"))
+def read_reason():
+    reason=selection_reason()
+    if reason or str(read_button["state"])!="disabled":
+        return reason
+    return tr("No ZIP for this comic yet")
+Tooltip(import_button,lambda:busy_reason() or (tr("You can also drag files into the window.") if DROPS else ""))
+Tooltip(recognize_button,lambda:busy_reason() or tr("Copy a listing screenshot first. You can also press {shortcut} in the main window.",
+                                                    shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"))
+Tooltip(read_button,read_reason)
+for button in selection_buttons[1:]:
+    Tooltip(button,selection_reason)
+Tooltip(language_box,busy_reason)
+Tooltip(status_label,lambda:str(library))
+accept_drops(root)
 query.trace_add("write",refresh); refresh()
-try:
-    cfg=json.loads((library/"discovery.json").read_text(encoding="utf-8"))
-    interval={"Daily":1,"Weekly":7}.get(cfg.get("cadence"))
-    if interval and datetime.date.today().toordinal()-cfg.get("checked",0)>=interval:root.after(500,discover)
-except (OSError,ValueError):pass
 def request_close():
     if import_running:
         messagebox.showinfo(tr("Import in progress"),tr("Wait for the current import to finish before closing JMFolio."),parent=root)
@@ -1581,6 +2424,15 @@ def run_self_test():
                 Image.new("RGB", (60, 90), (90 * index, 40, 140)).save(page, "PNG")
                 archive.writestr(f"{index:03d}.png", page.getvalue())
         try:
+            previewed = prepare_import(source)
+            with zipfile.ZipFile(source, "a") as archive:
+                archive.comment = b"changed after preview"
+            try:
+                apply_import(source, previewed)
+            except ValueError:
+                pass
+            else:
+                raise RuntimeError("The import accepted a ZIP that changed after preview")
             apply_import(source, prepare_import(source))
         finally:
             source.unlink(missing_ok=True)
@@ -1631,10 +2483,10 @@ def run_self_test():
         interface = i18n.language
         try:
             set_language("zh")
-            sample = (tr("Import files"), field_name("JM number"))
+            sample = (tr("Import files…"), field_name("JM number"))
         finally:
             set_language(interface)
-        if sample != ("导入文件", "JM号"):
+        if sample != ("导入文件…", "车牌号"):
             raise RuntimeError(f"Chinese text is missing: {sample}")
         return f"interface {interface}; Chinese text available"
 
@@ -1661,6 +2513,41 @@ def run_self_test():
             raise RuntimeError(f"The new window did not open in Chinese: {title!r}")
         return f"ready in Chinese; the new window exited with {child.returncode}"
 
+    def manage_edition():
+        # Rename the edition, move it to Recently Deleted and restore it; it keeps its name and page.
+        fingerprint = db.execute("SELECT hash FROM editions WHERE id='JM123456'").fetchone()[0]
+        with db:
+            db.execute("UPDATE editions SET position=1 WHERE id='JM123456'")
+        renamed = rename_edition(db, library, "JM123456", fingerprint, "自检 Self-test")
+        restore(db, library, trash_file(db, library, "JM123456", fingerprint=fingerprint))
+        row = db.execute("SELECT path, position FROM editions WHERE id='JM123456'").fetchone()
+        if row != (stored_path(library, renamed), 1) or not renamed.is_file() or trash_items(library):
+            raise RuntimeError(f"After restoring: {row}; file present={renamed.is_file()}")
+        return f"renamed to {renamed.name}, deleted and restored"
+
+    def drop_file():
+        # A real drag needs a desktop session, so the drop goes through TkDnD's handlers that every platform shares.
+        if not DROPS:
+            import platform
+            if sys.platform == "darwin" and platform.machine() == "x86_64" and tk.TclVersion >= 9:
+                return "unavailable: tkinterdnd2 has no TkDnD for Tcl 9 on Intel Macs; Import files… still works"
+            raise RuntimeError("TkDnD did not load")
+        note = library / "self-test-drop.txt"
+        note.write_text("drag and drop", encoding="utf-8")
+        types = root.tk.call("tkdnd::platform_specific_types", (DND_FILES,))
+        root.tk.call("tkdnd::generic::SetDroppedData", root.tk.call("list", str(note)))
+        root.tk.call("tkdnd::generic::HandleEnter", root._w, 0, types, types, ("copy",), ())
+        root.tk.call("tkdnd::generic::HandlePosition", root._w, "", (), 0, 0)
+        action = str(root.tk.call("tkdnd::generic::HandleDrop", root._w, "", (), 0, 0, 0))
+        root.tk.call("tkdnd::generic::HandleLeave")
+        root.update()
+        rows = [(preview.rows[iid]["path"], preview.rows[iid]["state"]) for iid in preview.order] if preview.window else []
+        if preview.window is not None:
+            preview.close()
+        if action != "copy" or rows != [(note, "unsupported")]:
+            raise RuntimeError(f"Drop returned {action}; the Import preview listed {rows}")
+        return f"TkDnD {TkinterDnD.TkdndVersion}; a dropped file reached the Import preview"
+
     def temp_is_empty():
         leftovers = sorted(path.name for path in temp_dir.iterdir())
         if leftovers:
@@ -1669,8 +2556,8 @@ def run_self_test():
 
     checks = {}
     for name, step in (("import", import_archive), ("ocr", recognize), ("export", export_workbook),
-                       ("excel", excel_round_trip), ("chinese", chinese_text), ("switch", switch_handshake),
-                       ("temp", temp_is_empty)):
+                       ("excel", excel_round_trip), ("files", manage_edition), ("drop", drop_file),
+                       ("chinese", chinese_text), ("switch", switch_handshake), ("temp", temp_is_empty)):
         try:
             checks[name] = {"ok": True, "detail": step()}
         except Exception as error:

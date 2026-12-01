@@ -41,6 +41,44 @@ class LibraryStoreTests(unittest.TestCase):
         for saved in ("Books/JM1/a.zip", "Books\\JM1\\a.zip"):
             self.assertEqual(library_file(library, saved), library / "Books" / "JM1" / "a.zip")
 
+    def test_new_catalogs_record_the_format_and_times(self):
+        with tempfile.TemporaryDirectory() as folder, closing(open_catalog(folder, create=True)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], library_store.FORMAT)
+            self.assertTrue({"added", "updated"} <= {row[1] for row in db.execute("PRAGMA table_info(books)")})
+            self.assertIn("read_at", {row[1] for row in db.execute("PRAGMA table_info(editions)")})
+
+    def test_earlier_catalogs_are_upgraded_in_entry_order(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with closing(sqlite3.connect(root / CATALOG)) as db, db:
+                db.executescript("""
+                    CREATE TABLE books(id TEXT PRIMARY KEY, meta TEXT NOT NULL DEFAULT '{}', cover TEXT);
+                    CREATE TABLE editions(id TEXT, hash TEXT, path TEXT, pages TEXT, position INTEGER DEFAULT 0,
+                                          PRIMARY KEY(id,hash));
+                    INSERT INTO books(id) VALUES ('JM3'), ('JM1'), ('JM2');
+                    INSERT INTO editions(id, hash, path, pages, position) VALUES ('JM1', 'h', 'Books/JM1/h.zip', '[]', 4);
+                """)
+            # JM3 was entered first but has no files; JM1's files are older than JM2's.
+            for key, seconds in (("JM1", 1_000_000_000), ("JM2", 1_100_000_000)):
+                cover = root / "Books" / key / "cover.jpg"
+                cover.parent.mkdir(parents=True)
+                cover.write_bytes(b"x")
+                os.utime(cover, (seconds, seconds))
+            for _ in range(2):  # opening again changes nothing
+                with closing(open_catalog(folder)) as db:
+                    rows = db.execute("SELECT id, added, updated FROM books ORDER BY added, rowid").fetchall()
+                    self.assertEqual([row[0] for row in rows], ["JM3", "JM1", "JM2"])
+                    self.assertEqual(rows[1][1:], (library_store.timestamp(1_000_000_000),) * 2)
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], library_store.FORMAT)
+                    self.assertEqual(db.execute("SELECT position, read_at FROM editions").fetchone(), (4, None))
+            # An earlier version adds a comic to the upgraded library; it gets a time next to the last one.
+            with closing(sqlite3.connect(root / CATALOG)) as db, db:
+                db.execute("INSERT INTO books(id) VALUES ('JM4')")
+            with closing(open_catalog(folder)) as db:
+                rows = db.execute("SELECT id, added FROM books ORDER BY added, rowid").fetchall()
+                self.assertEqual([row[0] for row in rows], ["JM3", "JM1", "JM2", "JM4"])
+                self.assertEqual(rows[3][1], library_store.timestamp(1_100_000_000))
+
     def test_settings_round_trip_and_unreadable_files(self):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(read_settings(folder), {})

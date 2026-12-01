@@ -47,6 +47,11 @@ if errorlevel 1 (
   ".venv\Scripts\python.exe" -m pip install --only-binary=:all: "tesserocr>=2.13,<3"
   if errorlevel 1 echo Automatic OCR setup failed. JMFolio will open with manual screenshot entry available.
 )
+".venv\Scripts\python.exe" -c "import tkinterdnd2" >nul 2>nul
+if errorlevel 1 (
+  ".venv\Scripts\python.exe" -m pip install --only-binary=:all: "tkinterdnd2>=0.7,<1"
+  if errorlevel 1 echo Drag and drop setup failed. JMFolio will open; use Import files to add comics.
+)
 exit /b 0
 
 :nopy
