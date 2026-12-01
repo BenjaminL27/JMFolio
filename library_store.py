@@ -1,5 +1,6 @@
 """Find, lock and open a JMFolio library folder. This module has no user interface."""
 from contextlib import closing, ExitStack
+import json
 import os
 from pathlib import Path
 import shutil
@@ -10,6 +11,8 @@ import time
 
 CATALOG = "catalog.sqlite"
 CHECK_PREFIX = "jmfolio-check-"
+# Library preferences, such as the interface language.
+SETTINGS = "settings.json"
 
 
 def system_temp():
@@ -79,6 +82,27 @@ def is_library(folder):
         return (Path(folder) / CATALOG).is_file()
     except OSError:
         return False
+
+
+def read_settings(folder):
+    """The library's preferences, or an empty dict when there are none or they are unreadable."""
+    try:
+        settings = json.loads((Path(folder) / SETTINGS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return settings if isinstance(settings, dict) else {}
+
+
+def write_settings(folder, settings):
+    """Replace the library's preferences in one step."""
+    folder = Path(folder)
+    with ExitStack() as cleanup:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, prefix=".settings-",
+                                         suffix=".json", delete=False) as out:
+            pending = Path(out.name)
+            cleanup.callback(pending.unlink, missing_ok=True)
+            json.dump(settings, out, ensure_ascii=False, indent=2)
+        pending.replace(folder / SETTINGS)
 
 
 def stored_path(folder, path):

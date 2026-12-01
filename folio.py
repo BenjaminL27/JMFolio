@@ -8,14 +8,17 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk, ImageOps, ImageGrab
 from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir
 from continuous_reader import ContinuousReader
+from i18n import set_language, system_language
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
-                           library_file, open_catalog, read_pointer, remove_abandoned_check_copies, stored_path,
-                           write_pointer)
+                           library_file, open_catalog, read_pointer, read_settings, remove_abandoned_check_copies,
+                           stored_path, write_pointer)
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
 
 root = tk.Tk()
+# Until a library is open, the interface follows the system language.
+set_language(system_language())
 WINDOWING = root.tk.call("tk", "windowingsystem")
 # Shortcuts use Command on macOS and Control elsewhere.
 MOD = "Command" if WINDOWING == "aqua" else "Control"
@@ -118,6 +121,8 @@ def open_library():
 
 # library_lock stays referenced for the whole session; the lock ends with the process.
 library, library_lock, db, legacy = open_library()
+# A language chosen in this library wins over the system language.
+set_language(read_settings(library).get("language") or system_language())
 if os.name == "nt":
     # OCR then reaches its language data by an ASCII-only relative path (listing_ocr.tessdata_dir).
     try:

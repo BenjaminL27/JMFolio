@@ -11,7 +11,8 @@ from unittest.mock import patch
 
 import library_store
 from library_store import (CATALOG, CHECK_PREFIX, TEMP, LibraryError, LibraryLock, check_catalog, library_file,
-                           open_catalog, read_pointer, remove_abandoned_check_copies, stored_path, write_pointer)
+                           open_catalog, read_pointer, read_settings, remove_abandoned_check_copies, stored_path,
+                           write_pointer, write_settings)
 
 # Dirty more pages than SQLite's cache, then end the writer without a commit.
 WRITE_AND_EXIT = """
@@ -39,6 +40,16 @@ class LibraryStoreTests(unittest.TestCase):
         self.assertEqual(stored_path(library, library / "Books" / "JM1" / "cover.jpg"), "Books/JM1/cover.jpg")
         for saved in ("Books/JM1/a.zip", "Books\\JM1\\a.zip"):
             self.assertEqual(library_file(library, saved), library / "Books" / "JM1" / "a.zip")
+
+    def test_settings_round_trip_and_unreadable_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(read_settings(folder), {})
+            write_settings(folder, {"language": "zh"})
+            self.assertEqual(read_settings(folder), {"language": "zh"})
+            self.assertEqual([path.name for path in Path(folder).iterdir()], ["settings.json"])
+            for text in ("[1, 2]", "{broken"):
+                (Path(folder) / "settings.json").write_text(text, encoding="utf-8")
+                self.assertEqual(read_settings(folder), {})
 
     def test_only_a_successfully_migrated_pointer_is_removed(self):
         with tempfile.TemporaryDirectory() as folder:
