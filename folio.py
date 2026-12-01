@@ -1458,14 +1458,20 @@ def delete_entry(event=None):
     ):
         return "break"
     try:
-        trash_comic(db, library, key)
+        trash_one(key)
     except (OSError, ValueError, sqlite3.Error) as error:
-        messagebox.showerror(tr("Could not move to Recently Deleted"), str(error), parent=root)
+        tasks.problem(tr("Move to Recently Deleted"), label, tr("Could not move to Recently Deleted"), error,
+                      retry=lambda: trash_one(key), key=key)
         return "break"
-    ocr_reviews.pop(key, None)
     refresh()
     status.set(tr("Moved {name} to Recently Deleted", name=label))
     return "break"
+
+
+def trash_one(key):
+    """Move one comic to Recently Deleted. The list is refreshed by whoever calls."""
+    trash_comic(db, library, key)
+    ocr_reviews.pop(key, None)
 
 
 def delete_entries(keys):
@@ -1489,17 +1495,20 @@ def delete_entries(keys):
         return
     moved, failed = [], []
     for key in keys:
+        title = book(key).get("Clean title") or ""
         try:
-            trash_comic(db, library, key)
-            ocr_reviews.pop(key, None)
+            trash_one(key)
             moved.append(key)
         except (OSError, ValueError, sqlite3.Error) as error:
-            failed.append(f"{key}: {error}")
+            # The ones that stayed are listed, with the reason, where they can be tried again.
+            failed.append(tasks.problem(tr("Move to Recently Deleted"), f"{key} · {title}" if title else key,
+                                        tr("Could not move to Recently Deleted"), error,
+                                        retry=lambda key=key: trash_one(key), key=key, show=False))
     refresh()
     status.set(tr("Moved {count} comics to Recently Deleted", count=len(moved))
                + (" · " + tr("{count} could not be moved", count=len(failed)) if failed else ""))
     if failed:
-        messagebox.showerror(tr("Could not move to Recently Deleted"), "\n".join(failed[:12]), parent=root)
+        task_list.show(failed[0])
 
 
 def delete_selection(event=None):
@@ -1564,15 +1573,17 @@ def recently_deleted():
     def put_back():
         # Comics first, so a file restored with its comic goes into the comic with its details.
         chosen = sorted((items[iid] for iid in table.selection()), key=lambda item: item["kind"] != "comic")
-        restored = []
+        restored, failed = [], []
         for item in chosen:
             try:
                 restored.append(restore(db, library, item["path"]))
             except (OSError, ValueError, sqlite3.Error) as error:
-                messagebox.showerror(tr("Could not restore"), f"{describe(item)}\n\n{error}", parent=window)
-                break
+                failed.append(tasks.problem(tr("Restore"), describe(item), tr("Could not restore"), error,
+                                            retry=lambda item=item: restore(db, library, item["path"]), show=False))
         fill()
         refresh()
+        if failed:
+            task_list.show(failed[0])
         if restored:
             if tree.exists(restored[0]):
                 tree.selection_set(restored[0])
@@ -2079,6 +2090,44 @@ class Tasks:
         self.rows[task["id"]]=self.newest[(kind,key)]=task
         return task
 
+    def problem(self,operation,item,problem,error,retry=None,key=None,show=True):
+        """Record that a quick operation did not work on item: what it was, the words for the failure
+        (problem), why, and retry() to do it again. The row is all that is kept of such an operation."""
+        self.last+=1
+        task={"id":self.last,"kind":"problem","key":key,"title":item,"state":"failed","operation":operation,
+              "problem":problem,"error":error,"retry":retry}
+        self.rows[task["id"]]=task
+        show_tasks()
+        if show:
+            task_list.show(task)
+        return task
+
+    def retry(self,task):
+        """Try a failed or canceled task again."""
+        if task["state"] not in ("failed","cancelled"):
+            return
+        if task["kind"]=="download":
+            self.paused=""
+            self.download([task["key"]])
+        elif task["kind"]=="problem" and task["retry"] is not None:
+            try:
+                task["retry"]()
+            except (OSError,ValueError,sqlite3.Error) as error:
+                task["error"]=error
+            else:
+                task["state"]="done"
+            refresh()
+            show_tasks()
+
+    def clear_finished(self):
+        """Take the rows of finished and canceled tasks off the list. The library is not touched."""
+        for task in list(self.rows.values()):
+            if task["state"] in ("done","cancelled"):
+                del self.rows[task["id"]]
+                if self.newest.get((task["kind"],task["key"])) is task:
+                    del self.newest[(task["kind"],task["key"])]
+        show_tasks()
+
     def of(self,key,kind="download"):
         return self.newest.get((kind,key))
 
@@ -2102,15 +2151,20 @@ class Tasks:
         if self.stopping:
             return 0
         queued=0
+        first=None
         for key in keys:
             if readable().get(key) or self.state(key) in ("waiting","running"):
                 continue
-            self.new("download",key)
+            task=self.new("download",key)
+            first=first or task
             queued+=1
         if queued:
             self.paused=""
         self.start_next()
         show_tasks()
+        if first is not None:
+            # Whatever starts a download, its progress and its result are in the task list.
+            task_list.show(first)
         return queued
 
     def start_next(self):
@@ -2216,7 +2270,7 @@ class Tasks:
         text=tr("Downloads finished: {added} added, {failed} failed, {cancelled} canceled",added=len(added),failed=len(failed),
                 cancelled=len(cancelled))
         if self.paused:
-            text=tr("Downloads paused: {error} · Retry failed downloads continues them",error=self.paused)
+            text=tr("Tasks paused: {error} · Retry in the task list continues them",error=self.paused)
         if failed:
             text+=" · "+tr("Failed: {keys}",keys=", ".join(failed[:8])+("…" if len(failed)>8 else ""))
         status.set(text)
@@ -2284,6 +2338,8 @@ def failure_reason(error):
 def task_status(task):
     """What a task is doing or how it ended, in one line. The same words go wherever the task is shown."""
     state=task["state"]
+    if task["kind"]=="problem":
+        return tr("Done") if state=="done" else tr("{problem}: {reason}",problem=task["problem"],reason=task["error"])
     if state=="waiting":
         return tr("Waiting, number {position} in line",position=[each["id"] for each in tasks.waiting(task["kind"])].index(task["id"])+1)
     if state=="cancelling":
@@ -2312,9 +2368,54 @@ def task_status(task):
 def task_detail(task):
     """task_status with what it means for the comic, for the details beside the list."""
     text=task_status(task)
-    if task["state"]=="cancelled" and task["left"] is None:
+    if task["kind"]=="download" and task["state"]=="cancelled" and task["left"] is None:
         text+=tr(". Nothing was added to the library; downloading again starts from the beginning.")
     return text
+
+def task_operation(task):
+    return task["operation"] if task["kind"]=="problem" else tr("Download")
+
+def task_item(task):
+    """The comic or file of a task, for the list."""
+    if task["kind"]=="problem":
+        return task["title"]
+    return f"{task['key']} · {task['title']}" if task["title"] else task["key"]
+
+def task_explanation(task):
+    """Everything known about a task, for the area below the task list."""
+    text=f"{task_operation(task)} · {task_item(task)}\n{task_detail(task)}"
+    error=task.get("error")
+    if task["state"]=="failed" and task["kind"]!="problem" and str(error or "") and str(error) not in text:
+        # What jmcomic or the system said, for whoever has to find out more.
+        text+="\n"+tr("Details: {error}",error=f"{type(error).__name__}: {error}")
+    return text
+
+def task_choices(task):
+    """What can be done about a task, as (text, command) pairs."""
+    state=task["state"]
+    if task["kind"]=="problem":
+        return [(tr("Try again"),lambda:tasks.retry(task))] if state=="failed" and task["retry"] is not None else []
+    if state in ("running","waiting"):
+        return [(tr("Cancel this download"),lambda:tasks.cancel(task))]
+    if state=="cancelled":
+        return [(tr("Try again"),lambda:tasks.retry(task))]
+    if state!="failed":
+        return []
+    error=task["error"]
+    if isinstance(error,jm_source.NotFound) and not JM.user:
+        # It may be a comic that only accounts can see.
+        return [(tr("Log in and try again"),lambda:log_in(then=lambda:tasks.retry(task)))]
+    choices=[(tr("Try again"),lambda:tasks.retry(task))]
+    if isinstance(error,jm_source.Unreachable) or getattr(error,"no_response",False):
+        choices.append((tr("Test connection…"),test_connection))
+    return choices
+
+def task_counts():
+    """How many tasks are in each state."""
+    counts=dict.fromkeys(("running","waiting","failed","done","cancelled"),0)
+    for task in tasks.rows.values():
+        counts["running" if task["state"]=="cancelling" else task["state"]]+=1
+    return counts
 
 def row_status(key):
     """The status column of a library comic."""
@@ -2328,23 +2429,239 @@ def row_status(key):
     return tr("Download failed") if state=="failed" else tr("No file")
 
 def show_tasks():
-    """The running download next to the status bar, the rows of the comics with tasks and the selected comic's details."""
-    waiting=len(tasks.waiting())
-    running=tasks.running["download"]
-    if running is not None:
-        text=f"{running['key']} · {task_status(running)}"
-        download_status.set(text+(" · "+tr("{count} waiting",count=waiting) if waiting else ""))
-    elif tasks.paused and waiting:
-        download_status.set(tr("Downloads paused · {count} waiting",count=waiting))
-    else:
-        download_status.set("")
+    """Bring what shows tasks up to date: the count in the footer, the rows of their comics, the selected
+    comic's details and the task list."""
+    counts=task_counts()
+    parts=[tr(text,count=counts[state]) for state,text in (("running","{count} running"),("waiting","{count} waiting"),
+                                                           ("failed","{count} failed")) if counts[state]]
+    task_summary.set(tr("Tasks: {summary}",summary=tr(", ").join(parts)) if parts else "")
     for task in tasks.rows.values():
         key=task["key"]
+        if key is None:
+            continue
         if search_mode.get()=="library" and tree.exists(key):
             tree.set(key,"Status",row_status(key))
         elif search_mode.get()=="jm" and tree.exists("jm:"+key[2:]):
             tree.set("jm:"+key[2:],"Status",result_status(key))
     update_download_panel()
+    task_list.refresh()
+
+class TaskList:
+    """The window that lists every task: what runs, what waits and what failed, with what can be done about
+    each. It stays open beside the main window; closing it stops nothing."""
+
+    UNFINISHED=("waiting","running","cancelling","failed")
+    ORDER={"running":0,"cancelling":0,"failed":1,"waiting":2}
+
+    def __init__(self):
+        self.window=None
+
+    def open(self):
+        return self.window is not None and self.window.winfo_exists()
+
+    def build(self):
+        window=self.window=tk.Toplevel(root)
+        window.title(tr("Task list"))
+        window.minsize(600,340)
+        window.transient(root)
+        # At the lower right of the main window, where it covers the list least.
+        root.update_idletasks()
+        width,height=760,470
+        x=root.winfo_rootx()+max(0,root.winfo_width()-width-30)
+        y=root.winfo_rooty()+max(0,root.winfo_height()-height-60)
+        window.geometry(f"{width}x{height}+{max(0,x)}+{max(0,y)}")
+        window.protocol("WM_DELETE_WINDOW",self.close)
+        # Packed from the bottom first, so a short window shrinks the list and keeps the buttons.
+        actions=ttk.Frame(window,padding=(12,0,12,12)); actions.pack(side="bottom",fill="x")
+        detail=ttk.Frame(window,padding=(12,0,12,8)); detail.pack(side="bottom",fill="x")
+        summary=ttk.Frame(window,padding=(12,0,12,6)); summary.pack(side="bottom",fill="x")
+        # Shown only while a download runs, and only while waiting tasks are paused.
+        self.progress=ttk.Frame(window,padding=(12,0,12,6))
+        self.banner=ttk.Frame(window,padding=(12,10,12,0))
+        self.frame=frame=ttk.Frame(window,padding=(12,12,12,8)); frame.pack(fill="both",expand=True)
+        # The boxes come first on screen; they are the last column, so the other values keep their places.
+        table=self.table=ttk.Treeview(frame,columns=("operation","item","status","check"),show="headings",selectmode="extended",
+                                      displaycolumns=("check","operation","item","status"))
+        for column,label,width,narrowest in (("operation",tr("Task"),120,80),("item",tr("Comic or file"),230,120),
+                                             ("status",tr("Status"),320,160)):
+            table.heading(column,text=label)
+            table.column(column,width=width,minwidth=narrowest,stretch=column!="operation")
+        self.boxes=Checkboxes(table)
+        trade_column_widths(table,fixed=("check",))
+        scrollbar=ttk.Scrollbar(frame,command=table.yview); table.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right",fill="y"); table.pack(fill="both",expand=True)
+        self.empty=ttk.Label(frame,text=tr("No tasks yet."),style="Empty.TLabel",padding=12)
+        table.bind("<<TreeviewSelect>>",self.selected,add="+")
+        table.bind("<Double-1>",self.go)
+        self.paused=tk.StringVar(master=window)
+        ttk.Button(self.banner,text=tr("Try again"),command=tasks.retry_failed).pack(side="right")
+        ttk.Label(self.banner,textvariable=self.paused,foreground="#a13a2b",wraplength=560,justify="left").pack(side="left")
+        self.running=tk.StringVar(master=window)
+        ttk.Label(self.progress,textvariable=self.running).pack(side="left")
+        self.bar=ttk.Progressbar(self.progress,mode="determinate")
+        self.bar.pack(side="left",fill="x",expand=True,padx=(10,0))
+        self.counts=tk.StringVar(master=window)
+        ttk.Label(summary,textvariable=self.counts).pack(side="left")
+        self.only_open=tk.BooleanVar(master=window,value=False)
+        ttk.Checkbutton(summary,text=tr("Only unfinished and failed"),variable=self.only_open,command=self.refresh).pack(side="right")
+        # The reason or the result of the selected task, as text that can be copied.
+        self.detail=tk.Text(detail,height=3,wrap="word",relief="flat",borderwidth=0,highlightthickness=0,padx=0,pady=0,
+                            font="TkDefaultFont",background=style.lookup("TFrame","background"),takefocus=False,state="disabled")
+        self.detail.pack(fill="x")
+        self.detail.bind("<Button-1>",lambda _:self.detail.focus_set(),add="+")
+        self.choices=ttk.Frame(detail); self.choices.pack(fill="x",pady=(4,0))
+        self.choice_buttons=[ttk.Button(self.choices) for _ in range(3)]
+        self.cancel_button=ttk.Button(actions,text=tr("Cancel selected"),command=self.cancel_selected)
+        self.cancel_button.pack(side="left")
+        self.retry_button=ttk.Button(actions,text=tr("Retry selected"),command=self.retry_selected)
+        self.retry_button.pack(side="left",padx=6)
+        self.clear_button=ttk.Button(actions,text=tr("Clear finished"),command=tasks.clear_finished)
+        self.clear_button.pack(side="left")
+        ttk.Button(actions,text=tr("Close"),command=self.close).pack(side="right")
+        window.bind("<Escape>",lambda _:self.close())
+        self.shown_detail=None
+
+    def close(self):
+        if self.open():
+            self.window.destroy()
+        self.window=None
+
+    def show(self,task=None,front=False):
+        """Open the list, or bring it up to date when it is open. For a new task or a failure it opens with
+        that row selected and leaves the keyboard where it was; front=True is for the user asking for it."""
+        focused=root.focus_get()
+        if not self.open():
+            self.build()
+        self.window.deiconify()
+        self.window.lift()
+        self.refresh()
+        row=self.row(task) if task is not None else None
+        if row is not None and self.table.exists(row):
+            # A selection of several rows is the user's own: it is not replaced.
+            if len(self.table.selection())<2:
+                self.table.selection_set(row)
+            self.table.see(row)
+        if front:
+            self.window.focus_set()
+        elif focused is not None and focused.winfo_exists() and focused.winfo_toplevel() is not self.window:
+            # A window that opens takes the keyboard. This is not stolen from another program: without the
+            # focus in JMFolio there is nothing to give back.
+            focused.focus_set()
+            self.window.after(80,lambda:focused.focus_set() if focused.winfo_exists() else None)
+
+    @staticmethod
+    def row(task):
+        return f"task{task['id']}"
+
+    def listed(self):
+        """The tasks to show: the running and the failed first, then the waiting, then the rest."""
+        shown=[task for task in tasks.rows.values() if not self.only_open.get() or task["state"] in self.UNFINISHED]
+        return sorted(shown,key=lambda task:(self.ORDER.get(task["state"],3),task["id"]))
+
+    def chosen(self):
+        return [tasks.rows[number] for number in (int(row[4:]) for row in self.table.selection()) if number in tasks.rows]
+
+    def refresh(self):
+        if not self.open():
+            return
+        table=self.table
+        wanted=self.listed()
+        rows=[self.row(task) for task in wanted]
+        for row in set(table.get_children())-set(rows):
+            table.delete(row)
+        added=False
+        for row,task in zip(rows,wanted):
+            values=(task_operation(task),task_item(task),task_status(task))
+            if not table.exists(row):
+                table.insert("","end",iid=row,values=values)
+                added=True
+            elif tuple(table.item(row,"values"))[:3]!=values:
+                for column,value in zip(("operation","item","status"),values):
+                    table.set(row,column,value)
+        if list(table.get_children())!=rows:
+            table.set_children("",*rows)
+        if added:
+            self.boxes.fill()
+        else:
+            self.boxes.mark_heading()
+        if rows:
+            self.empty.place_forget()
+        else:
+            self.empty.place(in_=table,relx=0.5,rely=0.45,anchor="center")
+        counts=task_counts()
+        self.counts.set(" · ".join(tr(text,count=counts[state]) for state,text in (
+            ("running","{count} running"),("waiting","{count} waiting"),("failed","{count} failed"),
+            ("done","{count} finished"),("cancelled","{count} canceled")) if counts[state]))
+        running=tasks.running["download"]
+        if running is not None:
+            report=running["report"]
+            self.running.set(f"{running['key']} · {task_status(running)}")
+            self.bar.configure(maximum=max(report["total"],1),value=report["pages"] if report["total"] else 0)
+            if not self.progress.winfo_manager():
+                self.progress.pack(side="bottom",fill="x",before=self.frame)
+        else:
+            self.progress.pack_forget()
+        if tasks.paused and tasks.waiting():
+            self.paused.set(tr("Waiting tasks do not start: {reason}",reason=tasks.paused))
+            if not self.banner.winfo_manager():
+                self.banner.pack(side="top",fill="x",before=self.frame)
+        else:
+            self.banner.pack_forget()
+        self.selected()
+
+    def selected(self,_=None):
+        """Show the selected task's reason or result with its actions, and say which buttons apply."""
+        chosen=self.chosen()
+        text,choices="",[]
+        if len(chosen)==1:
+            text,choices=task_explanation(chosen[0]),task_choices(chosen[0])
+        elif chosen:
+            text=tr("{count} tasks selected",count=len(chosen))
+        if text!=self.shown_detail:
+            self.shown_detail=text
+            self.detail.configure(state="normal")
+            self.detail.delete("1.0","end")
+            self.detail.insert("end",text)
+            self.detail.configure(state="disabled")
+        offer(self.choices,self.choice_buttons,choices,across=True)
+        for button,(label,_) in zip(self.choice_buttons,choices):
+            button.configure(state="disabled" if label not in (tr("Cancel this download"),tr("Test connection…"))
+                             and (switch_pending or tasks.stopping) else "normal")
+        self.cancel_button.configure(state="normal" if any(task["state"] in ("waiting","running") for task in chosen) else "disabled")
+        self.retry_button.configure(state="normal" if any(self.can_retry(task) for task in chosen)
+                                    and not (switch_pending or tasks.stopping) else "disabled")
+        self.clear_button.configure(state="normal" if any(task["state"] in ("done","cancelled") for task in tasks.rows.values())
+                                    else "disabled")
+
+    @staticmethod
+    def can_retry(task):
+        return task["state"] in ("failed","cancelled") and (task["kind"]!="problem" or task["retry"] is not None)
+
+    def cancel_selected(self):
+        for task in self.chosen():
+            if task["state"] in ("waiting","running"):
+                tasks.cancel(task)
+
+    def retry_selected(self):
+        for task in self.chosen():
+            if self.can_retry(task):
+                tasks.retry(task)
+
+    def go(self,event):
+        """A double click on a task goes to its comic in the main list."""
+        row=self.table.identify_row(event.y)
+        task=tasks.rows.get(int(row[4:])) if row else None
+        key=task["key"] if task else None
+        if not key or self.table.column(self.table.identify_column(event.x),"id")=="check":
+            return
+        if in_library(key):
+            go_to_library(key)
+        elif search_mode.get()=="jm" and tree.exists("jm:"+key[2:]):
+            tree.selection_set("jm:"+key[2:])
+            tree.see("jm:"+key[2:])
+        root.lift()
+
+task_list=TaskList()
 
 def finish_tasks(then):
     """Before quitting or switching: offer to cancel the tasks of this library, wait for the running ones to
@@ -2355,8 +2672,8 @@ def finish_tasks(then):
     if not unfinished:
         then()
         return True
-    if not messagebox.askyesno(tr("Downloads in progress"),tr("{count} comics are still downloading or waiting. Cancel them and continue?",
-                                                               count=len(unfinished)),parent=root,default="no"):
+    if not messagebox.askyesno(tr("Tasks in progress"),tr("{count} tasks are still running or waiting. Cancel them and continue?",
+                                                           count=len(unfinished)),parent=root,default="no"):
         return False
     tasks.stopping=True
     tasks.cancel_all()
@@ -3222,8 +3539,9 @@ def fetch_details(number):
             detail()
     root.after(150,finish)
 
-def offer(frame,buttons,choices):
-    """Show buttons for choices, (text, command) pairs, in order; reconfigured in place while they stay the same."""
+def offer(frame,buttons,choices,across=False):
+    """Show buttons for choices, (text, command) pairs, in order; reconfigured in place while they stay the same.
+    They are stacked, or side by side with across."""
     signature=tuple(text for text,_ in choices)
     for button,(text,command) in zip(buttons,choices):
         button.configure(text=text,command=command)
@@ -3231,7 +3549,10 @@ def offer(frame,buttons,choices):
         for button in buttons:
             button.pack_forget()
         for button,_ in zip(buttons,choices):
-            button.pack(fill="x",pady=2)
+            if across:
+                button.pack(side="left",padx=(0,6))
+            else:
+                button.pack(fill="x",pady=2)
         frame.signature=signature
 
 def show_panel(panel):
@@ -3284,19 +3605,9 @@ def download_choices_for(key,first):
     """The buttons for a comic without a ZIP, by its download: (text, command) pairs. first is the text of
     the button that starts a download."""
     task=tasks.of(key)
-    state=task["state"] if task else None
-    if state in ("running","waiting"):
-        return [(tr("Cancel this download"),lambda:tasks.cancel(task))]
-    if state!="failed":
+    if task is None or task["state"] not in ("running","waiting","failed"):
         return [(first,lambda:tasks.download([key]))]
-    error=task["error"]
-    if isinstance(error,jm_source.NotFound) and not JM.user:
-        # It may be a comic that only accounts can see.
-        return [(tr("Log in and try again"),lambda:log_in(then=lambda:tasks.download([key])))]
-    choices=[(tr("Try again"),lambda:tasks.download([key]))]
-    if isinstance(error,jm_source.Unreachable) or getattr(error,"no_response",False):
-        choices.append((tr("Test connection…"),test_connection))
-    return choices
+    return task_choices(task)
 
 def update_download_panel():
     """The download actions of the selected comic: in its details, or in a JM result's."""
@@ -3570,8 +3881,6 @@ def set_actions():
             review_button.pack(fill="x",pady=2,after=selection_buttons[-1])
     else:
         review_button.pack_forget()
-    jm_menu.entryconfigure(JM_RETRY,state="normal" if any(task["state"]=="failed" for task in tasks.rows.values()) else "disabled")
-    jm_menu.entryconfigure(JM_CANCEL,state="normal" if tasks.waiting() else "disabled")
     update_download_panel()
 
 style=ttk.Style(); style.theme_use("clam"); style.configure("Treeview",rowheight=34)
@@ -3581,18 +3890,16 @@ library_menu=tk.Menu(menubar,tearoff=False)
 library_menu.add_command(label=tr("Switch library…"),command=switch_library)
 library_menu.add_command(label=tr("Export to Excel…"),command=export)
 library_menu.add_command(label=tr("Recently Deleted…"),command=recently_deleted)
+library_menu.add_command(label=tr("Task list…"),command=lambda:task_list.show(front=True))
 library_menu.add_separator()
 library_menu.add_command(label=tr("Show in folder"),command=lambda:open_folder(library))
 MENU_SWITCH,MENU_EXPORT,MENU_TRASH=0,1,2
 menubar.add_cascade(label=tr("Library"),menu=library_menu)
-# JM: this session's login, the connection test and the download queue.
+# JM: this session's login and the connection test. Downloads are in the task list (Library menu).
 jm_menu=tk.Menu(menubar,tearoff=False)
 jm_menu.add_command(label=tr("Log in to JMComic…"),command=log_in)
 jm_menu.add_command(label=tr("Test connection…"),command=test_connection)
-jm_menu.add_separator()
-jm_menu.add_command(label=tr("Retry failed downloads"),command=lambda:tasks.retry_failed())
-jm_menu.add_command(label=tr("Cancel waiting downloads"),command=lambda:tasks.cancel_waiting())
-JM_LOGIN,JM_TEST,JM_RETRY,JM_CANCEL=0,1,3,4
+JM_LOGIN,JM_TEST=0,1
 menubar.add_cascade(label="JM",menu=jm_menu)
 root.configure(menu=menubar)
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
@@ -3797,8 +4104,11 @@ jm_hint=ttk.Button(body)
 footer=ttk.Frame(root); footer.pack(side="bottom",fill="x",before=body)
 status_label=ttk.Label(footer,textvariable=status,padding=8)
 status_label.pack(side="left")
-download_status=tk.StringVar()
-ttk.Label(footer,textvariable=download_status,foreground="#2f6b4f").pack(side="left",padx=(0,8))
+# How many tasks run, wait or failed; a click opens the task list.
+task_summary=tk.StringVar()
+task_label=ttk.Label(footer,textvariable=task_summary,foreground="#2f6b4f",cursor="hand2")
+task_label.pack(side="left",padx=(0,8))
+task_label.bind("<Button-1>",lambda _:task_list.show(front=True))
 # Updates come from the signed list on the releases page (see updater.py). A newer version downloads
 # in the background and installs when JMFolio restarts; copies that cannot update themselves open the page.
 updates={"found":None,"ready":updater.pending(),"error":"","progress":None,"busy":False,"checked":False,"window":None}
