@@ -2781,7 +2781,9 @@ def run_jm_search(event=None,more=False):
             jm_results["items"]+=[item for item in items if item["number"] not in known]
             jm_results.update(total=total,page=page)
             jm_results["details"].update(found)
-        show_jm_results()
+        # Back in the library meanwhile: the results wait for JM mode.
+        if search_mode.get()=="jm":
+            show_jm_results()
     root.after(100,finish)
     return "break"
 

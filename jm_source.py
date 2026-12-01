@@ -216,6 +216,9 @@ class Source:
                 return client
 
             def before_album(self, album):
+                # A chapter's own number leads to the whole comic, which belongs under its own number.
+                if str(album.album_id) != str(number):
+                    raise NotFound(f"JM{number} is part of JM{album.album_id}")
                 state["chapters"] = len(album)
                 super().before_album(album)
 
