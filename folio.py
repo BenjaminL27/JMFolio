@@ -4679,7 +4679,7 @@ def run_self_test():
         if reply is not None:
             raise RuntimeError(reply)
         title = json.loads(lines[1]) if len(lines) > 1 else ""
-        if not title.endswith("漫画书库"):
+        if title != "JM书库":
             raise RuntimeError(f"The new window did not open in Chinese: {title!r}")
         return f"ready in Chinese; the new window exited with {child.returncode}"
 
