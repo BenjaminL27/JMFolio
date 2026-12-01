@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import stat
 import tempfile
 
 CATALOG = "catalog.sqlite"
@@ -76,6 +77,11 @@ def validate_schema(db):
             raise LibraryError("This catalog.sqlite does not have the JMFolio library structure.")
 
 
+def inspect_catalog_file(path, mode):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)) as db:
+        validate_schema(db)
+
+
 def check_catalog(folder):
     """Identify a library before creating a lock file or allowing SQLite to recover it."""
     path = (Path(folder) / CATALOG).absolute()
@@ -85,24 +91,28 @@ def check_catalog(folder):
     if not os.access(path, os.W_OK):
         raise LibraryError("The library catalog is read-only.")
     journal = path.with_name(CATALOG + "-journal")
-    with ExitStack() as stack:
-        mode = "ro"
-        if journal.exists() or uses_wal:
-            # Recovery and WAL sidecars may write even for a schema query. Inspect a
-            # disposable snapshot; open_catalog validates the original again under lock.
-            copy_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(
-                dir=Path(__file__).resolve().parent, prefix=".jmfolio-check-")))
-            shutil.copyfile(path, copy_dir / CATALOG)
-            for sidecar in (journal, path.with_name(CATALOG + "-wal")):
-                if sidecar.is_file():
-                    shutil.copyfile(sidecar, copy_dir / sidecar.name)
-            path, mode = copy_dir / CATALOG, "rw"
-        with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)) as db:
-            validate_schema(db)
+    if not uses_wal:
+        try:
+            inspect_catalog_file(path, "ro")
+            return
+        except sqlite3.OperationalError as error:
+            # Python 3.10 does not expose the extended SQLite error code.
+            reason = getattr(error, "sqlite_errorname", None)
+            if not journal.is_file() or reason not in (None, "SQLITE_READONLY_ROLLBACK"):
+                raise
+    # Recovery and WAL sidecars can write during a schema query. Inspect a snapshot;
+    # open_catalog validates the original again under lock.
+    with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent, prefix=".jmfolio-check-") as scratch:
+        copy = Path(scratch) / CATALOG
+        shutil.copyfile(path, copy)
+        for sidecar in (journal, path.with_name(CATALOG + "-wal")):
+            if sidecar.is_file():
+                shutil.copyfile(sidecar, copy.with_name(sidecar.name))
+        inspect_catalog_file(copy, "rw")
 
 
-def open_catalog(folder, create=False):
-    """Open the original under the library lock. Only an explicit create can add tables."""
+def open_catalog(folder, create=False, *, initialize_temp=False):
+    """Open the original. Only the session holding the library lock may initialize temp."""
     folder = Path(folder)
     path = (folder / CATALOG).absolute()
     with ExitStack() as rollback:
@@ -121,6 +131,8 @@ def open_catalog(folder, create=False):
             if not directory.is_dir():
                 directory.mkdir()
                 rollback.callback(directory.rmdir)
+        if initialize_temp:
+            prepare_temp(folder)
         rollback.pop_all()
     return db
 
@@ -128,11 +140,15 @@ def open_catalog(folder, create=False):
 def prepare_temp(folder):
     """Empty the library's temp folder and return it. Call only while holding the library lock."""
     temp = Path(folder) / TEMP
-    if temp.is_file() or temp.is_symlink():
-        temp.unlink()
-    else:
-        shutil.rmtree(temp, ignore_errors=True)
-    temp.mkdir(exist_ok=True)
+    if os.path.lexists(temp):
+        info = temp.lstat()
+        reparse_point = os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        if not stat.S_ISDIR(info.st_mode) or reparse_point:
+            raise LibraryError(f"{temp} must be a regular folder. Choose another library or move the conflicting item.")
+        shutil.rmtree(temp)
+    temp.mkdir()
+    with tempfile.TemporaryFile(dir=temp):
+        pass  # Verify that files can actually be created here.
     return temp
 
 

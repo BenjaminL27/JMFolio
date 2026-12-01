@@ -7,8 +7,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk, ImageOps, ImageGrab
 from continuous_reader import ContinuousReader
-from library_store import (CATALOG, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
-                           open_catalog, prepare_temp, read_pointer, write_pointer)
+from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
+                           open_catalog, read_pointer, write_pointer)
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
@@ -83,13 +83,14 @@ def open_library():
                 if not create:
                     check_catalog(folder)  # before anything is written into the folder
                 lock.acquire()
-                return folder, lock, open_catalog(folder, create), legacy
+                return folder, lock, open_catalog(folder, create, initialize_temp=True), legacy
             except LibraryInUse:
+                lock.release()
                 messagebox.showwarning("Library in use", f"{folder}\n\nThis library is already open in another "
                                        "JMFolio window.", parent=root)
             except (OSError, sqlite3.Error, LibraryError) as error:
+                lock.release()
                 messagebox.showerror("Could not open library", f"{folder}\n\n{error}", parent=root)
-            lock.release()
         hint, folder = folder, None
 
 # library_lock stays referenced for the whole session; the lock ends with the process.
@@ -98,7 +99,7 @@ inbox = library / "Inbox"
 books = library / "Books"
 # Import copies, cover and screenshot staging and openpyxl's worksheet files stay in the
 # library. Whatever a crash left there is removed now.
-temp_dir = prepare_temp(library)
+temp_dir = library / TEMP
 tempfile.tempdir = str(temp_dir)
 write_pointer(POINTER, library, legacy)
 HEAD = ["JM number","Clean title","Author","Cover","Tags","Tag coverage","Pages","Listed","Updated","Uploader","Listing title","Description","Work / series","Notes","Characters"]

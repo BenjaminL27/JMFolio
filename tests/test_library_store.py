@@ -6,10 +6,19 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from library_store import CATALOG, LibraryError, check_catalog, open_catalog
+from library_store import CATALOG, TEMP, LibraryError, check_catalog, open_catalog
 
 
 class CatalogTests(unittest.TestCase):
+    def test_temp_name_conflict_preserves_the_file_and_rolls_back_creation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            conflict = Path(folder) / TEMP
+            conflict.write_bytes(b"keep me")
+            with self.assertRaises(LibraryError):
+                open_catalog(folder, create=True, initialize_temp=True)
+            self.assertEqual(list(conflict.parent.iterdir()), [conflict])
+            self.assertEqual(conflict.read_bytes(), b"keep me")
+
     def test_foreign_catalogs_are_untouched(self):
         for schema in ("", "CREATE TABLE books(title TEXT)",
                        "CREATE TABLE books(id TEXT, meta TEXT, cover TEXT)"):
