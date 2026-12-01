@@ -1595,8 +1595,8 @@ def run_self_test():
         draw.text((30, 40), "JM123456", fill="black", font=font)
         draw.text((30, 150), "Pages: 38", fill="black", font=font)
         listing = verify_listing_metadata(picture, None)
-        if not listing.numbers:
-            raise RuntimeError(listing.warning or "No JM number was recognized.")
+        if listing.numbers != {"JM123456"}:
+            raise RuntimeError(listing.warning or f"Expected JM123456, read {sorted(listing.numbers)}")
         return sorted(listing.numbers)
 
     def export_workbook():
@@ -1608,9 +1608,41 @@ def run_self_test():
         finally:
             workbook.close()
 
+    def excel_round_trip():
+        # A workbook exported with Chinese headers reads back in English with the same entry.
+        with db:
+            save("JM123456", {**book("JM123456"), "Clean title": "自检 Self-test", "Author": "作者",
+                              "Tag coverage": "All shown"})
+        target = library / "self-test-zh.xlsx"
+        interface = i18n.language
+        try:
+            set_language("zh")
+            write_workbook(target)
+            set_language("en")
+            rows = read_catalog(target)
+        finally:
+            set_language(interface)
+        key, data, cover = next(row for row in rows if row[0] == "JM123456")
+        if data != book(key) or not cover:
+            raise RuntimeError(f"Read back {data} and cover={bool(cover)}; stored {book(key)}")
+        return "Chinese headers, tag coverage and the cover read back in English"
+
+    def chinese_text():
+        interface = i18n.language
+        try:
+            set_language("zh")
+            sample = (tr("Import files"), field_name("JM number"))
+        finally:
+            set_language(interface)
+        if sample != ("导入文件", "JM号"):
+            raise RuntimeError(f"Chinese text is missing: {sample}")
+        return f"interface {interface}; Chinese text available"
+
     def switch_handshake():
         target = library / "switch-target"
         target.mkdir(exist_ok=True)
+        # The new window should open in the language saved in its library.
+        write_settings(target, {"language": "zh"})
         command = ([sys.executable] + ([] if FROZEN else [str(Path(__file__).resolve())])
                    + ["--switch", str(target), "--create", "--self-test-child"])
         child = subprocess.Popen(command, stdout=subprocess.PIPE)
@@ -1624,7 +1656,10 @@ def run_self_test():
         reply = json.loads(lines[0]) if lines else "The new window sent no reply."
         if reply is not None:
             raise RuntimeError(reply)
-        return f"ready; the new window exited with {child.returncode}"
+        title = json.loads(lines[1]) if len(lines) > 1 else ""
+        if not title.endswith("漫画书库"):
+            raise RuntimeError(f"The new window did not open in Chinese: {title!r}")
+        return f"ready in Chinese; the new window exited with {child.returncode}"
 
     def temp_is_empty():
         leftovers = sorted(path.name for path in temp_dir.iterdir())
@@ -1634,14 +1669,15 @@ def run_self_test():
 
     checks = {}
     for name, step in (("import", import_archive), ("ocr", recognize), ("export", export_workbook),
-                       ("switch", switch_handshake), ("temp", temp_is_empty)):
+                       ("excel", excel_round_trip), ("chinese", chinese_text), ("switch", switch_handshake),
+                       ("temp", temp_is_empty)):
         try:
             checks[name] = {"ok": True, "detail": step()}
         except Exception as error:
             checks[name] = {"ok": False, "detail": f"{type(error).__name__}: {error}"}
     report = {"version": VERSION, "frozen": FROZEN, "platform": sys.platform, "program_dir": str(program_dir()),
-              "pointer": str(POINTER), "tessdata": str(tessdata_dir()), "checks": checks,
-              "ok": all(check["ok"] for check in checks.values())}
+              "pointer": str(POINTER), "tessdata": str(tessdata_dir()), "language": i18n.language,
+              "tk": str(tk.TkVersion), "checks": checks, "ok": all(check["ok"] for check in checks.values())}
     (library / "self-test.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     self_test_status = 0 if report["ok"] else 1
     root.destroy()
@@ -1653,6 +1689,13 @@ if POINTER is not None and not (SELF_TEST or SELF_TEST_CHILD):
     write_pointer(POINTER, library, legacy)
 if SWITCH_CHILD:
     reply_to_switch()
+if SELF_TEST_CHILD:
+    # Tell the self-test which language this window was built in.
+    try:
+        sys.stdout.buffer.write(json.dumps(root.title()).encode("ascii") + b"\n")
+        sys.stdout.buffer.flush()
+    except OSError:
+        pass
 if SELF_TEST:
     root.after(100, run_self_test)
 if SELF_TEST_CHILD:
