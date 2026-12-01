@@ -1441,7 +1441,7 @@ def delete_entry(event=None):
         messagebox.showinfo(tr("Comic is open"), tr("Close its reader window before moving it to Recently Deleted."),
                             parent=root)
         return "break"
-    if downloads.state(key) in ("waiting", "running"):
+    if tasks.pending(key):
         messagebox.showinfo(tr("Download in progress"),
                             tr("Cancel the download of {key} first; otherwise it comes back when the download finishes.", key=key),
                             parent=root)
@@ -1470,7 +1470,7 @@ def delete_entries(keys):
     """Move several comics to Recently Deleted after one confirmation, and report what happened."""
     if not keys or import_running or switch_pending or root.grab_current() is not None:
         return
-    queued = [key for key in keys if downloads.state(key) in ("waiting", "running")]
+    queued = [key for key in keys if tasks.pending(key)]
     if queued:
         messagebox.showinfo(tr("Download in progress"), tr("Cancel the downloads of {keys} first; otherwise they come back "
                                                            "when the downloads finish.", keys=", ".join(queued[:8])), parent=root)
@@ -1988,7 +1988,7 @@ def jm_idle():
     for future in list(jm_futures):
         if future.done():
             jm_futures.discard(future)
-    return downloads.current is None and not jm_futures
+    return not tasks.workers and not jm_futures
 
 # A JM component downloaded by the update check, as (its entry in the update list, its folder).
 component_update={"pending":None,"waiting":False}
@@ -2036,32 +2036,66 @@ def forget_readable():
     """For file changes the catalog does not see."""
     availability["changes"]=None
 
-class Downloads:
-    """Comics waiting to be downloaded, one at a time, into the library that was open when they were queued."""
+def comic_title(key):
+    """The title to show for key: the library's, else the one in the JM results on screen."""
+    title=book(key).get("Clean title") or ""
+    if not title:
+        title=next((item["title"] for item in jm_results["items"] if "JM"+item["number"]==key),"")
+    return title
+
+class Tasks:
+    """Work that takes long and may fail, one task for each comic: downloads, one at a time, for the library
+    that was open when they were queued. The details beside the list and JM results read the same tasks."""
+
+    KINDS=("download",)
 
     def __init__(self):
-        self.tasks={}
-        self.order=[]
-        self.current=None
-        self.control=None
-        # Set while JMFolio waits for the running download to stop before it closes or switches.
+        # id -> task, in the order they were added. A task is a dict: kind, key, title, state (waiting,
+        # running, cancelling, done, failed or cancelled) and what its kind adds.
+        self.rows={}
+        self.last=0
+        # The newest task of each (kind, comic).
+        self.newest={}
+        self.running={kind:None for kind in self.KINDS}
+        # Threads that still run, also those of tasks that are over for the user.
+        self.workers=set()
+        # Set while JMFolio waits for running tasks to stop before it closes or switches.
         self.stopping=False
-        # Why the queue stopped: the site cannot be reached or the disk is full. Retry failed continues.
+        # Why waiting tasks do not start: the site cannot be reached or the disk is full. A retry continues.
         self.paused=""
-        self.summary={"added":[],"failed":[]}
+        self.summary={"added":[],"failed":[],"cancelled":[]}
+        self.ticking=False
 
-    def state(self,key):
-        task=self.tasks.get(key)
+    def new(self,kind,key):
+        old=self.newest.get((kind,key))
+        if old is not None:
+            # One row for each comic: a new try replaces the old result.
+            self.rows.pop(old["id"],None)
+        self.last+=1
+        task={"id":self.last,"kind":kind,"key":key,"title":comic_title(key),"state":"waiting","report":None,"since":0.0,
+              "error":None,"pages":0,"left":None,"control":None}
+        self.rows[task["id"]]=self.newest[(kind,key)]=task
+        return task
+
+    def of(self,key,kind="download"):
+        return self.newest.get((kind,key))
+
+    def state(self,key,kind="download"):
+        task=self.newest.get((kind,key))
         return task["state"] if task else None
 
-    def waiting(self):
-        return [key for key in self.order if self.tasks[key]["state"]=="waiting"]
+    def waiting(self,kind="download"):
+        return [task for task in self.rows.values() if task["kind"]==kind and task["state"]=="waiting"]
+
+    def pending(self,key):
+        """Whether a task of key still waits or runs: such a comic cannot be deleted."""
+        return any(task["key"]==key and task["state"] in ("waiting","running") for task in self.rows.values())
 
     def busy(self):
-        return self.current is not None or bool(self.waiting())
+        return any(task["state"] in ("waiting","running","cancelling") for task in self.rows.values())
 
-    def add(self,keys):
-        """Queue keys. Comics that can be read already, and those queued or downloading, are skipped.
+    def download(self,keys):
+        """Queue downloads of keys. Comics that can be read already, and those queued or downloading, are skipped.
         Returns how many were queued."""
         if self.stopping:
             return 0
@@ -2069,120 +2103,220 @@ class Downloads:
         for key in keys:
             if readable().get(key) or self.state(key) in ("waiting","running"):
                 continue
-            self.tasks[key]={"key":key,"state":"waiting","progress":None,"error":""}
-            if key in self.order:
-                self.order.remove(key)
-            self.order.append(key)
+            self.new("download",key)
             queued+=1
         if queued:
             self.paused=""
         self.start_next()
-        show_downloads()
+        show_tasks()
         return queued
 
     def start_next(self):
-        if self.current is not None or switch_pending or self.stopping or self.paused:
+        if switch_pending or self.stopping or self.paused:
             return
-        waiting=self.waiting()
-        if not waiting:
+        for kind in self.KINDS:
+            waiting=self.waiting(kind)
+            if self.running[kind] is None and waiting:
+                getattr(self,"run_"+kind)(waiting[0])
+        self.tick()
+
+    def tick(self):
+        """While something runs, show its progress, and the seconds a download has waited for a page."""
+        if self.ticking:
             return
-        key=waiting[0]
-        task=self.tasks[key]
-        task.update(state="running",progress=None,error="")
-        self.current=key
-        control=self.control=jm_source.new_control()
-        folder=None
+        def again():
+            self.ticking=False
+            if any(task["state"] in ("running","cancelling") for task in self.rows.values()):
+                show_tasks()
+                self.tick()
+        self.ticking=True
+        root.after(400,again)
+
+    def run_download(self,task):
+        key=task["key"]
+        task.update(state="running",report={"step":"details","pages":0,"total":0},since=time.monotonic(),error=None,
+                    pages=0,left=None)
+        self.running["download"]=task
+        control=task["control"]=jm_source.new_control()
+        session=JM
         result={}
+        def report(update):
+            # Called from download threads. The clock restarts when the details are read and when a page arrives.
+            before=task["report"]
+            if (before["step"]=="details")!=(update["step"]=="details") or before["pages"]!=update["pages"]:
+                task["since"]=time.monotonic()
+            task["report"]=update
         def work():
-            nonlocal folder
             try:
-                folder=Path(tempfile.mkdtemp(prefix=f"jm-{key}-",dir=temp_dir))
-                details,pages=JM.download(key[2:],folder/"pages",control=control,
-                                          progress=lambda report:task.__setitem__("progress",(report["chapter"],report["chapters"],report["pages"])))
-                archive=pack_pages(pages,folder/f"{key}.zip")
-                result.update(details=details,zip=archive,prepared=prepare_import(archive),pages=len(pages))
+                folder=result["folder"]=Path(tempfile.mkdtemp(prefix=f"jm-{key}-",dir=temp_dir))
+                details,pages=session.download(key[2:],folder/"pages",control=control,progress=report)
+                if not control.is_cancelled:
+                    task["report"]={**task["report"],"step":"packing"}
+                    archive=pack_pages(pages,folder/f"{key}.zip")
+                    result.update(details=details,zip=archive,prepared=prepare_import(archive),pages=len(pages))
             except Exception as error:
                 result["error"]=error
         worker=threading.Thread(target=work,daemon=True)
+        self.workers.add(worker)
         worker.start()
-        def finish():
+        def watch():
             if worker.is_alive():
-                show_downloads()
-                root.after(200,finish)
+                root.after(200,watch)
                 return
-            self.current=None
-            self.control=None
-            try:
-                if control.is_cancelled:
-                    raise jm_source.Cancelled()
-                if "error" in result:
-                    raise result["error"]
-                # The comic is saved with its details only now, after every page arrived.
-                apply_import(result["zip"],result["prepared"],confirmed=key,
-                             details=catalog_fields(result["details"],result["pages"]))
-                task["state"]="done"
-                self.summary["added"].append(key)
-            except jm_source.Cancelled:
-                task["state"]="cancelled"
-            except Exception as error:
-                task.update(state="failed",error=jm_message(error))
-                self.summary["failed"].append(key)
-                if isinstance(error,(jm_source.Unreachable,OSError)):
-                    # The next comics would fail the same way: wait until the user retries.
-                    self.paused=task["error"]
-            finally:
-                if folder is not None:
-                    shutil.rmtree(folder,ignore_errors=True)
-            refresh()
-            # Between two comics: a JM component that arrived meanwhile takes over from here.
-            try_new_component()
-            self.start_next()
-            if not self.busy() or self.paused:
-                self.report()
-            show_downloads()
-        root.after(200,finish)
+            self.workers.discard(worker)
+            self.finish_download(task,result)
+        root.after(200,watch)
+
+    def finish_download(self,task,result):
+        """In the main thread, once the download's thread is over: add the comic, or say why not, and clean up."""
+        key=task["key"]
+        if self.running["download"] is task:
+            self.running["download"]=None
+        try:
+            if task["state"]=="cancelling":
+                raise jm_source.Cancelled()
+            if "error" in result:
+                raise result["error"]
+            # The comic is saved with its details only now, after every page arrived.
+            apply_import(result["zip"],result["prepared"],confirmed=key,
+                         details=catalog_fields(result["details"],result["pages"]))
+            task["state"]="done"
+            self.summary["added"].append(key)
+        except jm_source.Cancelled:
+            task["state"]="cancelled"
+            self.summary["cancelled"].append(key)
+        except Exception as error:
+            task.update(state="failed",error=error)
+            self.summary["failed"].append(key)
+            if isinstance(error,(jm_source.Unreachable,OSError)) or getattr(error,"no_response",False):
+                # The next comics would fail the same way: wait until the user retries.
+                self.paused=failure_reason(error)
+        finally:
+            folder=result.get("folder")
+            if folder is not None:
+                # What the download leaves behind is counted before it is removed, for the report.
+                pages=folder/"pages"
+                task["pages"]=sum(1 for page in pages.rglob("*") if page.is_file()) if pages.is_dir() else 0
+                shutil.rmtree(folder,ignore_errors=True)
+                task["left"]=folder if folder.exists() else None
+        refresh()
+        # Between two comics: a JM component that arrived meanwhile takes over from here.
+        try_new_component()
+        self.start_next()
+        if not self.busy() or self.paused:
+            self.report()
+        show_tasks()
 
     def report(self):
-        added,failed=self.summary["added"],self.summary["failed"]
-        if not added and not failed:
+        added,failed,cancelled=(self.summary[name] for name in ("added","failed","cancelled"))
+        if not added and not failed and not cancelled:
             return
-        text=tr("Downloads finished: {added} added, {failed} failed",added=len(added),failed=len(failed))
+        text=tr("Downloads finished: {added} added, {failed} failed, {cancelled} canceled",added=len(added),failed=len(failed),
+                cancelled=len(cancelled))
         if self.paused:
             text=tr("Downloads paused: {error} · Retry failed downloads continues them",error=self.paused)
         if failed:
             text+=" · "+tr("Failed: {keys}",keys=", ".join(failed[:8])+("…" if len(failed)>8 else ""))
         status.set(text)
-        self.summary={"added":[],"failed":[]}
+        self.summary={"added":[],"failed":[],"cancelled":[]}
 
-    def cancel(self,key):
-        task=self.tasks.get(key)
-        if task and task["state"]=="waiting":
+    def cancel(self,task):
+        if task["state"]=="waiting":
             task["state"]="cancelled"
-        elif task and task["state"]=="running" and self.control is not None:
-            self.control.cancel()
-        show_downloads()
+            self.summary["cancelled"].append(task["key"])
+        elif task["state"]=="running":
+            task["state"]="cancelling"
+            task["control"].cancel()
+            # A request that is under way cannot be interrupted and may take a while to come back. The next
+            # comic does not wait for it; this one is cleaned up when its thread ends.
+            if self.running[task["kind"]] is task:
+                self.running[task["kind"]]=None
+            self.start_next()
+        if not self.busy():
+            self.report()
+        show_tasks()
 
     def cancel_waiting(self):
-        for key in self.waiting():
-            self.tasks[key]["state"]="cancelled"
+        for task in self.waiting():
+            task["state"]="cancelled"
+            self.summary["cancelled"].append(task["key"])
         self.paused=""
-        show_downloads()
+        show_tasks()
 
     def cancel_all(self):
         self.cancel_waiting()
-        if self.control is not None:
-            self.control.cancel()
+        for task in list(self.rows.values()):
+            if task["state"]=="running":
+                self.cancel(task)
 
     def retry_failed(self):
         """Queue the failed comics again, and continue a paused queue."""
         self.paused=""
-        self.add([key for key in self.order if self.tasks[key]["state"]=="failed"])
+        self.download([task["key"] for task in list(self.rows.values()) if task["kind"]=="download" and task["state"]=="failed"])
+        self.start_next()
+        show_tasks()
 
-downloads=Downloads()
+tasks=Tasks()
+
+def failure_reason(error):
+    """Why a download failed, in a few words, by what jm_source says about the error."""
+    if isinstance(error,jm_source.NotFound):
+        return (tr("The comic does not exist, or this account cannot see it") if JM.user else
+                tr("The comic does not exist, or only logged-in accounts can see it"))
+    if isinstance(error,jm_source.Incomplete):
+        counts={"received":error.received,"total":error.total}
+        if error.no_response:
+            return (tr("Received {received} of {total} pages, then the site stopped responding",**counts) if error.total else
+                    tr("Received {received} pages, then the site stopped responding",received=error.received))
+        return (tr("Received {received} of {total} pages; the others did not download, and the reason is not known",**counts)
+                if error.total else tr("Received {received} pages; the others did not download, and the reason is not known",
+                                       received=error.received))
+    if isinstance(error,jm_source.Unreachable) and error.no_response:
+        return {"details":tr("The site did not respond while reading the comic's details"),
+                "chapter":tr("The site did not respond while reading the page list")}.get(
+                    error.step,tr("The site did not respond while waiting for page 1"))
+    if isinstance(error,jm_source.JmError):
+        return jm_message(error)
+    return str(error)
+
+def task_status(task):
+    """What a task is doing or how it ended, in one line. The same words go wherever the task is shown."""
+    state=task["state"]
+    if state=="waiting":
+        return tr("Waiting, number {position} in line",position=[each["id"] for each in tasks.waiting(task["kind"])].index(task["id"])+1)
+    if state=="cancelling":
+        return tr("Canceling…")
+    if state=="running":
+        report=task["report"]
+        if report["step"]=="details":
+            return tr("Reading the comic's details…")
+        if report["step"]=="packing":
+            return tr("Packing the pages…")
+        if not report["pages"]:
+            return tr("Waiting for page 1 ({seconds} s)",seconds=int(time.monotonic()-task["since"]))
+        if report["total"]:
+            return tr("Downloaded {pages} of {total} pages",pages=report["pages"],total=report["total"])
+        return tr("Downloaded {pages} pages",pages=report["pages"])
+    if state=="done":
+        return tr("Added to the library")
+    if state=="failed":
+        return tr("Download failed: {error}",error=failure_reason(task["error"]))
+    if task["left"] is not None:
+        return tr("Canceled · temporary files are still in {path}",path=task["left"])
+    if task["pages"]:
+        return tr("Canceled · removed the {pages} downloaded pages",pages=task["pages"])
+    return tr("Canceled")
+
+def task_detail(task):
+    """task_status with what it means for the comic, for the details beside the list."""
+    text=task_status(task)
+    if task["state"]=="cancelled" and task["left"] is None:
+        text+=tr(". Nothing was added to the library; downloading again starts from the beginning.")
+    return text
 
 def row_status(key):
     """The status column of a library comic."""
-    state=downloads.state(key)
+    state=tasks.state(key)
     if state=="running":
         return tr("Downloading…")
     if state=="waiting":
@@ -2191,46 +2325,48 @@ def row_status(key):
         return tr("Ready")
     return tr("Download failed") if state=="failed" else tr("No file")
 
-def show_downloads():
-    """The running download next to the status bar, its row and the selected comic's details."""
-    waiting=len(downloads.waiting())
-    if downloads.current is not None:
-        task=downloads.tasks[downloads.current]
-        chapter,chapters,count=task["progress"] or (0,0,0)
-        text=tr("Downloading {key} · chapter {chapter} of {chapters} · {pages} pages",key=downloads.current,
-                chapter=chapter,chapters=chapters or "…",pages=count)
+def show_tasks():
+    """The running download next to the status bar, the rows of the comics with tasks and the selected comic's details."""
+    waiting=len(tasks.waiting())
+    running=tasks.running["download"]
+    if running is not None:
+        text=f"{running['key']} · {task_status(running)}"
         download_status.set(text+(" · "+tr("{count} waiting",count=waiting) if waiting else ""))
-    elif downloads.paused and waiting:
+    elif tasks.paused and waiting:
         download_status.set(tr("Downloads paused · {count} waiting",count=waiting))
     else:
         download_status.set("")
-    for key in downloads.tasks:
+    for task in tasks.rows.values():
+        key=task["key"]
         if search_mode.get()=="library" and tree.exists(key):
             tree.set(key,"Status",row_status(key))
         elif search_mode.get()=="jm" and tree.exists("jm:"+key[2:]):
             tree.set("jm:"+key[2:],"Status",result_status(key))
     update_download_panel()
 
-def finish_downloads(then):
-    """Before quitting or switching: offer to cancel the downloads of this library, wait for the running
-    one to stop, then run then(). Returns False when the user keeps them, or is already waiting."""
-    if downloads.stopping:
+def finish_tasks(then):
+    """Before quitting or switching: offer to cancel the tasks of this library, wait for the running ones to
+    stop, then run then(). Returns False when the user keeps them, or is already waiting."""
+    if tasks.stopping:
         return False
-    if not downloads.busy():
+    unfinished=[task for task in tasks.rows.values() if task["state"] in ("waiting","running")]
+    if not unfinished:
         then()
         return True
-    count=len(downloads.waiting())+(downloads.current is not None)
     if not messagebox.askyesno(tr("Downloads in progress"),tr("{count} comics are still downloading or waiting. Cancel them and continue?",
-                                                               count=count),parent=root,default="no"):
+                                                               count=len(unfinished)),parent=root,default="no"):
         return False
-    downloads.stopping=True
-    downloads.cancel_all()
+    tasks.stopping=True
+    tasks.cancel_all()
     status.set(tr("Stopping the download…"))
+    started=time.monotonic()
     def wait():
-        if downloads.current is not None:
+        # A request that does not come back is not waited for: what it leaves in the library's temporary
+        # folder is removed the next time the library opens.
+        if tasks.workers and time.monotonic()-started<3:
             root.after(100,wait)
             return
-        downloads.stopping=False
+        tasks.stopping=False
         then()
     wait()
     return True
@@ -2251,7 +2387,7 @@ def read():
     if not key or import_running:return
     editions=readable_editions(key)
     if not editions and not has_edition(key):
-        if downloads.state(key) in ("running","waiting"):
+        if tasks.state(key) in ("running","waiting"):
             messagebox.showinfo(tr("Still downloading"),tr("{key} is still downloading. You can read it when the download has finished.",key=key),parent=root)
             return
         # The details on the right offer both ways to get the ZIP.
@@ -2736,7 +2872,7 @@ def switch_library():
     if create and not confirm_new_library(target):
         return
     # The download queue belongs to this library.
-    finish_downloads(lambda: reopen(target, create, tr("Opening {path}…", path=target), tr("Could not switch libraries")))
+    finish_tasks(lambda: reopen(target, create, tr("Opening {path}…", path=target), tr("Could not switch libraries")))
 
 def reopen(target, create, progress, failure_title, undo=None):
     """Open target in a new JMFolio window and close this one once that window reports a
@@ -2836,7 +2972,7 @@ def change_language(_=None):
         reopen(library, False, tr("Switching to {language}…", language=LANGUAGES[code]),
                tr("Could not change the language"), undo)
 
-    if not finish_downloads(switch):
+    if not finish_tasks(switch):
         language_choice.set(LANGUAGES[current_language])
 
 def open_folder(path):
@@ -2859,7 +2995,7 @@ def in_library(key):
 
 def result_status(key):
     """The status column of a JM search result."""
-    state=downloads.state(key)
+    state=tasks.state(key)
     if state=="running":
         return tr("Downloading…")
     if state=="waiting":
@@ -3067,37 +3203,51 @@ def show_info(key,text,cover=None,load_cover=None,note=""):
     info_text.yview_moveto(top)
 
 def task_text(key):
-    task=downloads.tasks.get(key) or {}
-    state=task.get("state")
-    if state=="running":
-        chapter,chapters,count=task.get("progress") or (0,0,0)
-        return tr("Downloading: chapter {chapter} of {chapters} · {pages} pages",chapter=chapter,chapters=chapters or "…",pages=count)
-    if state=="waiting":
-        return tr("Waiting to download ({position} in line)",position=downloads.waiting().index(key)+1)
-    if state=="failed":
-        return tr("Download failed: {error}",error=task["error"])
-    return ""
+    """What the download of key is doing or how it ended; "" without one."""
+    task=tasks.of(key)
+    if task is None or (task["state"]=="done" and not readable().get(key)):
+        # Added once, but its ZIP is gone again: the download says nothing about the comic as it is now.
+        return ""
+    return task_detail(task)
+
+def download_choices_for(key,first):
+    """The buttons for a comic without a ZIP, by its download: (text, command) pairs. first is the text of
+    the button that starts a download."""
+    task=tasks.of(key)
+    state=task["state"] if task else None
+    if state in ("running","waiting"):
+        return [(tr("Cancel this download"),lambda:tasks.cancel(task))]
+    if state!="failed":
+        return [(first,lambda:tasks.download([key]))]
+    error=task["error"]
+    if isinstance(error,jm_source.NotFound) and not JM.user:
+        # It may be a comic that only accounts can see.
+        return [(tr("Log in and try again"),lambda:log_in(then=lambda:tasks.download([key])))]
+    choices=[(tr("Try again"),lambda:tasks.download([key]))]
+    if isinstance(error,jm_source.Unreachable) or getattr(error,"no_response",False):
+        choices.append((tr("Test connection…"),test_connection))
+    return choices
 
 def update_download_panel():
     """The download actions of the selected comic: in its details, or in a JM result's."""
     key=current()
-    state=downloads.state(key) if key else None
+    state=tasks.state(key) if key else None
     if key is None or (readable().get(key) and state not in ("running","waiting")):
         download_box.pack_forget()
     else:
-        if state in ("running","waiting"):
-            choices=[(tr("Cancel this download"),lambda:downloads.cancel(key))]
-        else:
-            choices=[(tr("Try again") if state=="failed" else tr("Download to library"),lambda:downloads.add([key])),
-                     (tr("Import ZIP…"),lambda:import_zip_for(key))]
+        choices=download_choices_for(key,tr("Download to library"))
+        if state not in ("running","waiting"):
+            choices.append((tr("Import ZIP…"),lambda:import_zip_for(key)))
         download_text.set(task_text(key) or (tr("The ZIP is missing from the library folder.") if has_edition(key) else
                                              tr("There is no ZIP for this comic yet.")))
         offer(download_actions,download_choices,choices)
-        if state not in ("running","waiting"):
-            download_choices[0].configure(state="disabled" if switch_pending or downloads.stopping else "normal")
-            download_choices[1].configure(state="disabled" if import_running or switch_pending else "normal")
-        else:
-            download_choices[0].configure(state="normal")
+        for button,(text,_) in zip(download_choices,choices):
+            if text==tr("Import ZIP…"):
+                button.configure(state="disabled" if import_running or switch_pending else "normal")
+            elif text in (tr("Cancel this download"),tr("Test connection…")):
+                button.configure(state="normal")
+            else:
+                button.configure(state="disabled" if switch_pending or tasks.stopping else "normal")
         if not download_box.winfo_manager():
             download_box.pack(fill="x",pady=(8,0),after=review_button if review_button.winfo_manager() else selection_buttons[-1])
     selection=tree.selection()
@@ -3106,19 +3256,17 @@ def update_download_panel():
 
 def update_result_actions(number):
     key="JM"+number
-    state=downloads.state(key)
-    if state in ("running","waiting"):
-        choices=[(tr("Cancel this download"),lambda:downloads.cancel(key))]
-    elif in_library(key):
+    state=tasks.state(key)
+    if in_library(key) and state not in ("running","waiting"):
         choices=[(tr("Show in library"),lambda:go_to_library(key))]
         if not readable().get(key):
-            choices.append((tr("Download to library"),lambda:downloads.add([key])))
+            choices+=download_choices_for(key,tr("Download to library"))
     else:
-        choices=[(tr("Download and add"),lambda:downloads.add([key]))]
+        choices=download_choices_for(key,tr("Download and add"))
     offer(result_actions,result_choices,choices)
     for button,(text,_) in zip(result_choices,choices):
-        button.configure(state="disabled" if text!=tr("Show in library") and state not in ("running","waiting")
-                         and (switch_pending or downloads.stopping) else "normal")
+        button.configure(state="disabled" if text not in (tr("Show in library"),tr("Cancel this download"),tr("Test connection…"))
+                         and (switch_pending or tasks.stopping) else "normal")
     result_state.set(task_text(key))
 
 def show_result_detail(number):
@@ -3143,14 +3291,14 @@ def show_result_detail(number):
 
 def show_multi_detail(keys):
     can_read=sum(1 for key in keys if readable().get(key))
-    queued=sum(1 for key in keys if downloads.state(key) in ("waiting","running"))
+    queued=sum(1 for key in keys if tasks.state(key) in ("waiting","running"))
     missing=len(keys)-can_read-queued
     show_info(None,"")
     multi_text.set(tr("{count} comics selected",count=len(keys))+"\n\n"+
                    tr("{readable} can be read · {missing} without a ZIP · {queued} downloading or waiting",
                       readable=can_read,missing=missing,queued=queued))
     multi_download.configure(text=tr("Download the missing ones ({count})",count=missing),
-                             state="normal" if missing and not (switch_pending or downloads.stopping) else "disabled")
+                             state="normal" if missing and not (switch_pending or tasks.stopping) else "disabled")
     for button in (multi_export,multi_trash):
         button.configure(state="disabled" if import_running or switch_pending else "normal")
 
@@ -3161,8 +3309,8 @@ def download_selected():
     """Queue the selected comics that have no readable ZIP; one queue, each JM number once."""
     keys=selected_keys()
     can_read=sum(1 for key in keys if readable().get(key))
-    already=sum(1 for key in keys if not readable().get(key) and downloads.state(key) in ("waiting","running"))
-    queued=downloads.add(keys)
+    already=sum(1 for key in keys if not readable().get(key) and tasks.state(key) in ("waiting","running"))
+    queued=tasks.download(keys)
     status.set(tr("Queued {count} downloads · skipped {readable} that can be read and {queued} already queued",
                   count=queued,readable=can_read,queued=already))
 
@@ -3177,8 +3325,12 @@ def use_jm_session(session):
     if search_mode.get()=="jm":
         show_jm_results()
 
-def log_in():
-    """Log in to JMComic for this session, or log out. The password is sent to JMComic only, and saved nowhere."""
+def log_in(then=None):
+    """Log in to JMComic for this session, or log out. The password is sent to JMComic only, and saved nowhere.
+    then() runs after a login, for what needed one."""
+    if JM.user and then is not None:
+        then()
+        return
     if JM.user:
         JM.logout()
         use_jm_session(jm_source.Source())
@@ -3238,6 +3390,8 @@ def log_in():
             status.set(tr("Logged in to JMComic as {name}",name=user))
             if repeat_search:
                 run_jm_search()
+            if then is not None:
+                then()
         root.after(100,finish)
     submit_button=ttk.Button(buttons,text=tr("Log in"),command=submit)
     submit_button.pack(side="right")
@@ -3334,8 +3488,8 @@ def set_actions():
             review_button.pack(fill="x",pady=2,after=selection_buttons[-1])
     else:
         review_button.pack_forget()
-    jm_menu.entryconfigure(JM_RETRY,state="normal" if any(task["state"]=="failed" for task in downloads.tasks.values()) else "disabled")
-    jm_menu.entryconfigure(JM_CANCEL,state="normal" if downloads.waiting() else "disabled")
+    jm_menu.entryconfigure(JM_RETRY,state="normal" if any(task["state"]=="failed" for task in tasks.rows.values()) else "disabled")
+    jm_menu.entryconfigure(JM_CANCEL,state="normal" if tasks.waiting() else "disabled")
     update_download_panel()
 
 style=ttk.Style(); style.theme_use("clam"); style.configure("Treeview",rowheight=34)
@@ -3354,8 +3508,8 @@ jm_menu=tk.Menu(menubar,tearoff=False)
 jm_menu.add_command(label=tr("Log in to JMComic…"),command=log_in)
 jm_menu.add_command(label=tr("Test connection…"),command=test_connection)
 jm_menu.add_separator()
-jm_menu.add_command(label=tr("Retry failed downloads"),command=lambda:downloads.retry_failed())
-jm_menu.add_command(label=tr("Cancel waiting downloads"),command=lambda:downloads.cancel_waiting())
+jm_menu.add_command(label=tr("Retry failed downloads"),command=lambda:tasks.retry_failed())
+jm_menu.add_command(label=tr("Cancel waiting downloads"),command=lambda:tasks.cancel_waiting())
 JM_LOGIN,JM_TEST,JM_RETRY,JM_CANCEL=0,1,3,4
 menubar.add_cascade(label="JM",menu=jm_menu)
 root.configure(menu=menubar)
@@ -3429,7 +3583,7 @@ download_box=ttk.Frame(single_panel)
 download_text=tk.StringVar()
 ttk.Label(download_box,textvariable=download_text,wraplength=220,justify="left").pack(anchor="w",pady=(0,2))
 download_actions=ttk.Frame(download_box); download_actions.pack(fill="x")
-download_choices=[ttk.Button(download_actions) for _ in range(2)]
+download_choices=[ttk.Button(download_actions) for _ in range(3)]
 single_panel.pack(fill="x")
 multi_panel=ttk.Frame(side)
 multi_text=tk.StringVar()
@@ -3443,7 +3597,7 @@ multi_trash=ttk.Button(multi_panel,text=tr("Move selected to Recently Deleted"),
 multi_trash.pack(fill="x",pady=2)
 result_panel=ttk.Frame(side)
 result_actions=ttk.Frame(result_panel); result_actions.pack(fill="x")
-result_choices=[ttk.Button(result_actions) for _ in range(2)]
+result_choices=[ttk.Button(result_actions) for _ in range(3)]
 result_state=tk.StringVar(); result_details=tk.StringVar()
 ttk.Label(result_panel,textvariable=result_state,wraplength=220,justify="left").pack(anchor="w",pady=(6,0))
 # Read-only text: it can be selected and copied, and the wheel scrolls it. details and result_details keep
@@ -3666,7 +3820,7 @@ def restart_to_update():
             show_update_state()
             return
         request_close()
-    finish_downloads(restart)
+    finish_tasks(restart)
 
 def open_updates():
     reason=updater.why_not_updatable()
@@ -3754,7 +3908,7 @@ def request_close():
     if import_running:
         messagebox.showinfo(tr("Import in progress"),tr("Wait for the current import to finish before closing JMFolio."),parent=root)
         return
-    finish_downloads(root.destroy)
+    finish_tasks(root.destroy)
 root.protocol("WM_DELETE_WINDOW",request_close)
 if WINDOWING == "aqua":
     # Command-Q and the app menu's Quit go through the same check as the close button.
