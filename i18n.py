@@ -542,6 +542,14 @@ ZH = {
     "The catalog is reachable": "目录可访问",
     "Images of {key} can be loaded": "{key} 的图片可以读取",
     "Last test: {time}": "最近一次测试：{time}",
+    "JMFolio now uses JM component {version}": "JMFolio 已改用 JM 组件 {version}",
+    "JM component {version} did not load, so JMFolio keeps the one it had.": "JM 组件 {version} 没能加载，JMFolio 继续用原来的。",
+    "JM component {version} is ready. JMFolio uses it once you log out of JMComic, or the next time it starts.":
+        "JM 组件 {version} 已准备好，退出 JM 登录后或下次启动时开始使用。",
+    "JM component: {version}": "JM 组件：{version}",
+    "JM component: {version} (built in)": "JM 组件：{version}（内置）",
+    "Could not update the JM component: {error}": "无法更新 JM 组件：{error}",
+    "The JM component could not be installed: {error}": "无法安装 JM 组件：{error}",
     # Dialogs
     "OK": "确定",
     "Cancel": "取消",

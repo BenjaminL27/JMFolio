@@ -8,6 +8,9 @@ starts the new version, and puts the previous one back if the new one does not r
 
 Everything stays in the program folder; the library pointer and anything else the user keeps there
 is never touched.
+
+The list may also name a JM component (see components.py): jmcomic's Python code with JMFolio's interface
+to it, which updates on its own, without a new JMFolio.
 """
 import base64
 import hashlib
@@ -23,6 +26,7 @@ import urllib.request
 import zipfile
 
 from app_paths import FROZEN, VERSION, pointer_file, program_dir
+import components
 from i18n import tr
 
 MANIFEST_URL = "https://github.com/BenjaminL27/JMFolio/releases/latest/download/update.json"
@@ -149,15 +153,21 @@ def fetch(url, limit, timeout=20):
     return data
 
 
-def check(timeout=20):
-    """The newer version on the releases page as {"version", "package"}, or None when this one is current."""
+def check_list(timeout=20):
+    """The update list on the releases page, once its signature is checked."""
     url = manifest_url()
     data = fetch(url, 1_000_000, timeout)
     try:
         signature = base64.b64decode(fetch(url + ".sig", 10_000, timeout).strip(), validate=True)
     except ValueError as error:
         raise UpdateError(tr("The update list is not signed by JMFolio's release key.")) from error
-    manifest = verify(data, signature)
+    return verify(data, signature)
+
+
+def check(timeout=20, manifest=None):
+    """The newer version in the update list as {"version", "package"}, or None when this one is current."""
+    if manifest is None:
+        manifest = check_list(timeout)
     version = str(manifest.get("version", ""))
     if not newer(version):
         return None
@@ -166,7 +176,66 @@ def check(timeout=20):
         raise UpdateError(tr("Version {version} has no package for this system yet.", version=version))
     if os.path.basename(package["file"]) != package["file"]:
         raise UpdateError(tr("The update list could not be read."))
-    return {"version": version, "package": package, "components": manifest.get("components") or {}}
+    return {"version": version, "package": package}
+
+
+def fetch_file(url, size, sha256, path, progress=None, cancelled=None, timeout=30):
+    """Download url to path, checking its size and SHA-256; nothing is kept when they differ."""
+    partial = path.with_name(path.name + ".part")
+    digest = hashlib.sha256()
+    done = 0
+    request = urllib.request.Request(url, headers={"User-Agent": f"JMFolio/{VERSION}"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response, partial.open("wb") as output:
+            for chunk in iter(lambda: response.read(1 << 20), b""):
+                if cancelled and cancelled():
+                    raise UpdateError(tr("Download canceled."))
+                done += len(chunk)
+                if done > size:
+                    raise UpdateError(tr("The downloaded update does not match the update list."))
+                digest.update(chunk)
+                output.write(chunk)
+                if progress:
+                    progress(done, size)
+        if done != size or digest.hexdigest() != str(sha256).lower():
+            raise UpdateError(tr("The downloaded update does not match the update list."))
+        os.replace(partial, path)
+    except OSError as error:
+        raise UpdateError(tr("The update could not be downloaded: {error}", error=error)) from error
+    finally:
+        partial.unlink(missing_ok=True)
+    return path
+
+
+def component_update(manifest, current, folder=None):
+    """The JM component in the update list when it is newer than the version current and fits this
+    JMFolio, as its entry; otherwise None. A version that did not load before is not offered again."""
+    entry = (manifest.get("components") or {}).get("jm")
+    if not isinstance(entry, dict) or entry.get("interface") != components.INTERFACE:
+        return None
+    version = str(entry.get("version", ""))
+    if components.numbers(version) <= components.numbers(current):
+        return None
+    if (not all(entry.get(k) for k in ("file", "url", "size", "sha256"))
+            or os.path.basename(str(entry["file"])) != entry["file"] or os.path.basename(version) != version):
+        raise UpdateError(tr("The update list could not be read."))
+    if (components.base(folder) / (version + ".broken")).exists():
+        return None
+    return {**entry, "version": version}
+
+
+def download_component(entry, folder=None, timeout=30):
+    """Download a JM component, check it against the update list and unpack it next to the others.
+    Returns its folder. JMFolio starts using it when no JM task is running."""
+    target = update_dir(folder)
+    target.mkdir(exist_ok=True)
+    path = fetch_file(entry["url"], entry["size"], entry["sha256"], target / entry["file"], timeout=timeout)
+    try:
+        return components.install(path, {"version": entry["version"], "interface": entry["interface"]}, folder)
+    except components.ComponentError as error:
+        raise UpdateError(tr("The JM component could not be installed: {error}", error=error)) from error
+    finally:
+        path.unlink(missing_ok=True)
 
 
 def download(update, progress=None, cancelled=None, folder=None, timeout=30):
@@ -174,30 +243,7 @@ def download(update, progress=None, cancelled=None, folder=None, timeout=30):
     package = update["package"]
     target = update_dir(folder)
     target.mkdir(exist_ok=True)
-    path = target / package["file"]
-    partial = path.with_name(path.name + ".part")
-    digest = hashlib.sha256()
-    done = 0
-    request = urllib.request.Request(package["url"], headers={"User-Agent": f"JMFolio/{VERSION}"})
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response, partial.open("wb") as output:
-            for chunk in iter(lambda: response.read(1 << 20), b""):
-                if cancelled and cancelled():
-                    raise UpdateError(tr("Download canceled."))
-                done += len(chunk)
-                if done > package["size"]:
-                    raise UpdateError(tr("The downloaded update does not match the update list."))
-                digest.update(chunk)
-                output.write(chunk)
-                if progress:
-                    progress(done, package["size"])
-        if done != package["size"] or digest.hexdigest() != package["sha256"].lower():
-            raise UpdateError(tr("The downloaded update does not match the update list."))
-        os.replace(partial, path)
-    except OSError as error:
-        raise UpdateError(tr("The update could not be downloaded: {error}", error=error)) from error
-    finally:
-        partial.unlink(missing_ok=True)
+    fetch_file(package["url"], package["size"], package["sha256"], target / package["file"], progress, cancelled, timeout)
     note = {"version": update["version"], "file": package["file"], "size": package["size"],
             "sha256": package["sha256"].lower(), "platform": platform_key()}
     (target / PENDING).write_text(json.dumps(note, indent=2), encoding="utf-8")

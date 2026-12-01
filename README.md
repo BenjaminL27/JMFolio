@@ -49,7 +49,7 @@ JMFolio 只在你用 JM 搜索、下载、登录、测试连接或检查更新�
 
 ## 更新
 
-点窗口右下角的「检查更新」。有新版本时 JMFolio 在后台下载，下次启动时自动安装，也可以点「立即重启更新」。更新只替换程序文件，书库和书库位置都不变；新版本打不开时会自动换回旧版本。JMFolio 默认在启动后检查一次更新，可以在「检查更新」窗口里关掉。
+点窗口右下角的「检查更新」。有新版本时 JMFolio 在后台下载，下次启动时自动安装，也可以点「立即重启更新」。更新只替换程序文件，书库和书库位置都不变；新版本打不开时会自动换回旧版本。JMFolio 默认在启动后检查一次更新，可以在「检查更新」窗口里关掉。下载 JM 作品用的组件（jmcomic）也随检查更新单独更新，不必等 JMFolio 出新版：新组件下载后，正在下载的那本照常下完，下一本开始用新组件；登录 JM 时等退出登录或下次启动再换。新组件加载失败时继续用原来的。
 
 从源码运行时请用 git 更新。程序装在不能写入的位置（例如 Program Files），或 macOS 上 `JMFolio.app` 直接放在「应用程序」里时，不能在应用内更新，「检查更新」会提供发布页链接：下载新版本覆盖安装，或解压到新文件夹并把旧程序文件夹里的 `.folio-library` 复制过去。
 
@@ -122,7 +122,7 @@ JMFolio goes online only when you search, download, log in or test the connectio
 
 ### Updating
 
-Click **Check for updates** at the bottom right. A new version downloads in the background and installs the next time JMFolio starts, or click **Restart and update**. An update replaces only the program files; your library and the remembered library stay as they are, and if the new version does not start, the previous one comes back. JMFolio checks once after it starts; turn that off in the **Check for updates** window.
+Click **Check for updates** at the bottom right. A new version downloads in the background and installs the next time JMFolio starts, or click **Restart and update**. An update replaces only the program files; your library and the remembered library stay as they are, and if the new version does not start, the previous one comes back. JMFolio checks once after it starts; turn that off in the **Check for updates** window. The component that downloads from JMComic (jmcomic) also updates through this check, without a new JMFolio: the comic downloading when it arrives finishes as it started, and the next one uses the new component; while you are logged in to JMComic it waits until you log out or JMFolio starts again. If a new component does not load, JMFolio keeps the one it had.
 
 Update a source checkout with git. When the program is in a folder it cannot write to (such as Program Files), or on macOS when `JMFolio.app` is directly in Applications, it cannot update itself and **Check for updates** offers the releases page instead: install the new version over the old one, or extract it into a new folder and copy `.folio-library` from the old program folder.
 

@@ -12,6 +12,7 @@ import importlib.machinery
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import zipfile
@@ -95,18 +96,87 @@ def use(component_folder):
     return module
 
 
+def set_aside(component):
+    """Rename a component that does not load to *.broken: it is not tried, or downloaded, again."""
+    component = Path(component)
+    target = component.with_name(component.name + ".broken")
+    shutil.rmtree(target, ignore_errors=True)
+    try:
+        component.rename(target)
+    except OSError:
+        pass
+
+
+# The version of the jmcomic built into JMFolio, as numbers; load() sets it.
+built_in = ()
+
+
 def load(folder=None):
-    """jm_source from the newest working component, or the built-in one. Returns (module, component info or None)."""
+    """jm_source from the newest component that loads and is newer than the copy built into JMFolio,
+    or the built-in one. Returns (module, component info with its "folder", or None)."""
+    global built_in
+    module = use(None)
+    built_in = numbers(module.version())
+    chosen, tried = None, False
     for info, component in installed(folder):
+        if numbers(info.get("version")) <= built_in:
+            break
+        tried = True
         try:
-            return use(component), info
+            module, chosen = use(component), {**info, "folder": str(component)}
+            break
         except Exception:
-            # A component that does not load is set aside for good.
-            try:
-                component.rename(component.with_name(component.name + ".broken"))
-            except OSError:
-                pass
-    return use(None), None
+            set_aside(component)
+    if chosen is None and tried:
+        module = use(None)
+    prune(chosen, folder)
+    return module, chosen
+
+
+def switch(component, info, current, folder=None):
+    """Change to a newly installed component while JMFolio runs. If it does not load, it is set aside
+    and the current one (info or None for the built-in copy) is loaded again. Returns (module, info)."""
+    try:
+        chosen = {**info, "folder": str(component)}
+        module = use(component)
+    except Exception:
+        set_aside(component)
+        try:
+            return use(current["folder"] if current else None), current
+        except Exception:
+            return use(None), None
+    prune(chosen, folder)
+    return module, chosen
+
+
+def prune(chosen, folder=None):
+    """Remove what will not be used again: components no newer than the built-in copy, all but one of
+    those older than the one in use (kept to go back to), set-aside ones that are no newer than it,
+    and leftovers of an interrupted install."""
+    in_use = numbers(chosen["version"]) if chosen else built_in
+    usable = {component for _, component in installed(folder)}
+    try:
+        entries = list(base(folder).iterdir())
+    except OSError:
+        return
+    kept_older = False
+    for entry in sorted(entries, key=lambda entry: numbers(entry.name), reverse=True):
+        version = numbers(entry.name)
+        if entry.name.endswith(".new"):
+            remove = True
+        elif entry.name.endswith(".broken"):
+            remove = version <= in_use
+        elif entry not in usable:
+            # Another JMFolio's interface: not this one's to judge.
+            remove = False
+        elif version <= built_in:
+            remove = True
+        elif version < in_use:
+            remove, kept_older = kept_older, True
+        else:
+            remove = False
+        if remove:
+            shutil.rmtree(entry, ignore_errors=True)
 
 
 def install(package, info, folder=None):
@@ -137,10 +207,26 @@ def install(package, info, folder=None):
     return target
 
 
-def make(jmcomic_folder, jm_source_file, target):
-    """Pack a component ZIP from a jmcomic package folder and jm_source.py. Used by maintainers."""
+def make(jmcomic_folder, jm_source_file, target, version):
+    """Pack a component ZIP from a jmcomic package folder and jm_source.py. Used by maintainers
+    (tools/make_jm_component.py); component.json inside names its version and interface."""
+    source = Path(jm_source_file).read_text(encoding="utf-8")
+    found = re.search(r"^INTERFACE = (\d+)$", source, re.M)
+    if not found or not numbers(version) or os.path.basename(version) != version:
+        raise ComponentError("jm_source.py has no INTERFACE, or the version is not usable")
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.write(jm_source_file, "jm_source.py")
+        archive.writestr("jm_source.py", source)
         for path in sorted(Path(jmcomic_folder).rglob("*.py")):
             archive.write(path, "jmcomic/" + path.relative_to(jmcomic_folder).as_posix())
-    return target
+        archive.writestr("component.json", json.dumps({"version": version, "interface": int(found[1])}))
+    return Path(target)
+
+
+def package_info(package):
+    """The version and interface a component ZIP names in its component.json."""
+    try:
+        with zipfile.ZipFile(package) as archive:
+            info = json.loads(archive.read("component.json"))
+        return {"version": str(info["version"]), "interface": int(info["interface"])}
+    except (OSError, KeyError, ValueError, TypeError, zipfile.BadZipFile) as error:
+        raise ComponentError(f"{package} is not a JM component: {error}") from error

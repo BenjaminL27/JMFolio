@@ -1843,6 +1843,52 @@ def jm_message(error):
         return tr("JM features need the jmcomic package, which could not be loaded: {reason}",reason=error)
     return str(error)
 
+# JM calls run in threads of their own, so a slow site never holds up the reader's pages. A new JM
+# component is used only while none of them runs.
+jm_pool=ThreadPoolExecutor(max_workers=2)
+jm_futures=set()
+def jm_call(function,*args):
+    future=jm_pool.submit(function,*args)
+    jm_futures.add(future)
+    return future
+
+def jm_idle():
+    for future in list(jm_futures):
+        if future.done():
+            jm_futures.discard(future)
+    return downloads.current is None and not jm_futures
+
+# A JM component downloaded by the update check, as (its entry in the update list, its folder).
+component_update={"pending":None,"waiting":False}
+def try_new_component():
+    """Use the downloaded JM component as soon as no JM task runs: a running download finishes with the
+    one it started with. While logged in it waits, since a new component starts a new session."""
+    global jm_source,jm_component,JM
+    pending=component_update["pending"]
+    if pending is None or JM.user:
+        return
+    if not jm_idle():
+        if not component_update["waiting"]:
+            component_update["waiting"]=True
+            def again():
+                component_update["waiting"]=False
+                try_new_component()
+            root.after(1000,again)
+        return
+    component_update["pending"]=None
+    entry,folder=pending
+    jm_source,jm_component=components.switch(folder,{"version":entry["version"],"interface":entry["interface"]},jm_component)
+    JM=jm_source.Source()
+    if jm_component is not None and jm_component.get("folder")==str(folder):
+        status.set(tr("JMFolio now uses JM component {version}",version=entry["version"]))
+    else:
+        status.set(tr("JM component {version} did not load, so JMFolio keeps the one it had.",version=entry["version"]))
+
+def jm_component_text():
+    if jm_component:
+        return tr("JM component: {version}",version=jm_component["version"])
+    return tr("JM component: {version} (built in)",version=jm_source.version() or "—")
+
 # Which comics have an edition ZIP on disk, looked up again only when the catalog has changed:
 # the list refreshes on every keystroke in the search box.
 availability={"changes":None,"keys":{}}
@@ -1951,6 +1997,8 @@ class Downloads:
             finally:
                 shutil.rmtree(folder,ignore_errors=True)
             refresh()
+            # Between two comics: a JM component that arrived meanwhile takes over from here.
+            try_new_component()
             self.start_next()
             if not self.busy() or self.paused:
                 self.report()
@@ -2713,7 +2761,7 @@ def run_jm_search(event=None,more=False):
             return [{"number":found["number"],"title":found["title"],"author":"、".join(found["authors"]),"category":""}],1,{found["number"]:found}
         items,total=JM.search(text,page)
         return items,total,{}
-    future=pool.submit(work)
+    future=jm_call(work)
     def finish():
         if not future.done():
             root.after(100,finish)
@@ -2765,7 +2813,7 @@ def fetch_details(number):
     if number in jm_results["details"] or number in looking_up:
         return
     looking_up.add(number)
-    future=pool.submit(JM.lookup,number)
+    future=jm_call(JM.lookup,number)
     def finish():
         if not future.done():
             root.after(150,finish)
@@ -2907,6 +2955,8 @@ def log_in():
         update_jm_menu()
         status.set(tr("Logged out of JMComic"))
         detail()
+        # A JM component that waited for the login to end.
+        try_new_component()
         return
     window=tk.Toplevel(root)
     window.title(tr("Log in to JMComic"))
@@ -2932,7 +2982,7 @@ def log_in():
         submit_button.configure(state="disabled")
         note.set(tr("Logging in…"))
         password.delete(0,"end")
-        future=pool.submit(JM.login,user,secret)
+        future=jm_call(JM.login,user,secret)
         def finish():
             if not future.done():
                 root.after(100,finish)
@@ -3003,7 +3053,7 @@ def test_connection():
                 except Exception as error:
                     out["pages error"]=error
             return out
-        future=pool.submit(work)
+        future=jm_call(work)
         def finish():
             if not future.done():
                 root.after(150,finish)
@@ -3210,9 +3260,16 @@ def check_for_updates():
         return
     updates.update(busy=True,error="",progress=None)
     result={}
+    # The JM component in use, or the one waiting to be used.
+    waiting=component_update["pending"]
+    current=max((jm_component or {}).get("version") or jm_source.version() or "0",
+                waiting[0]["version"] if waiting else "0",key=components.numbers)
+    def explain(error):
+        return str(error) if isinstance(error,(updater.UpdateError,OSError)) else f"{type(error).__name__}: {error}"
     def work():
         try:
-            found=updater.check()
+            manifest=updater.check_list()
+            found=updater.check(manifest=manifest)
             result["found"]=found
             ready=updates["ready"]
             if found and not (ready and ready["version"]==found["version"]):
@@ -3220,7 +3277,14 @@ def check_for_updates():
                 result["ready"]=updater.download(found,lambda done,total:updates.__setitem__("progress",(done,total)))
         except Exception as error:
             # A quiet check keeps the error for the update window instead of showing it.
-            result["error"]=str(error) if isinstance(error,(updater.UpdateError,OSError)) else f"{type(error).__name__}: {error}"
+            result["error"]=explain(error)
+            return
+        try:
+            entry=updater.component_update(manifest,current)
+            if entry:
+                result["component"]=(entry,updater.download_component(entry))
+        except Exception as error:
+            result["error"]=tr("Could not update the JM component: {error}",error=explain(error))
     worker=threading.Thread(target=work,daemon=True)
     worker.start()
     def finish():
@@ -3234,6 +3298,12 @@ def check_for_updates():
             updates["ready"]=result["ready"]
             status.set(tr("JMFolio {version} is ready. It installs the next time JMFolio starts; Check for updates can restart now.",
                           version=updates["ready"]["version"]))
+        if result.get("component"):
+            component_update["pending"]=result["component"]
+            if JM.user:
+                status.set(tr("JM component {version} is ready. JMFolio uses it once you log out of JMComic, or the next time it starts.",
+                              version=result["component"][0]["version"]))
+            try_new_component()
         show_update_state()
     root.after(250,finish)
 
@@ -3261,6 +3331,7 @@ def show_update_state():
     else:
         text=""
     updates["text"].set(text)
+    updates["component"].configure(text=jm_component_text())
     updates["restart"].configure(state="normal" if ready and not updates["busy"] else "disabled")
     updates["check"].configure(state="disabled" if updates["busy"] else "normal")
 
@@ -3300,6 +3371,8 @@ def open_updates():
     frame=ttk.Frame(window,padding=16)
     frame.pack(fill="both",expand=True)
     ttk.Label(frame,text=tr("Installed version: {version}",version=VERSION)).pack(anchor="w")
+    updates["component"]=ttk.Label(frame,text=jm_component_text())
+    updates["component"].pack(anchor="w")
     updates["text"]=tk.StringVar(master=window)
     ttk.Label(frame,textvariable=updates["text"],wraplength=400,justify="left").pack(anchor="w",pady=(8,4))
     updates["bar"]=ttk.Progressbar(frame,length=400,mode="determinate")

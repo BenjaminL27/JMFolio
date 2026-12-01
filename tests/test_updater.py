@@ -64,6 +64,48 @@ class ReleaseTests(unittest.TestCase):
         (self.release / "update.json.sig").write_bytes(updater.sign(data, sign_with))
         return entry
 
+    def publish_component(self, version="9.1.0", interface=1, sha256=None):
+        path = self.release / f"jm-component-{version}.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("jm_source.py", "INTERFACE = 1\nMISSING = ''\ndef version():\n    import jmcomic\n"
+                                             "    return jmcomic.__version__\ndef new_control():\n    return object()\n")
+            archive.writestr("jmcomic/__init__.py", f"__version__ = {version!r}\n")
+        entry = {"version": version, "interface": interface, "file": path.name, "url": path.as_uri(),
+                 "size": path.stat().st_size, "sha256": sha256 or hashlib.sha256(path.read_bytes()).hexdigest()}
+        data = json.dumps({"format": 1, "version": updater.VERSION, "packages": {}, "components": {"jm": entry}}).encode()
+        (self.release / "update.json").write_bytes(data)
+        (self.release / "update.json.sig").write_bytes(updater.sign(data, SEED))
+        return entry
+
+    def test_a_newer_jm_component_is_offered_without_a_new_jmfolio(self):
+        self.publish_component()
+        manifest = updater.check_list()
+        self.assertIsNone(updater.check(manifest=manifest))
+        entry = updater.component_update(manifest, "2.7.12", self.program)
+        self.assertEqual(entry["version"], "9.1.0")
+        folder = updater.download_component(entry, self.program)
+        self.assertEqual(folder, self.program / "components" / "jm" / "9.1.0")
+        self.assertTrue((folder / "jm_source.py").is_file() and (folder / "jmcomic" / "__init__.py").is_file())
+        self.assertEqual(list((self.program / ".update").iterdir()), [])
+
+    def test_jm_components_that_do_not_fit_are_not_offered(self):
+        self.publish_component(interface=2)
+        self.assertIsNone(updater.component_update(updater.check_list(), "2.7.12", self.program))
+        self.publish_component(version="2.7.12")
+        self.assertIsNone(updater.component_update(updater.check_list(), "2.7.12", self.program))
+        # A version that did not load here before.
+        self.publish_component()
+        (self.program / "components" / "jm" / "9.1.0.broken").mkdir(parents=True)
+        self.assertIsNone(updater.component_update(updater.check_list(), "2.7.12", self.program))
+
+    def test_a_jm_component_that_differs_from_the_list_is_not_installed(self):
+        self.publish_component(sha256="0" * 64)
+        entry = updater.component_update(updater.check_list(), "2.7.12", self.program)
+        with self.assertRaises(updater.UpdateError):
+            updater.download_component(entry, self.program)
+        self.assertFalse((self.program / "components").exists())
+        self.assertEqual(list((self.program / ".update").iterdir()), [])
+
     def test_a_signed_newer_version_is_offered(self):
         entry = self.publish()
         found = updater.check()
@@ -147,6 +189,28 @@ class ReleaseTests(unittest.TestCase):
         data = (folder / "update.json").read_bytes()
         self.assertEqual(updater.verify(data, base64.b64decode((folder / "update.json.sig").read_bytes()), PUBLIC)["version"],
                          "1.2.0")
+        self.assertEqual(listed["components"], {})
+
+    def test_a_jm_component_can_be_added_to_the_latest_list(self):
+        folder = self.root / "latest"
+        folder.mkdir()
+        (folder / "update.json").write_text(json.dumps({"format": 1, "version": "1.2.0", "packages": {"windows-x64": {}},
+                                                        "components": {}}))
+        source = self.root / "source"
+        (source / "jmcomic").mkdir(parents=True)
+        (source / "jmcomic" / "__init__.py").write_text("__version__ = '2.7.13'\n")
+        (source / "jm_source.py").write_text("INTERFACE = 1\n")
+        import components
+        components.make(source / "jmcomic", source / "jm_source.py", folder / "jm-component-2.7.13.zip", "2.7.13")
+        with patch.dict(os.environ, {"UPDATE_SIGNING_KEY": SEED}):
+            make_update_manifest.add_component(folder, "https://example.invalid/v1.2.0")
+        data = (folder / "update.json").read_bytes()
+        manifest = updater.verify(data, base64.b64decode((folder / "update.json.sig").read_bytes()), PUBLIC)
+        entry = manifest["components"]["jm"]
+        self.assertEqual((entry["version"], entry["interface"], entry["url"]),
+                         ("2.7.13", 1, "https://example.invalid/v1.2.0/jm-component-2.7.13.zip"))
+        self.assertEqual(entry["sha256"], hashlib.sha256((folder / "jm-component-2.7.13.zip").read_bytes()).hexdigest())
+        self.assertEqual(manifest["packages"], {"windows-x64": {}})
 
 
 if __name__ == "__main__":
