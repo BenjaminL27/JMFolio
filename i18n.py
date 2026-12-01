@@ -111,6 +111,9 @@ ZH = {
     "Select a comic to see its details": "选中一部作品查看信息",
     "Your library is empty. Drag ZIPs, an Excel catalog or listing screenshots here, or click Import files….":
         "书库还是空的。把 ZIP、Excel 目录或作品页截图拖进窗口，或点「导入文件…」。",
+    "Your library is empty. Click Import files… to add ZIPs, an Excel catalog or listing screenshots.":
+        "书库还是空的。点「导入文件…」添加 ZIP、Excel 目录或作品页截图。",
+    "You can also drag files into the window.": "也可以把文件拖进窗口。",
     "Nothing in your library matches “{text}”.": "书库里没有和「{text}」匹配的作品。",
     "Importing. Try again when it finishes.": "正在导入，完成后再试。",
     "Opening the other window. Please wait.": "正在打开新窗口，请稍候。",
@@ -194,6 +197,7 @@ ZH = {
     "Already in the library": "书库里已有这个版本",
     "Damaged file: {reason}": "文件损坏：{reason}",
     "Unsupported format": "不支持的格式",
+    "No ZIP or Excel catalog directly in this folder": "这个文件夹里直接放着的没有 ZIP 或 Excel 目录",
     "Waiting to import": "等待导入",
     "Importing…": "正在导入…",
     "Imported": "已导入",
@@ -384,6 +388,7 @@ ZH = {
     # Reading
     "No ZIP yet": "还没有 ZIP",
     "There is no ZIP for this comic yet. Drag its ZIP into the window, or add it with Import files….": "还没有这部作品的 ZIP。把 ZIP 拖进窗口，或用「导入文件…」添加。",
+    "There is no ZIP for this comic yet. Add it with Import files….": "还没有这部作品的 ZIP。请用「导入文件…」添加。",
     "Choose edition": "选择版本",
     "{number}. {edition} · {pages} pages": "{number}. {edition} · {pages} 页",
     "ZIP not found": "找不到 ZIP",

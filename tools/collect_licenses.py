@@ -19,6 +19,7 @@ PACKAGES = {
     "et_xmlfile": "MIT",
     "tesserocr": "MIT; bundles Tesseract OCR (Apache-2.0), Leptonica and other libraries, see bundled/",
     "pyinstaller": "GPL-2.0-or-later with the bootloader exception (the packaged program may use any license)",
+    "tkinterdnd2": "MIT; bundles TkDnD, listed next",
 }
 WORDS = ("LICEN", "COPYING", "NOTICE", "AUTHORS", "COPYRIGHT")
 
@@ -83,6 +84,25 @@ def tcl_tk_license(destination):
     return str(tcl.eval("info patchlevel")), files
 
 
+def tkdnd_license(destination):
+    """TkDnD, the drag and drop library inside tkinterdnd2, states its license at the top of tkdnd.tcl."""
+    import tkinterdnd2
+    script = min(Path(tkinterdnd2.__file__).parent.glob("tkdnd/*/tkdnd.tcl"))
+    header = []
+    for line in script.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("#"):
+            break
+        header.append(line[2:] if line.startswith("# ") else line[1:])
+    text = "\n".join(header)
+    start = text.find("This software is copyrighted by")
+    if start < 0:
+        raise RuntimeError(f"No license text found at the top of {script}")
+    target = destination / "TkDnD" / "license.terms"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text[start:].strip() + "\n", encoding="utf-8")
+    return [target.relative_to(destination).as_posix()]
+
+
 def collect(destination, version):
     destination = Path(destination)
     shutil.rmtree(destination, ignore_errors=True)
@@ -96,6 +116,7 @@ def collect(destination, version):
     for name, license_name in PACKAGES.items():
         package_version, files = copy_distribution(name, destination)
         rows.append((name, package_version, license_name, files))
+    rows.append(("TkDnD (in tkinterdnd2)", "", "Tcl-style BSD license", tkdnd_license(destination)))
     tessdata = destination / "tessdata"
     tessdata.mkdir()
     for name in ("LICENSE.txt", "NOTICE.txt"):

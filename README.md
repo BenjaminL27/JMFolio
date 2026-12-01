@@ -29,7 +29,7 @@ JMFolio 只在书库和程序文件夹里留下文件，用完的临时文件会
 
 ## 使用
 
-- **导入**：点「导入文件…」选择 ZIP、Excel 目录或作品页截图（PNG、JPEG、WebP），文件先列在「导入预览」里：ZIP 显示车牌号和页数，Excel 显示条数，截图显示识别出的车牌号和标题，损坏或不支持的文件写明原因。勾选后点「导入所选」才写入书库，原件留在原处。文件名里有车牌号的 ZIP 会自动匹配，缺车牌号的行双击填写。同一车牌号的不同 ZIP 作为不同版本保存，书库里已有的版本会标出来。
+- **导入**：点「导入文件…」选择 ZIP、Excel 目录或作品页截图（PNG、JPEG、WebP），文件先列在「导入预览」里：ZIP 显示车牌号和页数，Excel 显示条数，截图显示识别出的车牌号和标题，损坏或不支持的文件写明原因。也可以把文件拖进主窗口或导入预览；拖入文件夹时，取其中直接放着的 ZIP 和 Excel 目录（Intel 芯片的 Mac 版暂时不能拖放，请用「导入文件…」）。勾选后点「导入所选」才写入书库，原件留在原处。文件名里有车牌号的 ZIP 会自动匹配，缺车牌号的行双击填写。同一车牌号的不同 ZIP 作为不同版本保存，书库里已有的版本会标出来。
 - **识别截图**：复制一张能看到标题、车牌号和详情的作品页截图，点「识别截图」或在主窗口按 Ctrl+V（macOS 为 Command+V）。JMFolio 在本机识别文字（包含日文、繁体中文和英文的识别数据，不联网），补全对应作品，能认出版面时会裁剪封面。已有的内容不会被覆盖；识别结果和现有内容不一致时，详情里会出现「核对识别结果」，逐项确认。「重新识别截图」会对已保存的截图再识别一次，不会自动改动信息。
 - **搜索和排序**：顶部搜索栏按标题、作者、标签或车牌号筛选书库，只搜本地。旁边的「排序」可选添加时间、更新时间、最近阅读、车牌号、标题或作者，再选一次就反过来；点表头也能排序。选择保存在书库里。点第一列的车牌号可以复制。
 - **阅读**：选中作品后点「阅读」，读过的作品显示「继续阅读 · 第 N 页」。阅读器有「单页」和「连续滚动」两种模式，切换时停在同一页。翻页栏依次是「首页」「上一页」、页码框、「下一页」「末页」，在页码框输入页码按回车即可跳转。单页模式下滚轮、触控板或点击页面左右半边翻页；连续模式下用滚轮、触控板、滚动条或 Page Up / Page Down 滚动。←/→ 按页移动，Home / End 到开头和结尾，空格前进一页或一屏。Ctrl+加号 / 减号（macOS 为 Command）或 Ctrl+滚轮缩放，「适应窗口」或 Ctrl+0 还原；放大后可拖动页面。F11 全屏，Esc 退出全屏。每个版本的阅读进度会自动保存。
@@ -54,7 +54,7 @@ JMFolio 使用 [MIT 许可证](LICENSE)。发行包里的 `licenses` 文件夹�
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install Pillow openpyxl tesserocr
+.venv/bin/pip install Pillow openpyxl tesserocr tkinterdnd2
 .venv/bin/python folio.py
 ```
 
@@ -93,7 +93,7 @@ JMFolio writes only to the library and its program folder, and deletes its tempo
 
 ### Using JMFolio
 
-- **Import**: **Import files…** lets you choose ZIPs, Excel catalogs or listing screenshots (PNG, JPEG, WebP), and lists them in the Import preview first: a ZIP shows its JM number and page count, a catalog its rows, a screenshot the JM number and title it recognized, and a damaged or unsupported file says why. Nothing is written until you click **Import selected**, and your originals stay where they are. A ZIP named with its number matches automatically; double-click a row to enter a missing JM number. Different ZIPs for one number are kept as editions, and an edition already in the library is marked.
+- **Import**: **Import files…** lets you choose ZIPs, Excel catalogs or listing screenshots (PNG, JPEG, WebP), and lists them in the Import preview first: a ZIP shows its JM number and page count, a catalog its rows, a screenshot the JM number and title it recognized, and a damaged or unsupported file says why. You can also drag files onto the main window or the Import preview; a folder brings the ZIPs and Excel catalogs directly inside it (the Intel Mac package cannot take drops yet, so use **Import files…** there). Nothing is written until you click **Import selected**, and your originals stay where they are. A ZIP named with its number matches automatically; double-click a row to enter a missing JM number. Different ZIPs for one number are kept as editions, and an edition already in the library is marked.
 - **Recognize a screenshot**: copy a listing screenshot showing the title, JM number and details, then click **Recognize screenshot** or press Ctrl+V (Command+V on macOS) in the main window. JMFolio reads it on your computer (Japanese, Traditional Chinese and English recognition data are included; nothing is sent online), completes the matching comic and crops the cover when it recognizes the layout. Filled fields are kept. When a reading disagrees with saved values, **Review recognition** appears in the details to go through them. **Recognize screenshot again** reads a saved screenshot again without changing anything automatically.
 - **Search and sort**: the search bar at the top filters your library by title, author, tag or JM number; it searches only your library. **Sort** offers date added, date updated, last read, JM number, title or author; choose the same order again to reverse it, or click a column heading. The choice is saved in the library. Click a JM number in the first column to copy it.
 - **Read**: select a comic and click **Read**; a comic you have read shows **Continue · page N**. Choose **Single page** or **Scroll**; the page carries over when you switch. The page bar has **First**, **Previous**, a page box, **Next** and **Last**; type a number in the page box and press Enter to jump. In Single page, the wheel, the touchpad or a click on the left or right half turns the page. In Scroll, use the wheel, touchpad, scrollbar or Page Up/Page Down. Left/Right move by page, Home and End go to the start and end, and Space advances one page or one screen. Ctrl+plus/minus (Command on macOS) or Ctrl+wheel zooms, and **Fit to window** or Ctrl+0 resets; drag an enlarged page to pan. F11 toggles full screen and Escape leaves it. The page is saved per edition.
@@ -118,7 +118,7 @@ For developers. On Windows, install 64-bit Python 3.10 or newer with Tk and the 
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install Pillow openpyxl tesserocr
+.venv/bin/pip install Pillow openpyxl tesserocr tkinterdnd2
 .venv/bin/python folio.py
 ```
 

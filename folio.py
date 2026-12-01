@@ -26,6 +26,14 @@ set_language(system_language())
 WINDOWING = root.tk.call("tk", "windowingsystem")
 # Shortcuts use Command on macOS and Control elsewhere.
 MOD = "Command" if WINDOWING == "aqua" else "Control"
+# Files can be dragged onto the windows when TkDnD, which tkinterdnd2 bundles, loads for this Tk.
+# Without it, Import files… still adds them.
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    TkinterDnD.require(root)
+    DROPS = True
+except (ImportError, RuntimeError, tk.TclError):
+    DROPS = False
 SWITCH_CHILD = "--switch" in sys.argv[1:]
 # Hidden options for automated checks of a built package (see run_self_test).
 SELF_TEST = "--self-test" in sys.argv[1:]
@@ -787,6 +795,38 @@ def choose(parent=None):
     if paths:
         preview.add(paths)
 
+def dropped_paths(items):
+    """The files of a drop. A folder brings the ZIPs and Excel catalogs directly inside it, but not its
+    pictures: a folder of extracted pages would otherwise be read as screenshots one by one."""
+    paths=[]
+    for item in map(Path,items):
+        inside=[]
+        if item.is_dir():
+            try:
+                inside=sorted((p for p in item.iterdir() if p.suffix.lower() in (".zip",".xlsx") and p.is_file()),
+                              key=lambda p:natural(p.name))
+            except OSError:
+                pass
+        paths.extend(inside or [item])
+    return paths
+
+def accept_drops(window):
+    """Files dropped anywhere on window go to the Import preview, unless a dialog is open or a library is opening."""
+    if not DROPS:
+        return
+    def allowed():
+        return not switch_pending and root.grab_current() is None
+    def drop(data):
+        if not allowed():
+            return "refuse_drop"
+        items=window.tk.splitlist(data)
+        # Return first: the program the files come from waits for the drop to finish.
+        root.after_idle(lambda:preview.add(dropped_paths(items)))
+        return "copy"
+    window.tk.call("tkdnd::drop_target","register",window._w,(DND_FILES,))
+    window.tk.call("bind",window._w,"<<DropPosition>>",window.register(lambda:"copy" if allowed() else "refuse_drop"))
+    window.tk.call("bind",window._w,"<<Drop:DND_Files>>",window.register(drop)+" %D")
+
 class ImportPreview:
     """Files are read first and listed; only the rows the user checks are written to the library.
 
@@ -831,6 +871,7 @@ class ImportPreview:
         self.import_button=ttk.Button(actions,command=self.import_selected)
         self.import_button.pack(side="right",padx=6)
         self.update_buttons()
+        accept_drops(window)
 
     def add(self,paths):
         if self.window is None or not self.window.winfo_exists():
@@ -841,7 +882,7 @@ class ImportPreview:
                 continue
             known.add(path)
             iid=f"row{len(self.order)}"
-            supported=path.suffix.lower() in self.IMPORTABLE
+            supported=path.suffix.lower() in self.IMPORTABLE and not path.is_dir()
             self.rows[iid]={"path":path,"state":"reading" if supported else "unsupported","checked":False,
                             "key":"","prepared":None,"result":"","detail":""}
             self.order.append(iid)
@@ -865,6 +906,8 @@ class ImportPreview:
             text=tr("Import failed: {reason}",reason=row["detail"])
         elif state=="imported":
             text=tr("Imported · {note}",note=row["detail"]) if row["detail"] else tr("Imported")
+        elif state=="unsupported" and row["path"].is_dir():
+            text=tr("No ZIP or Excel catalog directly in this folder")
         else:
             text=texts[state]
         check=("☑" if row["checked"] else "☐") if state in self.CHOOSABLE+("needs number",) else ""
@@ -1093,9 +1136,13 @@ def show_empty_state():
         empty_label.place_forget()
         return
     text=query.get().strip()
-    empty_label.configure(text=tr("Nothing in your library matches “{text}”.",text=text) if text else
-                          tr("Your library is empty. Drag ZIPs, an Excel catalog or listing screenshots here, "
-                             "or click Import files…."))
+    if text:
+        message=tr("Nothing in your library matches “{text}”.",text=text)
+    elif DROPS:
+        message=tr("Your library is empty. Drag ZIPs, an Excel catalog or listing screenshots here, or click Import files….")
+    else:
+        message=tr("Your library is empty. Click Import files… to add ZIPs, an Excel catalog or listing screenshots.")
+    empty_label.configure(text=message)
     empty_label.place(in_=tree,relx=0.5,rely=0.4,anchor="center")
 def detail(*_):
     key=current()
@@ -1597,7 +1644,10 @@ def read():
     key=current()
     if not key or import_running:return
     editions=db.execute("SELECT hash,path,pages,position FROM editions WHERE id=? ORDER BY rowid DESC",(key,)).fetchall()
-    if not editions: messagebox.showinfo(tr("No ZIP yet"),tr("There is no ZIP for this comic yet. Drag its ZIP into the window, or add it with Import files…."),parent=root); return
+    if not editions:
+        messagebox.showinfo(tr("No ZIP yet"),tr("There is no ZIP for this comic yet. Drag its ZIP into the window, or add it with Import files….")
+                            if DROPS else tr("There is no ZIP for this comic yet. Add it with Import files…."),parent=root)
+        return
     idx=1
     if len(editions)>1:
         choices="\n".join(tr("{number}. {edition} · {pages} pages",number=i+1,edition=edition_label(p,h),pages=len(json.loads(pg))) for i,(h,p,pg,_) in enumerate(editions))
@@ -2293,7 +2343,7 @@ def read_reason():
     if reason or str(read_button["state"])!="disabled":
         return reason
     return tr("No ZIP for this comic yet")
-Tooltip(import_button,busy_reason)
+Tooltip(import_button,lambda:busy_reason() or (tr("You can also drag files into the window.") if DROPS else ""))
 Tooltip(recognize_button,lambda:busy_reason() or tr("Copy a listing screenshot first. You can also press {shortcut} in the main window.",
                                                     shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"))
 Tooltip(read_button,read_reason)
@@ -2301,6 +2351,7 @@ for button in selection_buttons[1:]:
     Tooltip(button,selection_reason)
 Tooltip(language_box,busy_reason)
 Tooltip(status_label,lambda:str(library))
+accept_drops(root)
 query.trace_add("write",refresh); refresh()
 def request_close():
     if import_running:
@@ -2422,6 +2473,29 @@ def run_self_test():
             raise RuntimeError(f"After restoring: {row}; file present={renamed.is_file()}")
         return f"renamed to {renamed.name}, deleted and restored"
 
+    def drop_file():
+        # A real drag needs a desktop session, so the drop goes through TkDnD's handlers that every platform shares.
+        if not DROPS:
+            import platform
+            if sys.platform == "darwin" and platform.machine() == "x86_64" and tk.TclVersion >= 9:
+                return "unavailable: tkinterdnd2 has no TkDnD for Tcl 9 on Intel Macs; Import files… still works"
+            raise RuntimeError("TkDnD did not load")
+        note = library / "self-test-drop.txt"
+        note.write_text("drag and drop", encoding="utf-8")
+        types = root.tk.call("tkdnd::platform_specific_types", (DND_FILES,))
+        root.tk.call("tkdnd::generic::SetDroppedData", root.tk.call("list", str(note)))
+        root.tk.call("tkdnd::generic::HandleEnter", root._w, 0, types, types, ("copy",), ())
+        root.tk.call("tkdnd::generic::HandlePosition", root._w, "", (), 0, 0)
+        action = str(root.tk.call("tkdnd::generic::HandleDrop", root._w, "", (), 0, 0, 0))
+        root.tk.call("tkdnd::generic::HandleLeave")
+        root.update()
+        rows = [(preview.rows[iid]["path"], preview.rows[iid]["state"]) for iid in preview.order] if preview.window else []
+        if preview.window is not None:
+            preview.close()
+        if action != "copy" or rows != [(note, "unsupported")]:
+            raise RuntimeError(f"Drop returned {action}; the Import preview listed {rows}")
+        return f"TkDnD {TkinterDnD.TkdndVersion}; a dropped file reached the Import preview"
+
     def temp_is_empty():
         leftovers = sorted(path.name for path in temp_dir.iterdir())
         if leftovers:
@@ -2430,8 +2504,8 @@ def run_self_test():
 
     checks = {}
     for name, step in (("import", import_archive), ("ocr", recognize), ("export", export_workbook),
-                       ("excel", excel_round_trip), ("files", manage_edition), ("chinese", chinese_text),
-                       ("switch", switch_handshake), ("temp", temp_is_empty)):
+                       ("excel", excel_round_trip), ("files", manage_edition), ("drop", drop_file),
+                       ("chinese", chinese_text), ("switch", switch_handshake), ("temp", temp_is_empty)):
         try:
             checks[name] = {"ok": True, "detail": step()}
         except Exception as error:
