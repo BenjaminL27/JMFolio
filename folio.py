@@ -2548,6 +2548,8 @@ sort_descending=bool(saved_sort.get("descending",sort_column in TIME_SORTS))
 def sort_catalog(column=None):
     """Sort the list; choosing the current order again reverses it. The choice is kept in the library."""
     global sort_column,sort_descending
+    if search_mode.get()!="library":
+        return
     if column is not None:
         # Times start with the newest; columns start from A or the lowest number.
         sort_descending=not sort_descending if column==sort_column else column in TIME_SORTS
@@ -3217,7 +3219,7 @@ ttk.Label(result_bar,textvariable=result_text).pack(side="left")
 tree=ttk.Treeview(body,columns=("JM","Title","Author","Status"),show="headings",selectmode="extended")
 scroll=ttk.Scrollbar(body,command=tree.yview); scroll.pack(side="right",fill="y"); tree.configure(yscrollcommand=scroll.set)
 for c,w in zip(tree["columns"],(100,270,125,85)):
-    tree.heading(c,text=tr(COLUMN_LABELS[c]),command=lambda name=c:sort_catalog(name) if search_mode.get()=="library" else None)
+    tree.heading(c,text=tr(COLUMN_LABELS[c]),command=lambda name=c:sort_catalog(name))
     tree.column(c,width=w,minwidth=50,stretch=c=="Title")
 def copy_jm(event):
     """A click on a JM number copies it, when the click selected just that row."""
