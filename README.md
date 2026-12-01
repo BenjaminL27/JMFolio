@@ -15,43 +15,64 @@ JMFolio 是一个本地JMcomic书库：给电脑里的本本 ZIP 一个能搜索
 | macOS 15 及以上，Intel | `JMFolio-版本号-macos-x86_64.dmg` | 同上 |
 | Linux x64（glibc 2.39 及以上，如 Ubuntu 24.04、Debian 13） | `JMFolio-版本号-linux-x64.tar.gz` | 解压后运行 `JMFolio/JMFolio` |
 
-- **Windows 安装程序**默认装在 `%LOCALAPPDATA%\Programs\JMFolio`，也可以选别的文件夹，不需要管理员权限。可以勾选创建桌面快捷方式和开始菜单快捷方式。除了勾选的快捷方式，只往所选文件夹里写，不写注册表，所以系统「应用」列表里看不到 JMFolio。卸载时运行程序文件夹里的 `unins000.exe`，书库不受影响。不建议装进 Program Files：程序在那里记不住书库，也不能自动更新。
-- **macOS** 请拖整个 JMFolio 文件夹，不要只拖 `JMFolio.app`：书库位置和更新都存在这个文件夹里，卸载时把文件夹移到废纸篓即可。
-- 想免安装的话，Windows 和 macOS 也有 `.zip`：Windows 解压后运行 `JMFolio\JMFolio.exe`；macOS 把 `JMFolio.app` 放进一个你自己建的文件夹（例如「文稿」里的「JMFolio」）再打开。
+- **Windows 安装程序**默认装在 `%LOCALAPPDATA%\Programs\JMFolio`，也可以选别的文件夹，不需要管理员权限。可以勾选创建桌面快捷方式和开始菜单快捷方式。除了勾选的快捷方式，只往所选文件夹里写，不写注册表，所以系统「应用」列表里看不到 JMFolio。不建议装进 Program Files：程序在那里不能把书库放在自己的文件夹里，也记不住书库、不能自动更新。
+- **卸载（Windows）**：先关闭 JMFolio，再运行程序文件夹里的 `unins000.exe`。书库默认保留。书库就在程序文件夹的 `Data` 里时，卸载程序会先问一句，里面有一个默认不勾选的「同时删除书库」，下面写着书库的完整路径；勾选后连书库一起删除，无法恢复。放在别处的书库，卸载程序不会碰。
+- **macOS** 请拖整个 JMFolio 文件夹，不要只拖 `JMFolio.app`：书库位置的记录和更新都存在这个文件夹里。书库本身默认在「文稿」里的 `JMFolio` 文件夹，所以卸载时把「应用程序」里的 JMFolio 文件夹移到废纸篓，或者用新下载的文件夹替换它，都不影响书库。
+- 想免安装的话，Windows 和 macOS 也有 `.zip`：Windows 解压后运行 `JMFolio\JMFolio.exe`；macOS 把 `JMFolio.app` 放进一个你自己建的文件夹再打开。Linux 的 `.tar.gz` 也是解压即用。Windows 和 Linux 的免安装版，书库默认在解压出来的 `JMFolio` 文件夹的 `Data` 里：删除这个文件夹会连书库一起删掉。
 
 **第一次运行**：JMFolio 没有做代码签名，系统会拦一下。
 
 - Windows：运行安装程序或 `JMFolio.exe` 时出现「Windows 已保护你的电脑」，点「更多信息」，再点「仍要运行」。
-- macOS：被拦截后，到「系统设置 → 隐私与安全性」，在页面下方点「仍要打开」并确认。直接在 dmg 或「下载」里运行时，系统会把它放在只读位置；`JMFolio.app` 直接放在「应用程序」里时，JMFolio 不在那里保存书库位置。这两种情况下每次启动都会问书库在哪里。
+- macOS：被拦截后，到「系统设置 → 隐私与安全性」，在页面下方点「仍要打开」并确认。第一次把书库放进「文稿」时，系统可能会问是否允许 JMFolio 访问「文稿」文件夹，请允许。直接在 dmg 或「下载」里运行，或者 `JMFolio.app` 直接放在「应用程序」里时，JMFolio 记不住书库位置；书库在默认位置（「文稿」里的 `JMFolio`）时照常直接打开，放在别处时每次启动都要重新选。
 - Linux：粘贴截图需要 `wl-clipboard`（Wayland）或 `xclip`（X11），用软件包管理器安装其中一个即可。
 
 ## 书库
 
-第一次启动时选一个文件夹作为书库；它还不是书库时，确认后会在那里新建。数据库、漫画副本、封面、截图、阅读进度和设置都保存在书库里，原始文件留在原处。JMFolio 会在程序文件夹里记下上次的书库（`.folio-library`），下次直接打开；在「书库 → 切换书库…」可以换到另一个书库。同一个书库同时只能在一个窗口里打开。
+JMFolio 把漫画、封面、截图、阅读进度和设置都放在一个文件夹里，这个文件夹叫「书库」。你导入的原始文件留在原处。
 
-JMFolio 只在书库和程序文件夹里留下文件，用完的临时文件会删掉。所以删掉程序文件夹就能完整卸载；书库是你的数据，留不留由你决定。要备份书库和阅读进度，关闭 JMFolio 后复制整个书库文件夹。
+**第一次启动**只有一个对话框「选择存放位置」，位置已经填好：
+
+| 系统 | 书库的默认位置 |
+| --- | --- |
+| Windows、Linux | 程序文件夹里的 `Data`（安装版默认是 `%LOCALAPPDATA%\Programs\JMFolio\Data`） |
+| macOS | 「文稿」里的 `JMFolio` |
+
+对话框里写着完整路径和这个磁盘的剩余空间。点「使用这个位置」就建好书库进入主窗口；点「更改…」可以选别的文件夹：选到已有的书库时按钮变成「打开这个书库」，选到放着其他文件的文件夹时，那些文件不会被改动。程序文件夹不能写入时（例如装在 Program Files）没有默认位置，要先选一个文件夹。
+
+JMFolio 在程序文件夹里记下上次的书库（`.folio-library`），下次直接打开；在「书库 → 切换书库…」可以换到另一个书库。书库在程序文件夹里时，整个文件夹改名、移到别的盘或拷到另一台电脑后，打开的仍是里面的书库。同一个书库同时只能在一个窗口里打开。
+
+JMFolio 只在书库和程序文件夹里留下文件，用完的临时文件会删掉。书库是你的数据，留不留由你决定：
+
+- 书库在程序文件夹的 `Data` 里时，**删除程序文件夹会连书库一起删掉**。想留着书库，先把 `Data` 文件夹移到别处，以后在第一次启动的对话框里点「更改…」选它，或用「切换书库…」打开它。
+- 书库在别处时（macOS 的默认位置就是），删掉程序文件夹只卸载程序，书库原样留下。
+- 要备份书库和阅读进度，关闭 JMFolio 后复制整个书库文件夹。
 
 ## 使用
 
 - **导入**：点「导入文件…」选择 ZIP、Excel 目录或作品页截图（PNG、JPEG、WebP），文件先列在「导入预览」里：ZIP 显示车牌号和页数，Excel 显示条数，截图显示识别出的车牌号和标题，损坏或不支持的文件写明原因。也可以把文件拖进主窗口或导入预览；拖入文件夹时，取其中直接放着的 ZIP 和 Excel 目录（Intel 芯片的 Mac 版暂时不能拖放，请用「导入文件…」）。勾选后点「导入所选」才写入书库，原件留在原处。文件名里有车牌号的 ZIP 会自动匹配，缺车牌号的行双击填写。同一车牌号的不同 ZIP 作为不同版本保存，书库里已有的版本会标出来。
-- **识别截图**：复制一张能看到标题、车牌号和详情的作品页截图，点「识别截图」或在主窗口按 Ctrl+V（macOS 为 Command+V）。JMFolio 在本机识别文字（包含日文、繁体中文和英文的识别数据，不联网），补全对应作品，能认出版面时会裁剪封面。已有的内容不会被覆盖；识别结果和现有内容不一致时，详情里会出现「核对识别结果」，逐项确认。「重新识别截图」会对已保存的截图再识别一次，不会自动改动信息。
-- **搜索和排序**：顶部搜索栏左边可以切换「书库」和「JM」。书库模式边输边按标题、作者、标签或车牌号筛选本地书库，不联网；搜一个完整车牌号而书库里没有时，可以一键转到 JM 搜索。旁边的「排序」可选添加时间、更新时间、最近阅读、车牌号、标题或作者，再选一次就反过来；点表头也能排序。选择保存在书库里。点第一列的车牌号可以复制。
-- **JM 搜索与下载**：切到「JM」后输入车牌号或关键字，按回车在线搜索，结果显示在列表的位置；「更多结果」继续往下列，「返回书库」回到书库。选中一条结果可以看到作者、标签和章节数，点「下载并添加」放进下载队列，然后可以接着搜下一本。整本下载完并核对页数后，作品才和它的标题、作者、标签等信息一起加入书库；取消或失败不会留下空记录，书库里已有的标题、标签和笔记不会被覆盖。书库里只有目录、还没有 ZIP 的作品，详情里有「下载到书库」和「导入 ZIP…」。下载一次一本，进度显示在窗口底部；断网或磁盘已满时队列暂停，用「JM → 重试失败的下载」继续。
-- **多选**：按住 Ctrl（macOS 为 Command）点选，按住 Shift 连选，列表有焦点时按 Ctrl+A 全选当前显示的作品。选中多部时，详情里显示数量和批量操作：「下载所选缺失作品」（已能阅读的和已在队列里的会跳过）、「导出所选到 Excel…」和「所选移到最近删除」。
+- **识别截图**：复制一张能看到标题、车牌号和详情的作品页截图，点「识别截图」或在主窗口按 Ctrl+V（macOS 为 Command+V）。JMFolio 在本机识别文字（包含日文、繁体中文和英文的识别数据，不联网），补全对应作品，能认出版面时会裁剪封面。已有的内容不会被覆盖；识别结果和现有内容不一致时，详情里会出现「核对识别结果」，逐项确认。剪贴板里没有图片时点「识别截图」，会弹出说明。
+- **搜索**：搜索框上方有两个标签页，当前的一个是加粗带下划线的。「本地书库」边输边按标题、作者、标签或车牌号筛选，不联网；书库里没有时，列表中间会出现「到 JM 搜索「…」」，点一下就用同样的词去 JM 搜。「JM 在线搜索」输入车牌号或关键字后，按回车或点「搜索 JM」才联网。切换标签页时，输入的内容保留。
+- **排序和列宽**：「排序」可选添加时间、更新时间、最近阅读、车牌号、标题或作者，再选一次就反过来；点表头也能排序。选择保存在书库里。拖动表头的分隔线可以调整列宽：只有分隔线两边的两列变化，每列有最小宽度；窗口变宽时，多出来的宽度给标题和作者。点第一列的车牌号可以复制。
+- **JM 搜索与下载**：在「JM 在线搜索」里，结果显示在列表的位置；「更多结果」继续往下列，「返回书库」回到书库。选中一条结果，右侧先显示标题和作者，稍停一下再取它的标签、章节数和封面；封面只用来预览，不存到磁盘。点「下载并添加」开始下载，然后可以接着搜下一本。整本下载完并核对页数后，作品才和它的标题、作者、标签等信息一起加入书库；书库里已有的标题、标签和笔记不会被覆盖。书库里只有目录、还没有 ZIP 的作品，详情里有「下载到书库」和「导入 ZIP…」。
+- **下载的进度和结果**：下载一次一本。状态依次是「正在获取作品信息…」「正在等待第 1 页（已等 N 秒）」「已下载 12/40 页」「正在打包…」，入库后是「已入库」。网站连续 10 秒没有响应，这次请求就算失败（一直在传数据的大图不算）；重试两次还不行，这次下载就结束，提示会说卡在哪一步，并给出「重试」和「测试连接…」。查不到作品时，没登录会提示可能需要登录，点「登录后重试」登录后自动重下这一本。缺页时写明收到了几页。点「取消下载」马上显示「正在取消…」，下一本接着开始；清理完成后写明清理了多少页、本次未入库。断网或磁盘已满时，等待中的任务暂停，在任务列表里点「重试」继续。
+- **校验信息**：详情里的「校验信息」把这部作品的信息更新成能拿到的最准确的版本。它先用车牌号向 JM 取信息和封面：取到后，标题、作者、标签、作品/系列、角色、页数、日期、简介和封面都换成 JM 上的，旧封面进「最近删除」；笔记、上传者、文件和阅读进度不变。JM 取不到（连不上、查不到或需要登录）时，改为重新识别保存的截图：识别可靠的内容直接更新，拿不准的放进「核对识别结果」。没有截图的作品也可以校验。下载入库和识别截图只补空着的内容，「校验信息」才会替换已有的信息。
+- **多选**：点「排序」旁边的「多选」，列表左边出现一列方框：点方框只勾选或取消这一行，点表头的方框全选或全不选当前显示的作品。不开「多选」也可以按住 Ctrl（macOS 为 Command）点选、按住 Shift 连选，或在列表里按 Ctrl+A 全选。选中多部时，右侧显示数量和批量操作：「下载所选缺失作品」（已能阅读的和已在下载的会跳过）、「校验所选信息」（确认一次后逐部校验）、「导出所选到 Excel…」和「所选移到最近删除」。JM 搜索结果一次只能选一本。
+- **任务列表**：下载和校验信息都是任务。开始一个任务时，任务列表自动打开；也可以从「书库 → 任务列表…」或窗口底部的任务数量（例如「任务：1 个进行中，1 个出错」）打开。每一行是一个任务：操作、作品和状态；正在下载的那一本下面有进度条。选中一行，下面显示完整的原因或结果和能做的操作；校验过的作品会列出每个改动的字段原来的值和现在的值。勾选几行后可以「取消所选」或「重试所选」，「清除已结束的」把已完成和已取消的行拿掉（不动书库），双击一行回到主列表里的这部作品。下载和校验可以同时进行，各自一次做一个；同一部作品一次只做一件事。移到最近删除、还原、彻底删除是当场完成的，不进任务列表；其中没做成的项会连同原因列在这里，可以重试。关掉任务列表不影响任务。
+- **右侧详情**：按钮固定在上面，下面的封面和文字放不下时，可以用滚轮或触控板滚动。文字可以拖选，按 Ctrl+C（macOS 为 Command+C）或用右键菜单的「复制」复制出来。
 - **阅读**：选中作品后点「阅读」，读过的作品显示「继续阅读 · 第 N 页」。阅读器有「单页」和「连续滚动」两种模式，切换时停在同一页。翻页栏依次是「首页」「上一页」、页码框、「下一页」「末页」，在页码框输入页码按回车即可跳转。单页模式下滚轮、触控板或点击页面左右半边翻页；连续模式下用滚轮、触控板、滚动条或 Page Up / Page Down 滚动。←/→ 按页移动，Home / End 到开头和结尾，空格前进一页或一屏。Ctrl+加号 / 减号（macOS 为 Command）或 Ctrl+滚轮缩放，「适应窗口」或 Ctrl+0 还原；放大后可拖动页面。F11 全屏，Esc 退出全屏。每个版本的阅读进度会自动保存。
 - **管理文件**：详情里的「管理文件…」列出这部作品的版本、封面和截图。版本可以改名，阅读时按名字选版本；版本和截图可以移到别的车牌号，阅读进度跟着版本走。「替换…」换封面图片，或把版本换成新的 ZIP 并保留名字和进度。用不着的文件点「移到最近删除」。
-- **最近删除**：整部作品或单个文件「移到最近删除」后，放在书库里的 `Recently Deleted` 文件夹。在「书库 → 最近删除…」里可以还原，作品信息和阅读进度一起回来。删除整部作品前先关闭它的阅读窗口。
-- **JM 菜单**：「登录 JM 账号…」用于只有登录账号才能看到的作品。密码只发给 JM 验证，登录只保留到 JMFolio 关闭，账号和密码都不会保存。「测试连接…」分别测试目录服务和漫画图片，选中一部作品时测这一部。另有「重试失败的下载」和「取消等待中的下载」。连接 JM 时跟随系统的代理设置。
-- **书库菜单**：「切换书库…」「导出到 Excel…」「最近删除…」「在文件夹中显示」。导出的工作簿带封面缩略图和筛选，表头跟随界面语言。导入时中英文表头都认，旧版本导出的「JM号」「JM number」表头也能导入。
+- **最近删除**：整部作品或单个文件「移到最近删除」后，放在书库里的 `Recently Deleted` 文件夹。在「书库 → 最近删除…」里勾选要处理的项目：「还原」把它们放回去，作品信息和阅读进度一起回来；「彻底删除…」确认后把它们从磁盘删掉，无法还原，用来腾出空间。有文件正被别的程序使用的项目不会被删掉一半：它原样留下，并列在任务列表里，关掉占用的程序后可以重试。删除整部作品前先关闭它的阅读窗口，并取消它还在进行的任务。
+- **JM 菜单**：「登录 JM 账号…」用于只有登录账号才能看到的作品。密码只发给 JM 验证，登录只保留到 JMFolio 关闭，账号和密码都不会保存。「测试连接…」分别测试目录服务和漫画图片，选中一部作品时测这一部。连接 JM 时跟随系统的代理设置。
+- **书库菜单**：「切换书库…」「导出到 Excel…」「最近删除…」「任务列表…」「在文件夹中显示」。导出的工作簿带封面缩略图和筛选，表头跟随界面语言。导入时中英文表头都认，旧版本导出的「JM号」「JM number」表头也能导入。
 - **语言**：在窗口右下角的「语言」里选择「中文」或「English」，窗口会重新打开。选择保存在书库里。
 
-JMFolio 只在你用 JM 搜索、下载、登录、测试连接或检查更新时联网，其他功能都在本机完成。
+JMFolio 只在你用 JM 搜索（包括选中搜索结果时取它的详情和封面）、下载、校验信息、登录、测试连接或检查更新时联网，其他功能都在本机完成。
 
 ## 更新
 
-点窗口右下角的「检查更新」。有新版本时 JMFolio 在后台下载，下次启动时自动安装，也可以点「立即重启更新」。更新只替换程序文件，书库和书库位置都不变；新版本打不开时会自动换回旧版本。JMFolio 默认在启动后检查一次更新，可以在「检查更新」窗口里关掉。下载 JM 作品用的组件（jmcomic）也随检查更新单独更新，不必等 JMFolio 出新版：新组件下载后，正在下载的那本照常下完，下一本开始用新组件；登录 JM 时等退出登录或下次启动再换。新组件加载失败时继续用原来的。
+点窗口右下角的「检查更新」。有新版本时 JMFolio 在后台下载，下次启动时自动安装，也可以点「立即重启更新」。更新只替换程序文件，书库（包括程序文件夹里的 `Data`）和书库位置都不变；新版本打不开时会自动换回旧版本。JMFolio 默认在启动后检查一次更新，可以在「检查更新」窗口里关掉。下载 JM 作品用的组件（jmcomic）也随检查更新单独更新，不必等 JMFolio 出新版：新组件下载后，正在下载的那本照常下完，下一本开始用新组件；登录 JM 时等退出登录或下次启动再换。新组件加载失败时继续用原来的。
 
-从源码运行时请用 git 更新。程序装在不能写入的位置（例如 Program Files），或 macOS 上 `JMFolio.app` 直接放在「应用程序」里时，不能在应用内更新，「检查更新」会提供发布页链接：下载新版本覆盖安装，或解压到新文件夹并把旧程序文件夹里的 `.folio-library` 复制过去。
+从源码运行时请用 git 更新。程序装在不能写入的位置（例如 Program Files），或 macOS 上 `JMFolio.app` 直接放在「应用程序」里时，不能在应用内更新，「检查更新」会提供发布页链接。Windows 安装版下载新的安装程序覆盖安装即可，`Data` 和书库位置都会保留。免安装版解压到新文件夹后，把旧程序文件夹里的 `.folio-library` 复制过去；书库在旧文件夹的 `Data` 里时，把 `Data` 文件夹也移过去，再删除旧文件夹。
 
 ## 许可
 
@@ -67,7 +88,7 @@ python3 -m venv .venv
 .venv/bin/python folio.py
 ```
 
-测试：`python -m unittest discover -s tests`。打包：安装 `pyinstaller` 后运行 `pyinstaller --noconfirm JMFolio.spec`，结果在 `dist/`。推送 `vX.Y.Z` 标签时，GitHub Actions 会构建四个发行包并创建 Release 草稿。
+测试：`python -m unittest discover -s tests`。打包：安装 `pyinstaller` 后运行 `pyinstaller --noconfirm JMFolio.spec`，结果在 `dist/`。在 GitHub Actions 里手动运行「Build packages」会得到七个产物，每个就是一个可以直接下载的文件：四个发行包、Windows 安装程序和两个 macOS 磁盘映像。推送 `vX.Y.Z` 标签时，还会用它们创建 Release 草稿。
 
 ---
 
@@ -88,43 +109,64 @@ Get the package for your system from the [releases page](https://github.com/expl
 | macOS 15 or later, Intel | `JMFolio-version-macos-x86_64.dmg` | Same as above |
 | Linux x64 (glibc 2.39 or later, such as Ubuntu 24.04 or Debian 13) | `JMFolio-version-linux-x64.tar.gz` | Extract it and run `JMFolio/JMFolio` |
 
-- **The Windows installer** suggests `%LOCALAPPDATA%\Programs\JMFolio`; you can choose another folder, and no administrator rights are needed. You can tick a desktop shortcut and a Start menu shortcut. Apart from the shortcuts you tick, it writes only to the chosen folder and nothing to the registry, so JMFolio is not listed under Settings > Apps. To uninstall, run `unins000.exe` in the program folder; your library is not touched. Avoid Program Files: JMFolio cannot remember the library or update itself there.
-- **On macOS**, drag the whole JMFolio folder, not just `JMFolio.app`: JMFolio keeps the library location and its updates in that folder. To uninstall, move the folder to the Trash.
-- To skip installing, Windows and macOS also have a `.zip`. On Windows, extract it and run `JMFolio\JMFolio.exe`; on macOS, put `JMFolio.app` in a folder of its own (for example, a "JMFolio" folder in Documents) and open it.
+- **The Windows installer** suggests `%LOCALAPPDATA%\Programs\JMFolio`; you can choose another folder, and no administrator rights are needed. You can tick a desktop shortcut and a Start menu shortcut. Apart from the shortcuts you tick, it writes only to the chosen folder and nothing to the registry, so JMFolio is not listed under Settings > Apps. Avoid Program Files: there JMFolio cannot keep the library in its own folder, remember the library or update itself.
+- **Uninstalling on Windows**: close JMFolio, then run `unins000.exe` in the program folder. The library is kept. When the library is the `Data` folder in the program folder, the uninstaller asks first: its dialog has an option **Also delete the library**, unticked, with the library's whole path below it. Tick it to delete the library as well; that cannot be undone. A library kept anywhere else is never touched.
+- **On macOS**, drag the whole JMFolio folder, not just `JMFolio.app`: JMFolio keeps the record of the library's location and its updates in that folder. The library itself is in the `JMFolio` folder in Documents by default, so moving the JMFolio folder in Applications to the Trash, or replacing it with a newer download, leaves the library alone.
+- To skip installing, Windows and macOS also have a `.zip`. On Windows, extract it and run `JMFolio\JMFolio.exe`; on macOS, put `JMFolio.app` in a folder of its own and open it. The Linux `.tar.gz` runs where it is extracted, too. In these Windows and Linux copies the library is by default in `Data` inside the extracted `JMFolio` folder: deleting that folder deletes the library with it.
 
 **First start.** JMFolio is not code-signed, so the system asks first.
 
 - Windows: when "Windows protected your PC" appears for the installer or `JMFolio.exe`, click **More info**, then **Run anyway**.
-- macOS: when macOS blocks it, open **System Settings → Privacy & Security** and click **Open Anyway** near the bottom. Run straight from the disk image or from Downloads, JMFolio runs from a read-only location, and as a bare `JMFolio.app` in Applications it saves no library location there; either way it asks for the library at every start.
+- macOS: when macOS blocks it, open **System Settings → Privacy & Security** and click **Open Anyway** near the bottom. The first time the library goes into Documents, macOS may ask whether JMFolio may access the Documents folder; allow it. Run straight from the disk image or from Downloads, or as a bare `JMFolio.app` in Applications, JMFolio cannot remember where the library is: a library in the default place (`JMFolio` in Documents) still opens directly, and one kept elsewhere has to be chosen at every start.
 - Linux: pasting screenshots needs `wl-clipboard` (Wayland) or `xclip` (X11). Install one with your package manager.
 
 ### Your library
 
-On first start, choose a folder for your library; if it is not a library yet, JMFolio creates one there after you confirm. The database, comic copies, covers, screenshots, reading progress and settings all stay in the library, and your original files stay where they are. JMFolio remembers the last library in `.folio-library` in its program folder; **Library → Switch library…** opens another one. A library can be open in one JMFolio window at a time.
+JMFolio keeps your comics, covers, screenshots, reading progress and settings together in one folder, called the library. The files you import stay where they are.
 
-JMFolio writes only to the library and its program folder, and deletes its temporary files after use, so deleting the program folder removes it completely; the library is your data to keep or delete. To back up your collection and reading progress, close JMFolio and copy the whole library folder.
+**The first start** has one dialog, **Choose a location**, with the location filled in:
+
+| System | Default location of the library |
+| --- | --- |
+| Windows, Linux | `Data` in the program folder (`%LOCALAPPDATA%\Programs\JMFolio\Data` for a default install) |
+| macOS | `JMFolio` in Documents |
+
+The dialog shows the whole path and the room left on its disk. **Use this location** creates the library and opens the main window. **Change…** chooses another folder: for a folder that already holds a library the button becomes **Open this library**, and files already in a chosen folder are left as they are. When JMFolio cannot write to its program folder (as in Program Files) there is no default, and you choose a folder first.
+
+JMFolio remembers the last library in `.folio-library` in its program folder and opens it the next time; **Library → Switch library…** opens another one. A library inside the program folder is still found after the whole folder is renamed, moved to another disk or copied to another computer. A library can be open in one JMFolio window at a time.
+
+JMFolio writes only to the library and its program folder, and deletes its temporary files after use. The library is your data, to keep or to delete:
+
+- When the library is `Data` in the program folder, **deleting the program folder deletes the library with it**. To keep the library, move the `Data` folder somewhere else first; later, choose it with **Change…** at a first start, or open it with **Switch library…**.
+- When the library is elsewhere, as it is by default on macOS, deleting the program folder removes only the program.
+- To back up your collection and reading progress, close JMFolio and copy the whole library folder.
 
 ### Using JMFolio
 
 - **Import**: **Import files…** lets you choose ZIPs, Excel catalogs or listing screenshots (PNG, JPEG, WebP), and lists them in the Import preview first: a ZIP shows its JM number and page count, a catalog its rows, a screenshot the JM number and title it recognized, and a damaged or unsupported file says why. You can also drag files onto the main window or the Import preview; a folder brings the ZIPs and Excel catalogs directly inside it (the Intel Mac package cannot take drops yet, so use **Import files…** there). Nothing is written until you click **Import selected**, and your originals stay where they are. A ZIP named with its number matches automatically; double-click a row to enter a missing JM number. Different ZIPs for one number are kept as editions, and an edition already in the library is marked.
-- **Recognize a screenshot**: copy a listing screenshot showing the title, JM number and details, then click **Recognize screenshot** or press Ctrl+V (Command+V on macOS) in the main window. JMFolio reads it on your computer (Japanese, Traditional Chinese and English recognition data are included; nothing is sent online), completes the matching comic and crops the cover when it recognizes the layout. Filled fields are kept. When a reading disagrees with saved values, **Review recognition** appears in the details to go through them. **Recognize screenshot again** reads a saved screenshot again without changing anything automatically.
-- **Search and sort**: the switch at the left of the search bar chooses **Library** or **JM**. Library filters your library by title, author, tag or JM number as you type, without going online; when a whole JM number is not in your library, one click searches JMComic for it. **Sort** offers date added, date updated, last read, JM number, title or author; choose the same order again to reverse it, or click a column heading. The choice is saved in the library. Click a JM number in the first column to copy it.
-- **JM search and downloads**: in **JM**, type a JM number or keywords and press Enter to search JMComic; the results take the place of the list, **More results** adds the next page and **Back to library** returns. Select a result to see its author, tags and chapters, and click **Download and add** to queue it, then search for the next one. A comic joins the library, with its title, author, tags and other details, only once every page has arrived and been counted; a canceled or failed download leaves no empty record, and titles, tags and notes you entered are kept. A catalog entry without a ZIP offers **Download to library** and **Import ZIP…** in its details. Downloads run one at a time with their progress at the bottom of the window; when the connection is lost or the disk is full the queue pauses, and **JM → Retry failed downloads** continues it.
-- **Selecting several**: Ctrl-click (Command-click on macOS) adds a comic, Shift-click a range, and Ctrl+A in the list selects every comic shown. With several selected, the details show how many and the actions for them: **Download the missing ones** (comics that can be read or are queued are skipped), **Export selected to Excel…** and **Move selected to Recently Deleted**.
+- **Recognize a screenshot**: copy a listing screenshot showing the title, JM number and details, then click **Recognize screenshot** or press Ctrl+V (Command+V on macOS) in the main window. JMFolio reads it on your computer (Japanese, Traditional Chinese and English recognition data are included; nothing is sent online), completes the matching comic and crops the cover when it recognizes the layout. Filled fields are kept. When a reading disagrees with saved values, **Review recognition** appears in the details to go through them. Clicking **Recognize screenshot** without a picture on the clipboard explains in a dialog.
+- **Search**: two tabs above the search box say where it searches; the current one is bold and underlined. **My library** filters by title, author, tag or JM number as you type, without going online; when your library has nothing, **Search JMComic for "…"** in the middle of the list searches JMComic for the same words. In **JMComic online**, type a JM number or keywords, then press Enter or click **Search JMComic**; nothing goes online before that. What you typed stays when you change tabs.
+- **Sort and column widths**: **Sort** offers date added, date updated, last read, JM number, title or author; choose the same order again to reverse it, or click a column heading. The choice is saved in the library. Drag a divider in the heading to change column widths: only the two columns beside it change, down to a minimum width, and a wider window gives its extra width to the title and the author. Click a JM number in the first column to copy it.
+- **JM search and downloads**: in **JMComic online** the results take the place of the list; **More results** adds the next page and **Back to library** returns. Select a result and the details show its title and author at once, then, after a moment, its tags, chapters and cover; the cover is only a preview and is not saved to disk. **Download and add** starts the download, and you can search for the next comic meanwhile. A comic joins the library, with its title, author, tags and other details, only once every page has arrived and been counted; titles, tags and notes you entered are kept. A catalog entry without a ZIP offers **Download to library** and **Import ZIP…** in its details.
+- **Progress and results of a download**: downloads run one at a time. A download says **Reading the comic's details…**, **Waiting for page 1 (N s)**, **Downloaded 12 of 40 pages**, **Packing the pages…**, and **Added to the library** once it is in. A request ends when the site does not respond for 10 seconds (a large page that keeps arriving is not a time-out); after two more tries the download ends, says which step got no response, and offers **Try again** and **Test connection…**. When a comic is not found and you are not logged in, it may need an account: **Log in and try again** downloads the same comic after the login. Missing pages are counted. **Cancel this download** shows **Canceling…** at once and the next comic starts; when the clean-up is done the result says how many pages were removed and that nothing was added. When the connection is lost or the disk is full, waiting tasks pause; **Try again** in the task list continues them.
+- **Verify details**: **Verify details** brings a comic's details up to the most accurate version at hand. It asks JMComic by JM number first: the title, author, tags, series, characters, pages, dates, description and cover it gives replace what is saved, and the old cover goes to Recently Deleted; notes, the uploader, files and reading progress stay. When JMComic gives nothing (it cannot be reached, has no such comic, or the comic needs a login), the saved screenshot is read again: confirmed readings are applied, and uncertain ones wait in **Review recognition**. A comic without a screenshot can be verified too. Downloads and screenshots only fill empty fields; Verify details is what replaces saved details.
+- **Selecting several**: **Multi-select** next to Sort shows a column of boxes: a box ticks or unticks its row alone, and the box in the heading selects every comic shown, or none. Without it, Ctrl-click (Command-click on macOS) adds a comic, Shift-click a range, and Ctrl+A in the list selects every comic shown. With several selected, the details show how many and the actions for them: **Download the missing ones** (comics that can be read or are downloading are skipped), **Verify selected details** (one confirmation, then one comic at a time), **Export selected to Excel…** and **Move selected to Recently Deleted**. JMComic results are selected one at a time.
+- **Task list**: downloads and Verify details are tasks. The task list opens when a task starts; **Library → Task list…** and the task count at the bottom of the window (such as **Tasks: 1 running, 1 failed**) open it too. Each row is a task: what it does, the comic and its status, with a progress bar under the list for the running download. Select a row to see the whole reason or result and what can be done; a verified comic lists each changed field as it was and as it is. Tick rows to **Cancel selected** or **Retry selected**; **Clear finished** takes finished and canceled rows off the list without touching the library, and a double click goes to the comic in the main list. Downloads and checks run side by side, one of each at a time, and a comic gets one task at a time. Moving to Recently Deleted, restoring and deleting permanently are done at once and are not tasks; what they could not do is listed here with the reason and can be tried again. Closing the task list stops nothing.
+- **The details on the right**: the buttons stay on top; when the cover and the text below them do not fit, scroll them with the wheel or the touchpad. Text can be selected by dragging and copied with Ctrl+C (Command+C on macOS) or **Copy** in the right-click menu.
 - **Read**: select a comic and click **Read**; a comic you have read shows **Continue · page N**. Choose **Single page** or **Scroll**; the page carries over when you switch. The page bar has **First**, **Previous**, a page box, **Next** and **Last**; type a number in the page box and press Enter to jump. In Single page, the wheel, the touchpad or a click on the left or right half turns the page. In Scroll, use the wheel, touchpad, scrollbar or Page Up/Page Down. Left/Right move by page, Home and End go to the start and end, and Space advances one page or one screen. Ctrl+plus/minus (Command on macOS) or Ctrl+wheel zooms, and **Fit to window** or Ctrl+0 resets; drag an enlarged page to pan. F11 toggles full screen and Escape leaves it. The page is saved per edition.
 - **Manage files**: **Manage files…** in the details lists the comic's editions, cover and screenshots. Rename an edition to choose it by name when reading. Move an edition or a screenshot to another JM number; the reading position goes with the edition. **Replace…** sets a new cover image, or swaps an edition's ZIP and keeps its name and position. **Move to Recently Deleted** removes a file you don't need.
-- **Recently Deleted**: a whole comic or a single file you move to Recently Deleted goes to the `Recently Deleted` folder in the library. **Library → Recently Deleted…** restores it, with its details and reading positions. Close a comic's reader before moving it there.
-- **JM menu**: **Log in to JMComic…** is for comics only accounts may see. The password goes to JMComic only; the login lasts until JMFolio closes, and neither is saved. **Test connection…** tests the catalog and the comic images separately, the images of the selected comic when one is selected. **Retry failed downloads** and **Cancel waiting downloads** are here too. Connections to JMComic follow the system proxy settings.
-- **Library menu**: **Switch library…**, **Export to Excel…**, **Recently Deleted…** and **Show in folder**. Exported workbooks have cover thumbnails and filters, and their headers follow the interface language. Importing accepts English or Chinese headers, including the "JM号" and "JM number" headers of earlier versions.
+- **Recently Deleted**: a whole comic or a single file you move to Recently Deleted goes to the `Recently Deleted` folder in the library. In **Library → Recently Deleted…**, tick the items to act on: **Restore** puts them back, with their details and reading positions; **Delete permanently…** removes them from the disk after a confirmation, to free space, and cannot be undone. An item with a file that another program has open is not half deleted: it stays whole and is listed in the task list, where it can be tried again once that program is closed. Before moving a whole comic to Recently Deleted, close its reader and cancel its running tasks.
+- **JM menu**: **Log in to JMComic…** is for comics only accounts may see. The password goes to JMComic only; the login lasts until JMFolio closes, and neither is saved. **Test connection…** tests the catalog and the comic images separately, the images of the selected comic when one is selected. Connections to JMComic follow the system proxy settings.
+- **Library menu**: **Switch library…**, **Export to Excel…**, **Recently Deleted…**, **Task list…** and **Show in folder**. Exported workbooks have cover thumbnails and filters, and their headers follow the interface language. Importing accepts English or Chinese headers, including the "JM号" and "JM number" headers of earlier versions.
 - **Language**: choose 中文 or English next to **Language** at the bottom right; the window reopens in that language. The choice is saved in the library.
 
-JMFolio goes online only when you search, download, log in or test the connection on JMComic, or check for updates; everything else works on your computer.
+JMFolio goes online only when you search JMComic (which includes the details and the cover of a result you select), download, verify details, log in, test the connection, or check for updates; everything else works on your computer.
 
 ### Updating
 
-Click **Check for updates** at the bottom right. A new version downloads in the background and installs the next time JMFolio starts, or click **Restart and update**. An update replaces only the program files; your library and the remembered library stay as they are, and if the new version does not start, the previous one comes back. JMFolio checks once after it starts; turn that off in the **Check for updates** window. The component that downloads from JMComic (jmcomic) also updates through this check, without a new JMFolio: the comic downloading when it arrives finishes as it started, and the next one uses the new component; while you are logged in to JMComic it waits until you log out or JMFolio starts again. If a new component does not load, JMFolio keeps the one it had.
+Click **Check for updates** at the bottom right. A new version downloads in the background and installs the next time JMFolio starts, or click **Restart and update**. An update replaces only the program files; your library, also one in `Data` in the program folder, and the remembered library stay as they are, and if the new version does not start, the previous one comes back. JMFolio checks once after it starts; turn that off in the **Check for updates** window. The component that downloads from JMComic (jmcomic) also updates through this check, without a new JMFolio: the comic downloading when it arrives finishes as it started, and the next one uses the new component; while you are logged in to JMComic it waits until you log out or JMFolio starts again. If a new component does not load, JMFolio keeps the one it had.
 
-Update a source checkout with git. When the program is in a folder it cannot write to (such as Program Files), or on macOS when `JMFolio.app` is directly in Applications, it cannot update itself and **Check for updates** offers the releases page instead: install the new version over the old one, or extract it into a new folder and copy `.folio-library` from the old program folder.
+Update a source checkout with git. When the program is in a folder it cannot write to (such as Program Files), or on macOS when `JMFolio.app` is directly in Applications, it cannot update itself and **Check for updates** offers the releases page instead. With the Windows installer, install the new version over the old one; `Data` and the remembered library are kept. With a package you extract, extract the new version into a new folder and copy `.folio-library` from the old program folder; when the library is in `Data` in the old folder, move the `Data` folder over as well, then delete the old folder.
 
 ### License
 
@@ -140,4 +182,4 @@ python3 -m venv .venv
 .venv/bin/python folio.py
 ```
 
-Run the tests with `python -m unittest discover -s tests`. To build a package, install `pyinstaller` and run `pyinstaller --noconfirm JMFolio.spec`; the result is in `dist/`. Pushing a `vX.Y.Z` tag makes GitHub Actions build the four packages and create a draft release.
+Run the tests with `python -m unittest discover -s tests`. To build a package, install `pyinstaller` and run `pyinstaller --noconfirm JMFolio.spec`; the result is in `dist/`. Running **Build packages** by hand in GitHub Actions gives seven artifacts, each a file to download as it is: the four packages, the Windows installer and the two macOS disk images. Pushing a `vX.Y.Z` tag also creates a draft release from them.
