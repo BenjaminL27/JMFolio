@@ -62,6 +62,14 @@ class Client:
             raise self.fail[place]
         Path(img_save_path).write_bytes(b"page %d-%d" % place)
 
+    def search_site(self, search_query, page=1, order_by="mr"):
+        self.calls.append(("search", search_query, page, order_by))
+
+        class Page:
+            content = [("123", {"name": " Title ", "author": "A", "category": {"title": "doujin"}})]
+            total = 41
+        return Page()
+
     def get_jm_image(self, address):
         self.calls.append(address)
         if "cover" in self.fail:
@@ -106,6 +114,7 @@ class Album:
     """The parts of a jmcomic album that describe() reads."""
     album_id, name, authors, tags, works, actors = "123", " Title ", ["A"], ["t1", "t2"], ["W"], []
     page_count, pub_date, update_date, description = 38, "2026-01-02", "0", ""
+    likes, views = "1K", 41314
 
     def __len__(self):
         return 2
@@ -126,7 +135,18 @@ class JmSourceTests(unittest.TestCase):
     def test_details_are_plain_values(self):
         self.assertEqual(jm_source.describe(Album()), {
             "number": "123", "title": "Title", "authors": ["A"], "tags": ["t1", "t2"], "works": ["W"], "actors": [],
-            "chapters": 2, "pages": 38, "published": "2026-01-02", "updated": "", "description": ""})
+            "chapters": 2, "pages": 38, "published": "2026-01-02", "updated": "", "description": "",
+            "likes": "1K", "views": "41314"})
+
+    def test_a_search_asks_the_site_for_the_order(self):
+        client = Client([1])
+        source = source_with(client)
+        self.assertEqual(source.search("words"), ([{"number": "123", "title": "Title", "author": "A", "category": "doujin"}], 41))
+        for order in jm_source.ORDERS + ("unknown",):
+            source.search("words", 2, order)
+        self.assertEqual([call[1:] for call in client.calls],
+                         [("words", 1, "mr"), ("words", 2, "mr"), ("words", 2, "tf"), ("words", 2, "mv"), ("words", 2, "mp"),
+                          ("words", 2, "mr")])
 
     def test_the_interface_has_a_version(self):
         self.assertIsInstance(jm_source.INTERFACE, int)

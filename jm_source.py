@@ -33,6 +33,8 @@ NO_RESPONSE_LIMIT = 10
 TRIES = 3
 # Why download() itself stops a download, told apart from the user's cancel.
 GAVE_UP = "a page or chapter failed"
+# The orders a search can ask the site for. The first is the site's own.
+ORDERS = ("latest", "likes", "views", "pictures")
 
 
 class JmError(Exception):
@@ -156,6 +158,9 @@ def describe(album):
         "published": str(album.pub_date or ""),
         "updated": "" if str(album.update_date or "0") == "0" else str(album.update_date),
         "description": str(album.description or "").strip(),
+        # As the site gives them: digits, or a rounded figure such as 1K.
+        "likes": str(getattr(album, "likes", "") or "").strip(),
+        "views": str(getattr(album, "views", "") or "").strip(),
     }
 
 
@@ -192,10 +197,18 @@ class Source:
         except Exception as error:
             raise translate(error) from error
 
-    def search(self, text, page=1):
-        """Results as [{"number", "title", "author", "category"}] and the total count."""
+    def search(self, text, page=1, order="latest"):
+        """Results as [{"number", "title", "author", "category"}] and the total count.
+
+        order is one of ORDERS. The site does the sorting, so another order is another search; the
+        results themselves carry no likes, views or dates.
+        """
         try:
-            found = self.client().search_site(search_query=str(text), page=page)
+            client = self.client()
+            constants = jmcomic.JmMagicConstants
+            by = {"likes": constants.ORDER_BY_LIKE, "views": constants.ORDER_BY_VIEW,
+                  "pictures": constants.ORDER_BY_PICTURE}.get(order, constants.ORDER_BY_LATEST)
+            found = client.search_site(search_query=str(text), page=page, order_by=by)
             results = []
             for number, info in found.content:
                 category = info.get("category") or {}

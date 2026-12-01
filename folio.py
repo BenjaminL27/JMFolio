@@ -3404,6 +3404,10 @@ COLUMN_LABELS={"JM":"JM number","Title":"Title","Author":"Author","Status":"Stat
 # Orders offered next to the search box; the three times come from the catalog, not the columns.
 SORTS={"added":"Date added","updated":"Date updated","read":"Last read","JM":"JM number","Title":"Title","Author":"Author"}
 TIME_SORTS=("added","updated","read")
+# The orders JMComic offers for a search, in the same box while its tab is shown. The site does the sorting,
+# so choosing one searches again. The choice lasts for this run.
+JM_SORTS={"latest":"Newest","likes":"Most liked","views":"Most viewed","pictures":"Most pictures"}
+jm_sort="latest"
 sort_data={}
 saved_sort=read_settings(library)
 sort_column=saved_sort.get("sort") if saved_sort.get("sort") in {*SORTS,*COLUMN_LABELS} else "added"
@@ -3573,7 +3577,7 @@ def open_folder(path):
 
 # The JM side of the search bar and the details. JM mode lists search results in place of the library.
 def empty_jm_results():
-    return {"text":"","items":[],"total":0,"page":0,"busy":False,"error":"","login":False,"details":{}}
+    return {"text":"","items":[],"total":0,"page":0,"busy":False,"error":"","login":False,"details":{},"order":"latest"}
 
 jm_results=empty_jm_results()
 
@@ -3596,13 +3600,16 @@ def set_search_mode():
     jm=search_mode.get()=="jm"
     search_label.configure(text=tr("JM number or keywords · press Enter to search online") if jm else
                            tr("Title, author, tag or JM number · filters as you type"))
-    sort_box.configure(state="disabled" if jm else "readonly")
+    # One box sorts both lists: by the library's own orders, or by the ones JMComic offers.
+    sort_box.configure(values=[tr(label) for label in (JM_SORTS if jm else SORTS).values()])
+    if jm:
+        sort_choice.set(tr(JM_SORTS[jm_sort]))
+    update_search_button()
     # JM results are handled one at a time.
     tree.configure(selectmode="browse" if jm else "extended")
     multi_button.configure(state="disabled" if jm else "normal")
     show_checkboxes()
     if jm:
-        update_search_button()
         search_button.pack(side="right",padx=(6,0),before=search_box)
         result_bar.pack(side="top",fill="x",pady=(0,6),before=scroll)
     else:
@@ -3648,20 +3655,24 @@ def go_to_library(key=None):
         tree.see(key)
 
 def update_search_button(*_):
-    """Search JMComic can be clicked when there is something to search for and no search is running."""
+    """Search JMComic can be clicked when there is something to search for and no search is running. While
+    one runs its order cannot change."""
     search_button.configure(state="normal" if query.get().strip() and not jm_results["busy"] else "disabled")
+    sort_box.configure(state="disabled" if search_mode.get()=="jm" and jm_results["busy"] else "readonly")
 
-def run_jm_search(event=None,more=False):
-    """Search JMComic for what is in the search box: a whole JM number looks the comic up, anything else is a keyword."""
+def run_jm_search(event=None,more=False,again=False):
+    """Search JMComic for what is in the search box: a whole JM number looks the comic up, anything else is a keyword.
+    more adds the next page of the results shown; again searches their words anew, as for another order."""
     if search_mode.get()!="jm" or jm_results["busy"]:
         return "break"
-    text=jm_results["text"] if more else query.get().strip()
+    text=jm_results["text"] if more or again else query.get().strip()
     if not text:
         return "break"
     if not more:
-        jm_results.update(text=text,items=[],total=0,page=0,error="",login=False)
+        jm_results.update(text=text,items=[],total=0,page=0,error="",login=False,order=jm_sort)
     page=jm_results["page"]+1
     number=canon(text)
+    order=jm_results["order"]
     session,results=JM,jm_results
     jm_results["busy"]=True
     show_jm_results()
@@ -3669,7 +3680,7 @@ def run_jm_search(event=None,more=False):
         if number and not more:
             found=session.lookup(number[2:])
             return [{"number":found["number"],"title":found["title"],"author":"、".join(found["authors"]),"category":""}],1,{found["number"]:found}
-        items,total=session.search(text,page)
+        items,total=session.search(text,page,order)
         return items,total,{}
     future=jm_call(work)
     def finish():
@@ -3942,6 +3953,10 @@ def show_result_detail(number):
                             (tr("Chapters"),str(found["chapters"])),(field_name("Listed"),found["published"])):
             if value:
                 lines.append(f"{label}\n{value}")
+        # Rounded figures, as the site gives them.
+        popularity=[tr(text,count=found[field]) for text,field in (("Likes {count}","likes"),("Views {count}","views")) if found.get(field)]
+        if popularity:
+            lines.append(" · ".join(popularity))
     result_details.set("\n\n".join(lines))
     photo=jm_covers.get(number)
     if photo is not None:
@@ -4219,7 +4234,16 @@ sort_box=ttk.Combobox(search_row,textvariable=sort_choice,values=[tr(label) for 
 sort_box.pack(side="right")
 ttk.Label(search_row,text=tr("Sort:")).pack(side="right",padx=(12,4))
 def choose_sort(_=None):
+    global jm_sort
     chosen=sort_choice.get()
+    if search_mode.get()=="jm":
+        order=next((name for name,label in JM_SORTS.items() if tr(label)==chosen),jm_sort)
+        if order!=jm_sort:
+            jm_sort=order
+            # The same words again, from the first page. A JM number names one comic: there is nothing to sort.
+            if jm_results["text"] and not canon(jm_results["text"]):
+                run_jm_search(again=True)
+        return
     sort_catalog(next((column for column,label in SORTS.items() if tr(label)==chosen),sort_column))
 sort_box.bind("<<ComboboxSelected>>",choose_sort)
 # Next to the box in the JMComic tab only.

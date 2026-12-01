@@ -12,7 +12,7 @@ SOURCES = ("folio.py", "dialogs.py", "continuous_reader.py", "library_store.py",
 # Texts the code passes to tr() through a variable.
 DYNAMIC = ("Read", "Edit details…", "Verify details", "Manage files…", "Move to Recently Deleted",
            "JM number", "Title", "Author", "Status", "Date added", "Date updated", "Last read",
-           "Partial", "All shown", "Full",
+           "Partial", "All shown", "Full", "Newest", "Most liked", "Most viewed", "Most pictures", "Likes {count}", "Views {count}",
            "{count} running", "{count} waiting", "{count} failed", "{count} finished", "{count} canceled")
 
 
