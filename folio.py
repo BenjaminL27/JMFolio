@@ -2121,6 +2121,9 @@ def read():
     path=library_file(library,path)
     if not path.is_file():
         messagebox.showerror(tr("ZIP not found"),tr("This edition's ZIP is missing; it may have been moved or deleted. Import the same ZIP again to restore it. Your reading position is kept."),parent=root)
+        # Moved outside JMFolio: look again which comics can be read, so the list and details say so.
+        forget_readable()
+        refresh()
         return
     edition=(key,fingerprint)
     if edition in readers:
@@ -3618,22 +3621,34 @@ def run_self_test():
             with zipfile.ZipFile(package, "w") as archive:
                 for entry in updater.ENTRIES[system]:
                     archive.writestr(f"JMFolio/{entry}/marker" if entry in ("_internal", "licenses") else f"JMFolio/{entry}", b"test")
+        # A JM component in the same list, downloaded and unpacked into the test folder, not used.
+        part = release / "jm-component-99.0.0.zip"
+        with zipfile.ZipFile(part, "w") as archive:
+            archive.writestr("jm_source.py", f"INTERFACE = {components.INTERFACE}\n")
+            archive.writestr("jmcomic/__init__.py", "__version__ = '99.0.0'\n")
         data = json.dumps({"format": 1, "version": "99.0.0", "packages": {system: {
             "file": package.name, "url": package.as_uri(), "size": package.stat().st_size,
-            "sha256": hashlib.sha256(package.read_bytes()).hexdigest()}}}).encode()
+            "sha256": hashlib.sha256(package.read_bytes()).hexdigest()}},
+            "components": {"jm": {"version": "99.0.0", "interface": components.INTERFACE, "file": part.name,
+                                  "url": part.as_uri(), "size": part.stat().st_size,
+                                  "sha256": hashlib.sha256(part.read_bytes()).hexdigest()}}}).encode()
         (release / "update.json").write_bytes(data)
         (release / "update.json.sig").write_bytes(updater.sign(data, base64.b64encode(key.seed).decode()))
         saved = {name: os.environ.get(name) for name in ("JMFOLIO_UPDATE_URL", "JMFOLIO_UPDATE_KEY")}
         os.environ["JMFOLIO_UPDATE_URL"] = (release / "update.json").as_uri()
         os.environ["JMFOLIO_UPDATE_KEY"] = base64.b64encode(key.public_key().export_key(format="raw")).decode()
         try:
-            found = updater.check()
+            manifest = updater.check_list()
+            found = updater.check(manifest=manifest)
             note = updater.download(found, folder=release)
             if not system.startswith("macos"):
                 new = updater.stage(note, release)
                 missing = [entry for entry in updater.ENTRIES[system] if not (new / entry).exists()]
                 if missing:
                     raise RuntimeError(f"Unpacked update lacks {missing}")
+            unpacked = updater.download_component(updater.component_update(manifest, "0", release), release)
+            if not (unpacked / "jm_source.py").is_file():
+                raise RuntimeError(f"The JM component was not unpacked into {unpacked}")
         finally:
             for name, value in saved.items():
                 if value is None:
@@ -3641,7 +3656,36 @@ def run_self_test():
                 else:
                     os.environ[name] = value
             shutil.rmtree(release, ignore_errors=True)
-        return f"checked, downloaded and unpacked a signed test update for {system}"
+        return f"checked, downloaded and unpacked a signed test update and JM component for {system}"
+
+    def jm_pipeline():
+        # jmcomic and the native library under it load in this package, and a comic goes the way a
+        # download does, without going online: pages in the temporary folder, packed, imported with details.
+        if not jm_source.version():
+            raise RuntimeError(f"jmcomic did not load: {jm_source.MISSING}")
+        import curl_cffi
+        from curl_cffi import requests as curl_requests
+        curl_requests.Session().close()
+        work = Path(tempfile.mkdtemp(prefix="jm-self-test-", dir=temp_dir))
+        try:
+            pages = []
+            for chapter, count in ((1, 2), (2, 1)):
+                for page in range(1, count + 1):
+                    target = work / "pages" / str(chapter) / f"{page:05d}.png"
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    Image.new("RGB", (40, 60), (chapter * 60, page * 50, 120)).save(target)
+                    pages.append(target)
+            archive = pack_pages(pages, work / "JM999001.zip")
+            apply_import(archive, prepare_import(archive), confirmed="JM999001",
+                         details=catalog_fields({"title": "自检 Self-test", "authors": ["JMFolio"], "tags": ["test"]}, len(pages)))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        names = json.loads(db.execute("SELECT pages FROM editions WHERE id='JM999001'").fetchone()[0])
+        if names != ["00001/000001.png", "00001/000002.png", "00002/000001.png"] or book("JM999001").get("Tags") != "test":
+            raise RuntimeError(f"Imported {names} with {book('JM999001')}")
+        where = f"component {jm_component['version']}" if jm_component else "built in"
+        return (f"jm_source {jm_source.INTERFACE} ({where}), jmcomic {jm_source.version()}, curl_cffi {curl_cffi.__version__}; "
+                "a packed comic was imported")
 
     def temp_is_empty():
         leftovers = sorted(path.name for path in temp_dir.iterdir())
@@ -3652,8 +3696,8 @@ def run_self_test():
     checks = {}
     for name, step in (("import", import_archive), ("ocr", recognize), ("export", export_workbook),
                        ("excel", excel_round_trip), ("files", manage_edition), ("drop", drop_file),
-                       ("update", update_flow), ("chinese", chinese_text), ("switch", switch_handshake),
-                       ("temp", temp_is_empty)):
+                       ("update", update_flow), ("jm", jm_pipeline), ("chinese", chinese_text),
+                       ("switch", switch_handshake), ("temp", temp_is_empty)):
         try:
             checks[name] = {"ok": True, "detail": step()}
         except Exception as error:
