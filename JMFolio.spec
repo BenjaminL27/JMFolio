@@ -2,17 +2,27 @@
 # One-folder build: dist/JMFolio/ on Windows and Linux, dist/JMFolio.app on macOS.
 # A one-file build is avoided on purpose: it unpacks itself into the system temp
 # folder on every start and leaves that copy behind when it crashes.
+import shutil
 import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH)
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
 from app_paths import VERSION  # noqa: E402
+from collect_licenses import collect  # noqa: E402
+
+# License texts of everything the package ships, taken from this build environment.
+LICENSES = collect(Path(workpath) / "licenses", VERSION)
+datas = [(str(ROOT / "tessdata"), "tessdata")]
+if sys.platform == "darwin":
+    # Inside the .app, which is signed afterwards; Windows and Linux get a visible folder instead.
+    datas.append((str(LICENSES), "licenses"))
 
 a = Analysis(
     [str(ROOT / "folio.py")],
     pathex=[str(ROOT)],
-    datas=[(str(ROOT / "tessdata"), "tessdata")],
+    datas=datas,
     hiddenimports=["tesserocr"],
     noarchive=False,
 )
@@ -35,5 +45,12 @@ if sys.platform == "darwin":
         name="JMFolio.app",
         bundle_identifier="io.github.expldfsh.jmfolio",
         version=VERSION,
-        info_plist={"NSHighResolutionCapable": True},
+        info_plist={
+            "NSHighResolutionCapable": True,
+            # JMFolio translates itself; this lets system panels follow the system language.
+            "CFBundleLocalizations": ["en", "zh-Hans"],
+            "CFBundleAllowMixedLocalizations": True,
+        },
     )
+else:
+    shutil.copytree(LICENSES, Path(DISTPATH) / "JMFolio" / "licenses")
