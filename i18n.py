@@ -231,6 +231,8 @@ ZH = {
     "A JM number is digits only, such as 350234 or JM350234.": "车牌号只能是数字，例如 350234 或 JM350234。",
     "The first page did not decode. The other pages can still be opened.": "第一页无法解码，其他页面仍可打开。",
     "{key} cover could not be imported: {error}": "{key} 的封面无法导入：{error}",
+    "This ZIP changed after preview. Close the preview and add the file again.":
+        "预览后 ZIP 已更改。请关闭预览，重新添加这个文件。",
     "The workbook needs a JM number column and at least one row with a JM number": "工作簿需要有「车牌号」（或 JM号、JM number）列，并且至少有一行带车牌号",
     # Screenshots and OCR
     "Copy a listing screenshot first, then click Recognize screenshot.": "请先复制作品页截图，再点「识别截图」。",
@@ -250,6 +252,9 @@ ZH = {
     "The screenshot shows {numbers}. Does it belong to {key}?": "截图里识别出 {numbers}。它属于 {key} 吗？",
     "no JM number": "没有车牌号",
     "Choose the cover": "选择封面",
+    "Replace the cover for {key}?": "替换 {key} 的封面？",
+    "Replace cover": "替换封面",
+    "Keep current cover": "保留当前封面",
     "Drag a rectangle around the cover first.": "请先拖动鼠标框出封面。",
     "Adjust the rectangle by dragging over the full cover.": "拖动鼠标框住完整的封面，即可调整选框。",
     "Use as cover": "用作封面",
@@ -385,6 +390,8 @@ ZH = {
     "This is the ZIP the edition already has.": "这就是这个版本现在的 ZIP。",
     "{key} already has this ZIP as another edition.": "{key} 的另一个版本已经是这个 ZIP。",
     "JMFolio can't restore this item.": "JMFolio 无法还原这一项。",
+    "The ZIP at {path} has different contents. Move it aside before restoring.":
+        "{path} 里的 ZIP 内容不同。请先移走该文件，再还原。",
     # Reading
     "No ZIP yet": "还没有 ZIP",
     "There is no ZIP for this comic yet. Drag its ZIP into the window, or add it with Import files….": "还没有这部作品的 ZIP。把 ZIP 拖进窗口，或用「导入文件…」添加。",

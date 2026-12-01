@@ -14,8 +14,8 @@ from i18n import LANGUAGES, field_for_header, field_name, set_language, system_l
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            library_file, open_catalog, read_pointer, read_settings, remove_abandoned_check_copies,
                            stored_path, timestamp, write_pointer, write_settings)
-from library_files import (SCREENSHOT, TRASH, current_cover, edition_label, move_to_comic, rename_edition,
-                           replace_edition, restore, trash_comic, trash_file, trash_items)
+from library_files import (SCREENSHOT, TRASH, current_cover, edition_label, edition_path, free_path, move_to_comic,
+                           rename_edition, replace_edition, restore, trash_comic, trash_file, trash_items)
 from listing_ocr import comparable, verify_listing_metadata
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
@@ -240,19 +240,38 @@ def save(key,meta):
 def touch(key):
     """Record that a comic's cover or editions changed."""
     db.execute("UPDATE books SET updated=? WHERE id=?",(timestamp(),key))
-def thumb(key,image):
+def cover_jpeg(image):
     image=ImageOps.exif_transpose(image).convert("RGB")
     image.thumbnail((460,460),Image.Resampling.LANCZOS)
-    f=directory(key)/"cover.jpg"
+    with BytesIO() as buffer:
+        image.save(buffer, "JPEG", quality=89)
+        return buffer.getvalue()
+
+def thumb(key,image,destination=None):
+    f=destination or directory(key)/"cover.jpg"
     with tempfile.NamedTemporaryFile(dir=temp_dir,delete=False) as temp:
         staging=Path(temp.name)
     try:
-        image.save(staging,"JPEG",quality=89)
+        staging.write_bytes(cover_jpeg(image))
+        db.execute("UPDATE books SET cover=? WHERE id=?",(stored_path(library,f),key))
+        touch(key)
         staging.replace(f)
     finally:
         staging.unlink(missing_ok=True)
-    db.execute("UPDATE books SET cover=? WHERE id=?",(stored_path(library,f),key))
-    touch(key)
+    return f
+
+def replace_cover_image(key, image, previous):
+    backup = trash_file(db, library, key, cover=True) if previous else None
+    written = None
+    try:
+        with db:
+            written = thumb(key, image, previous)
+    except Exception:
+        if written is not None:
+            written.unlink(missing_ok=True)
+        if backup is not None:
+            restore(db, library, backup)
+        raise
 def cover_bounds(image):
     """Find the left cover panel in a wide desktop listing screenshot."""
     width, height = image.size
@@ -292,9 +311,9 @@ def cover_bounds(image):
     return (max(0,round((left-1)*scale)),max(0,round((start-1)*scale)),
             min(width,round((right+1)*scale)),min(height,round(bottom*scale)))
 
-def choose_crop(pic, bounds):
+def choose_crop(pic, bounds, *, replacing=None):
     dialog=tk.Toplevel(root)
-    dialog.title(tr("Choose the cover"))
+    dialog.title(tr("Replace the cover for {key}?", key=replacing) if replacing else tr("Choose the cover"))
     preview=pic.copy()
     preview.thumbnail((min(1050,root.winfo_screenwidth()-90),min(680,root.winfo_screenheight()-170)))
     canvas=tk.Canvas(dialog,width=preview.width,height=preview.height,highlightthickness=0)
@@ -311,7 +330,7 @@ def choose_crop(pic, bounds):
         x,y,a,b=canvas.coords(rect)
         x,a=sorted((max(0,min(x,preview.width)),max(0,min(a,preview.width))))
         y,b=sorted((max(0,min(y,preview.height)),max(0,min(b,preview.height))))
-        if a-x<8 or b-y<8:
+        if a-x<min(8,preview.width) or b-y<min(8,preview.height):
             messagebox.showinfo(tr("Choose the cover"),tr("Drag a rectangle around the cover first."),parent=dialog)
             return
         result.append(pic.crop((round(x*sx),round(y*sy),round(a*sx),round(b*sy))))
@@ -322,8 +341,8 @@ def choose_crop(pic, bounds):
     dialog.bind("<Escape>",lambda _:dialog.destroy())
     dialog.bind("<Return>",lambda _:use())
     ttk.Label(dialog,text=tr("Adjust the rectangle by dragging over the full cover.")).pack(pady=5)
-    ttk.Button(dialog,text=tr("Use as cover"),command=use).pack(side="right",padx=8,pady=6)
-    ttk.Button(dialog,text=tr("No cover"),command=dialog.destroy).pack(side="right")
+    ttk.Button(dialog,text=tr("Replace cover") if replacing else tr("Use as cover"),command=use).pack(side="right",padx=8,pady=6)
+    ttk.Button(dialog,text=tr("Keep current cover") if replacing else tr("No cover"),command=dialog.destroy).pack(side="right")
     dialog.transient(root);dialog.grab_set();root.wait_window(dialog)
     return result[0] if result else None
 
@@ -392,12 +411,7 @@ def prepare_import(path):
             picture=ImageOps.exif_transpose(original)
         return prepare_screenshot(picture)
     if extension==".zip":
-        pages=index_zip(path)
-        try:
-            cover=page_image(path,pages[0],(460,460))
-        except (OSError,ValueError,zipfile.BadZipFile):
-            cover=None
-        return pages,digest(path),cover
+        return index_zip(path), digest(path)
     raise ValueError(tr("Choose a ZIP, XLSX, PNG, JPEG or WebP file"))
 
 def apply_screenshot(prepared, path=None, contents=None, confirmed=None):
@@ -688,6 +702,19 @@ def paste_screenshot(event=None):
     ingest([], picture=picture.convert("RGB"))
     return "break"
 
+def import_catalog_cover(key, illustration):
+    previous = current_cover(db, library, key)
+    with Image.open(BytesIO(illustration)) as image:
+        if previous:
+            old = previous.read_bytes()
+            if old == illustration or old == cover_jpeg(image):
+                return
+            picture = ImageOps.exif_transpose(image)
+            image = choose_crop(picture, (0, 0, *picture.size), replacing=key)
+            if image is None:
+                return
+        replace_cover_image(key, image, previous)
+
 def apply_import(path,prepared,confirmed=None):
     """Write a prepared file into the library. confirmed is a JM number settled in the import preview."""
     extension=path.suffix.lower()
@@ -697,12 +724,11 @@ def apply_import(path,prepared,confirmed=None):
         for key,data,illustration in prepared:
             with db:
                 save(key,{**book(key),**data})
-                if illustration:
-                    try:
-                        with Image.open(BytesIO(illustration)) as image:
-                            thumb(key,image)
-                    except (OSError,ValueError) as error:
-                        warnings.append(tr("{key} cover could not be imported: {error}",key=key,error=error))
+            if illustration:
+                try:
+                    import_catalog_cover(key, illustration)
+                except (OSError,ValueError) as error:
+                    warnings.append(tr("{key} cover could not be imported: {error}",key=key,error=error))
         return "\n".join(warnings)
     if extension in formats:
         return "" if apply_screenshot(prepared, path=path, confirmed=confirmed) else None
@@ -713,21 +739,37 @@ def apply_import(path,prepared,confirmed=None):
         key=canon(entry)
         if not key:
             raise ValueError(tr("A JM number is digits only, such as 350234 or JM350234."))
-    pages,fingerprint,cover=prepared
-    # An edition keeps its file, also after it was renamed; a missing one is copied again.
-    known=db.execute("SELECT path FROM editions WHERE id=? AND hash=?",(key,fingerprint)).fetchone()
-    destination=library_file(library,known[0]) if known and library_file(library,known[0]).is_file() else directory(key)/(fingerprint+".zip")
-    if not destination.exists():
-        copy_atomic(path,destination)
-    with db:
-        save(key,book(key))
-        new_edition=not db.execute("SELECT 1 FROM editions WHERE id=? AND hash=?",(key,fingerprint)).fetchone()
-        db.execute("INSERT INTO editions(id,hash,path,pages) VALUES(?,?,?,?) ON CONFLICT(id,hash) DO UPDATE SET path=excluded.path,pages=excluded.pages",
-                   (key,fingerprint,stored_path(library,destination),json.dumps(pages)))
-        if new_edition:
-            touch(key)
-        if cover and not db.execute("SELECT cover FROM books WHERE id=?",(key,)).fetchone()[0]:
-            thumb(key,cover)
+    pages, fingerprint, staged = stage_zip(path)
+    installed = None
+    try:
+        if (pages, fingerprint) != prepared:
+            raise ValueError(tr("This ZIP changed after preview. Close the preview and add the file again."))
+        try:
+            cover = page_image(staged, pages[0], (460, 460))
+        except (OSError, ValueError, zipfile.BadZipFile):
+            cover = None
+        known = edition_path(db, library, key, fingerprint)
+        destination = known or directory(key) / (fingerprint + ".zip")
+        if os.path.lexists(destination) and (not destination.is_file() or digest(destination) != fingerprint):
+            destination = free_path(destination.parent, destination.name)
+        with db:
+            save(key, book(key))
+            if not destination.is_file():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                staged.replace(destination)
+                installed = destination
+            db.execute("INSERT INTO editions(id,hash,path,pages) VALUES(?,?,?,?) ON CONFLICT(id,hash) DO UPDATE SET path=excluded.path,pages=excluded.pages",
+                       (key, fingerprint, stored_path(library, destination), json.dumps(pages)))
+            if known is None or installed is not None:
+                touch(key)
+            if cover and not db.execute("SELECT cover FROM books WHERE id=?", (key,)).fetchone()[0]:
+                thumb(key, cover)
+    except Exception:
+        if installed is not None:
+            installed.unlink(missing_ok=True)
+        raise
+    finally:
+        staged.unlink(missing_ok=True)
     return "" if cover is not None else tr("The first page did not decode. The other pages can still be opened.")
 
 def ingest(paths, picture=None):
@@ -969,8 +1011,8 @@ class ImportPreview:
             row.update(state="needs number",key="")
             return
         row["key"]=key
-        if row["path"].suffix.lower()==".zip" and db.execute("SELECT 1 FROM editions WHERE id=? AND hash=?",
-                                                             (key,row["prepared"][1])).fetchone():
+        existing = edition_path(db, library, key, row["prepared"][1]) if row["path"].suffix.lower() == ".zip" else None
+        if existing is not None and existing.is_file():
             row.update(state="in library",checked=False)
         else:
             row.update(state="ready",checked=True)
@@ -1360,8 +1402,7 @@ def cover_from(key, kind, path):
 
 
 def stage_zip(path):
-    """Check a ZIP and copy it into the library's temp folder, hashing it on the way. Runs in the background."""
-    pages = index_zip(path)
+    """Copy and hash a ZIP, then index the same bytes that will go into the library."""
     fingerprint = hashlib.sha256()
     staged = tempfile.NamedTemporaryFile(dir=temp_dir, delete=False)
     try:
@@ -1369,6 +1410,7 @@ def stage_zip(path):
             for chunk in iter(lambda: source.read(1048576), b""):
                 fingerprint.update(chunk)
                 staged.write(chunk)
+        pages = index_zip(staged.name)
     except BaseException:
         Path(staged.name).unlink(missing_ok=True)
         raise
@@ -1413,8 +1455,7 @@ def manage_files():
 
     def path_of(kind, name):
         if kind == "edition":
-            row = db.execute("SELECT path FROM editions WHERE id=? AND hash=?", (key, name)).fetchone()
-            return library_file(library, row[0]) if row else None
+            return edition_path(db, library, key, name)
         if kind == "cover":
             return current_cover(db, library, key)
         return books / key / name if kind == "screenshot" else None
@@ -1551,15 +1592,12 @@ def manage_files():
                 picture = ImageOps.exif_transpose(source).convert("RGB")
         except (OSError, ValueError, Image.DecompressionBombError) as error:
             return failed(tr("Could not use this image"), error)
-        had = current_cover(db, library, key) is not None
+        previous = current_cover(db, library, key)
         try:
-            if had:
-                trash_file(db, library, key, cover=True)
-            with db:
-                thumb(key, picture)
+            replace_cover_image(key, picture, previous)
         except (OSError, ValueError, sqlite3.Error) as error:
             return failed(tr("Could not replace the cover"), error)
-        finish(tr("Replaced the cover. The old one is in Recently Deleted.") if had else tr("Added a cover"), "cover:")
+        finish(tr("Replaced the cover. The old one is in Recently Deleted.") if previous else tr("Added a cover"), "cover:")
 
     def replace_zip(fingerprint):
         nonlocal working
@@ -1708,6 +1746,10 @@ def read():
         with db:
             db.execute("UPDATE editions SET position=?, read_at=? WHERE id=? AND hash=?",(pos,timestamp(),key,fingerprint))
         saved_pos=pos
+        if key in sort_data:
+            sort_data[key]["read"] = db.execute("SELECT max(read_at) FROM editions WHERE id=?", (key,)).fetchone()[0]
+            if sort_column == "read":
+                sort_catalog()
 
     def typing_page():
         try:
@@ -1789,6 +1831,7 @@ def read():
             win.after_cancel(poll_job)
             poll_job=None
         pos=number
+        save_position()
         size=(max(viewport.winfo_width()-12,1),max(viewport.winfo_height()-12,1))
         if min(size)<10:
             return
@@ -1822,7 +1865,6 @@ def read():
                 viewport.create_image(width//2,height//2,image=photo)
                 viewport.xview_moveto(max(0,(width-viewport.winfo_width())/(2*width)))
                 viewport.yview_moveto(0)
-                save_position()
             except Exception as error:
                 viewport.create_text(*center,text=tr("Page could not open\n{error}",error=error),fill="#f2e3e3",width=max(size[0]-40,100))
         display()
@@ -1869,6 +1911,8 @@ def read():
         stop_single()
         readers.pop(edition,None)
         win.destroy()
+        if current() == key:
+            detail()
     # Lets a restart close the reader the same way, saving the last position.
     win.close_reader=close
     def turn(amount):
@@ -2088,8 +2132,7 @@ def sort_catalog(column=None):
             value=tree.set(item,sort_column)
             return int(value[2:]) if sort_column=="JM" else value.casefold()
         ordered=sorted(items,key=key,reverse=sort_descending)
-    for index,item in enumerate(ordered):
-        tree.move(item,"",index)
+    tree.set_children("", *ordered)
     arrow=" ▼" if sort_descending else " ▲"
     for name in tree["columns"]:
         tree.heading(name,text=tr(COLUMN_LABELS[name])+(arrow if name==sort_column else ""))
@@ -2381,6 +2424,15 @@ def run_self_test():
                 Image.new("RGB", (60, 90), (90 * index, 40, 140)).save(page, "PNG")
                 archive.writestr(f"{index:03d}.png", page.getvalue())
         try:
+            previewed = prepare_import(source)
+            with zipfile.ZipFile(source, "a") as archive:
+                archive.comment = b"changed after preview"
+            try:
+                apply_import(source, previewed)
+            except ValueError:
+                pass
+            else:
+                raise RuntimeError("The import accepted a ZIP that changed after preview")
             apply_import(source, prepare_import(source))
         finally:
             source.unlink(missing_ok=True)

@@ -9,6 +9,7 @@ that says where they came from: entry.json for a whole comic, file.json for one 
 the note and puts everything back, also into a comic that was added to the library again meanwhile.
 """
 from datetime import datetime
+import filecmp
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -83,11 +84,15 @@ def add_comic(db, key, meta=None):
                (key, json.dumps(meta or {}, ensure_ascii=False), now, now))
 
 
-def edition_file(db, folder, key, fingerprint, present=True):
+def edition_path(db, folder, key, fingerprint):
     row = db.execute("SELECT path FROM editions WHERE id=? AND hash=?", (key, fingerprint)).fetchone()
-    if row is None:
+    return library_file(folder, row[0]) if row else None
+
+
+def edition_file(db, folder, key, fingerprint, present=True):
+    path = edition_path(db, folder, key, fingerprint)
+    if path is None:
         raise ValueError(tr("This edition is no longer in the library."))
-    path = library_file(folder, row[0])
     if present and not path.is_file():
         raise ValueError(tr("This edition's ZIP is missing. Import the same ZIP again first."))
     return path
@@ -391,14 +396,20 @@ def remove_copies(paths):
 def put_back_edition(db, folder, key, edition, source, moves, spare, stored=None):
     """Restore one edition of key from source, which may be missing. stored keeps a path outside the item."""
     fingerprint = edition["hash"]
-    current = db.execute("SELECT read_at FROM editions WHERE id=? AND hash=?", (key, fingerprint)).fetchone()
+    current = db.execute("SELECT path, read_at FROM editions WHERE id=? AND hash=?", (key, fingerprint)).fetchone()
     if current:
-        # The same ZIP is in the library again: keep its file and the position read last.
-        if later(edition.get("read_at"), current[0]):
+        destination = library_file(folder, current[0])
+        if source.is_file():
+            if not os.path.lexists(destination):
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                move(source, destination, moves)
+            elif destination.is_file() and filecmp.cmp(source, destination, shallow=False):
+                spare.append(source)
+            else:
+                raise ValueError(tr("The ZIP at {path} has different contents. Move it aside before restoring.", path=destination))
+        if later(edition.get("read_at"), current[1]):
             db.execute("UPDATE editions SET position=?, read_at=? WHERE id=? AND hash=?",
                        (edition.get("position") or 0, edition["read_at"], key, fingerprint))
-        if source.is_file():
-            spare.append(source)
         return
     if stored is None:
         home = comic_folder(folder, key)

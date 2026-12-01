@@ -46,7 +46,7 @@ PRAGMA user_version=1;
 def timestamp(seconds=None):
     """A UTC time as the catalog stores it: ISO 8601 text, which sorts in time order."""
     moment = datetime.now(timezone.utc) if seconds is None else datetime.fromtimestamp(seconds, timezone.utc)
-    return moment.isoformat(timespec="seconds")
+    return moment.isoformat()
 
 
 class LibraryError(Exception):

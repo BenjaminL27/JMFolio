@@ -157,6 +157,35 @@ class LibraryFileTests(unittest.TestCase):
         files.restore(self.db, self.folder, item)
         self.assertEqual(self.library.editions("JM1"), [(A, f"Books/JM1/{A}.zip", 2, None)])
 
+    def test_restore_repairs_a_missing_reimported_zip(self):
+        for key, whole_comic in (("JM1", False), ("JM2", True)):
+            with self.subTest(whole_comic=whole_comic):
+                self.library.comic(key)
+                self.library.edition(key, A, position=1)
+                if whole_comic:
+                    item = files.trash_comic(self.db, self.folder, key)
+                    self.library.comic(key)
+                else:
+                    item = files.trash_file(self.db, self.folder, key, fingerprint=A)
+                saved_time = "2026-11-02T00:00:00+00:00"
+                path = self.library.edition(key, A, name="renamed.zip", position=2, read_at=saved_time)
+                path.unlink()
+                files.restore(self.db, self.folder, item)
+                self.assertEqual(path.read_bytes(), A.encode())
+                self.assertEqual(self.library.editions(key), [(A, f"Books/{key}/renamed.zip", 2, saved_time)])
+                self.assertFalse(item.exists())
+
+    def test_restore_keeps_both_files_when_contents_differ(self):
+        self.library.comic("JM1")
+        self.library.edition("JM1", A)
+        item = files.trash_file(self.db, self.folder, "JM1", fingerprint=A)
+        path = self.library.edition("JM1", A)
+        path.write_bytes(B.encode())
+        with self.assertRaises(ValueError):
+            files.restore(self.db, self.folder, item)
+        self.assertEqual(path.read_bytes(), B.encode())
+        self.assertEqual((item / path.name).read_bytes(), A.encode())
+
     def test_restoring_a_cover_swaps_it_with_the_current_one(self):
         self.library.comic("JM1")
         self.library.cover("JM1", b"old")
