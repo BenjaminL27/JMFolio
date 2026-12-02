@@ -148,6 +148,12 @@ def edition_path(db, folder, key, fingerprint):
     return library_file(folder, row[0]) if row else None
 
 
+def track_edition(db, key, fingerprint, manifest):
+    """Remember which edition follows JM, in the same transaction that registers its ZIP."""
+    db.execute("UPDATE editions SET jm_manifest=NULL WHERE id=? AND jm_manifest IS NOT NULL AND hash<>?", (key, fingerprint))
+    db.execute("UPDATE editions SET jm_manifest=? WHERE id=? AND hash=?", (json.dumps(manifest), key, fingerprint))
+
+
 def edition_file(db, folder, key, fingerprint, present=True):
     path = edition_path(db, folder, key, fingerprint)
     if path is None:
@@ -219,7 +225,7 @@ def move_to_comic(db, folder, key, target, *, fingerprint=None, screenshot=None)
         with db:
             add_comic(db, target)
             if fingerprint is not None:
-                db.execute("UPDATE editions SET id=?, path=? WHERE id=? AND hash=?",
+                db.execute("UPDATE editions SET id=?, path=?, jm_manifest=NULL WHERE id=? AND hash=?",
                            (target, stored_path(folder, destination), key, fingerprint))
             touch(db, key)
             touch(db, target)
@@ -260,12 +266,12 @@ def trash_comic(db, folder, key):
     row = db.execute("SELECT meta,cover,added,updated FROM books WHERE id=?", (key,)).fetchone()
     if row is None:
         raise ValueError(tr("{key} is no longer in the library.", key=key))
-    editions = db.execute("SELECT hash,path,pages,position,read_at FROM editions WHERE id=? ORDER BY rowid",
+    editions = db.execute("SELECT hash,path,pages,position,read_at,jm_manifest FROM editions WHERE id=? ORDER BY rowid",
                           (key,)).fetchall()
     note = {"id": key, "metadata": json.loads(row[0]), "cover": row[1], "added": row[2], "updated": row[3],
             "deleted": timestamp(),
-            "editions": [dict(hash=fingerprint, path=path, pages=json.loads(pages), position=position, read_at=read_at)
-                         for fingerprint, path, pages, position, read_at in editions]}
+            "editions": [dict(hash=fingerprint, path=path, pages=json.loads(pages), position=position, read_at=read_at,
+                              jm_manifest=manifest) for fingerprint, path, pages, position, read_at, manifest in editions]}
     source = comic_folder(folder, key)
     item = new_item(folder, key)
     moved = False
@@ -300,10 +306,11 @@ def trash_file(db, folder, key, *, fingerprint=None, screenshot=None, cover=Fals
     note = {"id": key, "title": json.loads(row[0]).get("Clean title", ""), "deleted": timestamp()}
     if fingerprint is not None:
         source = edition_file(db, folder, key, fingerprint, present=False)
-        pages, position, read_at = db.execute("SELECT pages,position,read_at FROM editions WHERE id=? AND hash=?",
+        pages, position, read_at, manifest = db.execute("SELECT pages,position,read_at,jm_manifest FROM editions WHERE id=? AND hash=?",
                                               (key, fingerprint)).fetchone()
         note.update(kind="edition", name=source.name,
-                    edition={"hash": fingerprint, "pages": json.loads(pages), "position": position, "read_at": read_at})
+                    edition={"hash": fingerprint, "pages": json.loads(pages), "position": position, "read_at": read_at,
+                             "jm_manifest": manifest})
     elif cover:
         source = current_cover(db, folder, key)
         if source is None:
@@ -521,6 +528,9 @@ def remove_copies(paths):
 def put_back_edition(db, folder, key, edition, source, moves, spare, stored=None):
     """Restore one edition of key from source, which may be missing. stored keeps a path outside the item."""
     fingerprint = edition["hash"]
+    manifest = edition.get("jm_manifest")
+    if db.execute("SELECT 1 FROM editions WHERE id=? AND jm_manifest IS NOT NULL", (key,)).fetchone():
+        manifest = None
     current = db.execute("SELECT path, read_at FROM editions WHERE id=? AND hash=?", (key, fingerprint)).fetchone()
     if current:
         destination = library_file(folder, current[0])
@@ -535,14 +545,16 @@ def put_back_edition(db, folder, key, edition, source, moves, spare, stored=None
         if later(edition.get("read_at"), current[1]):
             db.execute("UPDATE editions SET position=?, read_at=? WHERE id=? AND hash=?",
                        (edition.get("position") or 0, edition["read_at"], key, fingerprint))
+        if manifest:
+            db.execute("UPDATE editions SET jm_manifest=? WHERE id=? AND hash=?", (manifest, key, fingerprint))
         return
     if stored is None:
         home = comic_folder(folder, key)
         destination = move(source, free_path(home, source.name), moves) if source.is_file() else home / source.name
         stored = stored_path(folder, destination)
-    db.execute("INSERT INTO editions(id,hash,path,pages,position,read_at) VALUES(?,?,?,?,?,?)",
+    db.execute("INSERT INTO editions(id,hash,path,pages,position,read_at,jm_manifest) VALUES(?,?,?,?,?,?,?)",
                (key, fingerprint, stored, json.dumps(edition.get("pages") or []), edition.get("position") or 0,
-                edition.get("read_at")))
+                edition.get("read_at"), manifest))
 
 
 def restore(db, folder, item):

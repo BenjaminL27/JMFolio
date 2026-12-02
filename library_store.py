@@ -35,12 +35,12 @@ LOCK = ".jmfolio-lock"
 TEMP = ".jmfolio-temp"
 # The library format this version writes, kept in SQLite's user_version. Earlier versions left it at 0.
 # Format 1 adds when a comic was added and last changed, and when each edition was last read.
-FORMAT = 1
+FORMAT = 2
 SCHEMA = """
 CREATE TABLE books(id TEXT PRIMARY KEY, meta TEXT NOT NULL DEFAULT '{}', cover TEXT, added TEXT, updated TEXT);
-CREATE TABLE editions(id TEXT, hash TEXT, path TEXT, pages TEXT, position INTEGER DEFAULT 0, read_at TEXT,
+CREATE TABLE editions(id TEXT, hash TEXT, path TEXT, pages TEXT, position INTEGER DEFAULT 0, read_at TEXT, jm_manifest TEXT,
                       PRIMARY KEY(id,hash));
-PRAGMA user_version=1;
+PRAGMA user_version=2;
 """
 
 
@@ -249,7 +249,7 @@ def upgrade(db, folder):
     db.execute("BEGIN IMMEDIATE")
     try:
         if not current:
-            for table, column in (("books", "added"), ("books", "updated"), ("editions", "read_at")):
+            for table, column in (("books", "added"), ("books", "updated"), ("editions", "read_at"), ("editions", "jm_manifest")):
                 if column not in {row[1] for row in db.execute(f"PRAGMA main.table_info({table})")}:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
         rows = db.execute("SELECT id, added, updated FROM books ORDER BY rowid").fetchall()

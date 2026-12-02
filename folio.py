@@ -30,7 +30,7 @@ from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLoc
                            remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_settings)
 from library_files import (SCREENSHOT, TRASH, chapters_of, clear_deleted, comic_day, current_cover, day, delete_item, edition_label,
                            edition_path, free_path, move_to_comic, pack_pages, rename_edition, replace_edition, restore,
-                           trash_comic, trash_file, trash_items)
+                           track_edition, trash_comic, trash_file, trash_items)
 from listing_ocr import clean_title, comparable, verify_listing_metadata
 import components
 import menus
@@ -1019,7 +1019,7 @@ def import_catalog_cover(key, illustration):
                 return
         replace_cover_image(key, image, previous)
 
-def apply_import(path,prepared,confirmed=None,details=None):
+def apply_import(path,prepared,confirmed=None,details=None,manifest=None):
     """Write a prepared file into the library. confirmed is a JM number settled in the import preview.
     details are catalog fields from JMComic: they fill the comic's empty fields in the same transaction."""
     extension=path.suffix.lower()
@@ -1068,6 +1068,8 @@ def apply_import(path,prepared,confirmed=None,details=None):
                 installed = destination
             db.execute("INSERT INTO editions(id,hash,path,pages) VALUES(?,?,?,?) ON CONFLICT(id,hash) DO UPDATE SET path=excluded.path,pages=excluded.pages",
                        (key, fingerprint, stored_path(library, destination), json.dumps(pages)))
+            if manifest:
+                track_edition(db, key, fingerprint, manifest)
             if known is None or installed is not None:
                 touch(key)
             if cover and not db.execute("SELECT cover FROM books WHERE id=?", (key,)).fetchone()[0]:
@@ -2551,7 +2553,8 @@ class Tasks:
             # The comic is saved with its details only now, after every page arrived. JMComic's details of one
             # comic do not say when it was updated; the list it was chosen from did.
             details={**result["details"],"updated":result["details"].get("updated") or task["updated"]}
-            apply_import(result["zip"],result["prepared"],confirmed=key,details=catalog_fields(details,result["pages"]))
+            apply_import(result["zip"],result["prepared"],confirmed=key,details=catalog_fields(details,result["pages"]),
+                         manifest=details["manifest"])
             task["state"]="done"
             self.summary["added"].append(key)
         except jm_source.Cancelled:

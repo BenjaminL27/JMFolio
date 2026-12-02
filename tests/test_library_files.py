@@ -120,6 +120,20 @@ class LibraryFileTests(unittest.TestCase):
         self.assertFalse(old.exists())
         self.assertEqual(self.library.editions("JM1"), [(A, "Books/JM1/第一卷.zip", 2, None)])
 
+    def test_tracking_survives_restore_but_does_not_displace_a_newer_edition(self):
+        self.library.comic("JM1")
+        self.library.edition("JM1", A)
+        manifest = [["123", ["a.jpg"]]]
+        files.track_edition(self.db, "JM1", A, manifest)
+        item = files.trash_comic(self.db, self.folder, "JM1")
+        files.restore(self.db, self.folder, item)
+        self.assertEqual(json.loads(self.db.execute("SELECT jm_manifest FROM editions").fetchone()[0]), manifest)
+        item = files.trash_file(self.db, self.folder, "JM1", fingerprint=A)
+        self.library.edition("JM1", B)
+        files.track_edition(self.db, "JM1", B, manifest)
+        files.restore(self.db, self.folder, item)
+        self.assertEqual(self.db.execute("SELECT hash FROM editions WHERE jm_manifest IS NOT NULL").fetchall(), [(B,)])
+
     def test_renaming_refuses_a_name_another_file_has(self):
         self.library.comic("JM1")
         self.library.edition("JM1", A)
