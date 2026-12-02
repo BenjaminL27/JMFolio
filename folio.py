@@ -589,22 +589,32 @@ def read_catalog(path):
         raise ValueError(tr("The workbook needs a JM number column and at least one row with a JM number"))
     return result
 
+def sized_page(image,size,include_dimensions,fit):
+    """An opened page picture, upright, made to fit size or to fill it; with its own dimensions when asked."""
+    oriented=ImageOps.exif_transpose(image)
+    dimensions=oriented.size
+    if fit:
+        scale=min(size[0]/oriented.width,size[1]/oriented.height)
+        target=tuple(max(1,round(d*scale)) for d in dimensions)
+        oriented=oriented.resize(target,Image.Resampling.LANCZOS)
+    else:
+        oriented.thumbnail(size,Image.Resampling.LANCZOS)
+    result=oriented.convert("RGB")
+    return (result,dimensions) if include_dimensions else result
+
 def page_image(path,name,size,include_dimensions=False,fit=False):
+    """A page of a ZIP."""
     with zipfile.ZipFile(path) as archive:
         info=archive.getinfo(name)
         if info.file_size>128*1024*1024:
             raise ValueError(tr("Page exceeds 128 MB"))
         with archive.open(info) as stream, Image.open(stream) as image:
-            oriented=ImageOps.exif_transpose(image)
-            dimensions=oriented.size
-            if fit:
-                scale=min(size[0]/oriented.width,size[1]/oriented.height)
-                target=tuple(max(1,round(d*scale)) for d in dimensions)
-                oriented=oriented.resize(target,Image.Resampling.LANCZOS)
-            else:
-                oriented.thumbnail(size,Image.Resampling.LANCZOS)
-            result=oriented.convert("RGB")
-            return (result,dimensions) if include_dimensions else result
+            return sized_page(image,size,include_dimensions,fit)
+
+def file_image(path,size,include_dimensions=False,fit=False):
+    """A page that is a file of its own, as one read online is."""
+    with Image.open(path) as image:
+        return sized_page(image,size,include_dimensions,fit)
 
 def prepare_screenshot(picture):
     bounds = cover_bounds(picture)
@@ -2183,7 +2193,8 @@ def jm_idle():
     for future in list(jm_futures):
         if future.done():
             jm_futures.discard(future)
-    return not tasks.workers and not jm_futures
+    # A comic being read online keeps fetching pages with the component it was opened with.
+    return not tasks.workers and not jm_futures and not online_volumes
 
 # A JM component downloaded by the update check, as (its entry in the update list, its folder).
 component_update={"pending":None,"waiting":False}
@@ -3057,8 +3068,9 @@ def readable_editions(key):
     rows=db.execute("SELECT hash,path,pages,position FROM editions WHERE id=? ORDER BY read_at DESC,rowid DESC",(key,))
     return [row for row in rows if library_file(library,row[1]).is_file()]
 
-def read():
-    key=current()
+def read(key=None):
+    """Read key, or the comic selected in the library, from its ZIP."""
+    key=key or current()
     if not key or import_running:return
     editions=readable_editions(key)
     if not editions and not has_edition(key):
@@ -3093,11 +3105,259 @@ def read():
     if not names:
         messagebox.showerror(tr("No pages"), tr("Reimport this archive to rebuild its page list."), parent=root)
         return
-    pos=max(0,min(pos or 0,len(names)-1))
+    if not pos and key[2:] in online_positions:
+        # Read online before it was in the library: go on from the page that reading reached.
+        pos=online_positions.pop(key[2:])
+    open_reader(LibraryVolume(key,fingerprint,path,names,pos))
+
+class LibraryVolume:
+    """An edition in the library as the reader sees it: its pages come out of the ZIP."""
+    online=False
+    complete=True
+
+    def __init__(self,key,fingerprint,path,names,position):
+        self.key,self.fingerprint,self.path,self.names=key,fingerprint,path,names
+        self.id=(key,fingerprint)
+        self.title=book(key).get("Clean title") or key
+        self.total=len(names)
+        self.start=self.saved=max(0,min(position or 0,self.total-1))
+
+    def page(self,index,size,with_dimensions):
+        """A future of page index, from 0, as a picture of at most size; with the page's own dimensions when asked."""
+        return pool.submit(page_image,self.path,self.names[index],size,with_dimensions,True)
+
+    def moved(self,position):
+        """Reading reached position: saved with the edition, and with it when the comic was last read."""
+        if position==self.saved:
+            return
+        with db:
+            db.execute("UPDATE editions SET position=?, read_at=? WHERE id=? AND hash=?",(position,timestamp(),self.key,self.fingerprint))
+        self.saved=position
+        if self.key in sort_data:
+            sort_data[self.key]["read"]=db.execute("SELECT max(read_at) FROM editions WHERE id=?",(self.key,)).fetchone()[0]
+            if sort_column=="read":
+                sort_catalog()
+
+    def closed(self):
+        if current()==self.key:
+            detail()
+
+# Reading a JM comic without downloading it. Where reading stopped is kept by JM number for this run only: a
+# comic that is not in the library has nowhere to keep it.
+online_positions={}
+online_opening=set()
+online_volumes=set()
+# Pages fetched ahead of the one being read.
+PAGES_AHEAD=3
+
+class PageError(Exception):
+    """A page that cannot be shown. Its text is for the reader's window."""
+
+def page_problem(error):
+    """Why a page or a page list read online did not come, in a few words."""
+    if isinstance(error,jm_source.Unreachable) and error.no_response:
+        return tr("The site did not respond")
+    if isinstance(error,jm_source.JmError):
+        return jm_message(error)
+    return str(error)
+
+class OnlineVolume:
+    """A JMComic comic read without downloading it. Its pages are fetched as they are needed, and a few
+    ahead, into a folder of the library's temporary folder that goes when the reader closes. Nothing is
+    added to the library.
+
+    The chapters follow one another as one comic. lengths are the page counts of the chapters known when
+    the reader opens, the first one at least; the others are read in the background, each adding its
+    pages to total, until complete."""
+    online=True
+
+    def __init__(self,number,reading,lengths):
+        self.number,self.reading=number,reading
+        self.key="JM"+number
+        self.id=("online",number)
+        title=reading.details.get("title","")
+        self.title=tr("{title} · reading online",title=clean_title(title) or title or self.key)
+        self.lengths=list(lengths)
+        self.total=sum(self.lengths)
+        self.complete=len(self.lengths)>=reading.chapters
+        # Why the chapters not counted yet could not be, when that is so.
+        self.problem=""
+        self.counting=False
+        self.start=max(0,min(online_positions.get(number,0),self.total-1))
+        self.folder=Path(tempfile.mkdtemp(prefix=f"reading-{number}-",dir=temp_dir))
+        self.pool=ThreadPoolExecutor(max_workers=3)
+        self.lock=threading.Lock()
+        self.pages={}
+        self.shut=False
+        online_volumes.add(self)
+        self.count()
+
+    def count(self):
+        """Read the page lists of the chapters not counted yet, one after another, in the background."""
+        if self.counting or self.shut or len(self.lengths)>=self.reading.chapters:
+            return
+        self.counting,self.problem=True,""
+        def work():
+            try:
+                while len(self.lengths)<self.reading.chapters and not self.shut:
+                    length=self.reading.pages(len(self.lengths))
+                    with self.lock:
+                        self.lengths.append(length)
+            except Exception as error:
+                self.problem=page_problem(error)
+            finally:
+                self.counting=False
+        threading.Thread(target=work,daemon=True).start()
+
+    def poll(self):
+        """For the reader, now and then: True when more pages have become known since it last asked."""
+        with self.lock:
+            total,complete=sum(self.lengths),len(self.lengths)>=self.reading.chapters
+        changed=(total,complete)!=(self.total,self.complete)
+        self.total,self.complete=total,complete
+        return changed
+
+    def where(self,index):
+        """Page index of the comic as (chapter, page of that chapter)."""
+        with self.lock:
+            lengths=list(self.lengths)
+        for chapter,length in enumerate(lengths):
+            if index<length:
+                return chapter,index
+            index-=length
+        raise IndexError(index)
+
+    def file(self,index,quiet=False):
+        """The file of page index, fetched if it is not there. The first thread to ask fetches; others wait
+        for it. A page that failed stays failed until retry(), except when only fetching ahead failed."""
+        with self.lock:
+            state=self.pages.get(index)
+            if state is not None and not quiet and state["quiet"] and state["ready"].is_set() and state["error"] is not None:
+                # It failed while it was fetched ahead; now it is wanted, it gets a try of its own.
+                state=None
+            mine=state is None
+            if mine:
+                state=self.pages[index]={"ready":threading.Event(),"path":None,"error":None,"quiet":quiet}
+        if mine:
+            try:
+                if self.shut:
+                    raise jm_source.Cancelled("the reader closed")
+                chapter,page=self.where(index)
+                state["path"]=self.reading.fetch(chapter,page,self.folder)
+            except Exception as error:
+                state["error"]=error
+            finally:
+                state["ready"].set()
+        else:
+            state["ready"].wait()
+        if state["error"] is not None:
+            raise state["error"]
+        return state["path"]
+
+    def ahead(self,index):
+        """Fetch the pages that reading reaches after index, so that they are there when it does."""
+        for later in range(index+1,min(index+1+PAGES_AHEAD,self.total)):
+            with self.lock:
+                known=later in self.pages
+            if not known and not self.shut:
+                self.pool.submit(self.quietly,later)
+
+    def quietly(self,index):
+        try:
+            self.file(index,quiet=True)
+        except Exception:
+            # It says so when reading gets there.
+            pass
+
+    def picture(self,index,size,with_dimensions):
+        try:
+            return file_image(self.file(index),size,with_dimensions,True)
+        except Exception as error:
+            raise PageError(page_problem(error)) from error
+
+    def page(self,index,size,with_dimensions):
+        self.ahead(index)
+        return self.pool.submit(self.picture,index,size,with_dimensions)
+
+    def retry(self,index):
+        """Forget that page index failed, so that it is fetched again when it is next asked for."""
+        with self.lock:
+            state=self.pages.get(index)
+            if state is not None and state["ready"].is_set() and state["error"] is not None:
+                del self.pages[index]
+
+    def moved(self,position):
+        online_positions[self.number]=position
+
+    def closed(self):
+        """The reader closed: stop fetching, and delete the pages once the fetches under way have ended."""
+        self.shut=True
+        online_volumes.discard(self)
+        self.pool.shutdown(wait=False,cancel_futures=True)
+        threading.Thread(target=self.discard,daemon=True).start()
+        selection=tree.selection()
+        if len(selection)==1 and selection[0] in (self.key,"jm:"+self.number):
+            detail()
+
+    def discard(self):
+        self.pool.shutdown(wait=True)
+        shutil.rmtree(self.folder,ignore_errors=True)
+
+def read_online(number):
+    """Open the reader on JM comic number without downloading it. The comic's details and its first page
+    list are read first; what goes wrong then is said in a dialog, and no reader opens."""
+    number=str(number)
+    if ("online",number) in readers:
+        readers[("online",number)].lift()
+        readers[("online",number)].focus_force()
+        return
+    if number in online_opening or switch_pending:
+        return
+    key="JM"+number
+    online_opening.add(number)
+    status.set(tr("Opening {key} to read online…",key=key))
+    session,reached=JM,online_positions.get(number,0)
+    def work():
+        reading=session.open_comic(number)
+        # As many chapters as it takes to go on where reading stopped; the others are counted while reading.
+        lengths=[reading.pages(0)]
+        while sum(lengths)<=reached and len(lengths)<reading.chapters:
+            lengths.append(reading.pages(len(lengths)))
+        return reading,lengths
+    future=jm_call(work)
+    def finish():
+        if not future.done():
+            root.after(100,finish)
+            return
+        jm_futures.discard(future)
+        online_opening.discard(number)
+        try:
+            reading,lengths=future.result()
+        except Exception as error:
+            status.set(tr("Could not open {key} to read online",key=key))
+            if isinstance(error,jm_source.NotFound) and not JM.user:
+                # It may be a comic that only accounts may see.
+                if messagebox.askyesno(tr("Could not read online"),f"{key}\n\n{jm_message(error)}\n\n"+
+                                       tr("Log in to JMComic and try again?"),parent=root):
+                    log_in(then=lambda:read_online(number))
+            else:
+                messagebox.showerror(tr("Could not read online"),f"{key}\n\n{page_problem(error)}",parent=root)
+            return
+        if not sum(lengths):
+            status.set(tr("Could not open {key} to read online",key=key))
+            messagebox.showerror(tr("Could not read online"),tr("{key} has no pages to read.",key=key),parent=root)
+            return
+        status.set(tr("Reading {key} online. It is not in your library.",key=key))
+        open_reader(OnlineVolume(number,reading,lengths))
+    root.after(100,finish)
+
+def open_reader(volume):
+    """Open the reading window on volume, a LibraryVolume or an OnlineVolume."""
+    pos=volume.start
     win=tk.Toplevel(root)
-    readers[edition]=win
+    readers[volume.id]=win
     win.geometry(f"{min(950,root.winfo_screenwidth()-60)}x{min(800,root.winfo_screenheight()-110)}")
-    win.title(book(key).get("Clean title") or key)
+    win.title(volume.title)
     palette=ttk.Style(win)
     palette.configure("Reader.TFrame",background=theme.color("reader"))
     palette.configure("Reader.TLabel",background=theme.color("reader"),foreground=theme.color("reader_text"))
@@ -3125,19 +3385,8 @@ def read():
     fullscreen=False
     press_point=None
     dragged=False
-    saved_pos=pos
-
-    def save_position():
-        nonlocal saved_pos
-        if pos == saved_pos:
-            return
-        with db:
-            db.execute("UPDATE editions SET position=?, read_at=? WHERE id=? AND hash=?",(pos,timestamp(),key,fingerprint))
-        saved_pos=pos
-        if key in sort_data:
-            sort_data[key]["read"] = db.execute("SELECT max(read_at) FROM editions WHERE id=?", (key,)).fetchone()[0]
-            if sort_column == "read":
-                sort_catalog()
+    retried=False
+    watch_job=None
 
     def typing_page():
         try:
@@ -3153,19 +3402,22 @@ def read():
         for button in (first_button,previous):
             button.configure(state="normal" if pos else "disabled")
         for button in (following,last_button):
-            button.configure(state="normal" if pos+1<len(names) else "disabled")
+            button.configure(state="normal" if pos+1<volume.total else "disabled")
 
     def continuous_position(page):
         nonlocal pos
         pos=page
         update_controls()
-        save_position()
+        volume.moved(pos)
 
     continuous=ContinuousReader(
-        viewport,win,len(names),
-        lambda index,size:pool.submit(page_image,path,names[index],size,True,True),
+        viewport,win,volume.total,
+        lambda index,size:volume.page(index,size,True),
         continuous_position,
     )
+    if volume.online:
+        # A page that did not come says why, and a click on it tries again.
+        continuous.retry=volume.retry
     scrollbar=ttk.Scrollbar(frame,orient="vertical",command=continuous.scroll_to)
     viewport.configure(yscrollcommand=scrollbar.set)
 
@@ -3210,7 +3462,7 @@ def read():
 
     def show(number):
         nonlocal pos,poll_job,photo
-        number=max(0,min(number,len(names)-1))
+        number=max(0,min(number,volume.total-1))
         if continuous.enabled:
             continuous.goto(number)
             continuous_position(number)
@@ -3219,24 +3471,25 @@ def read():
             win.after_cancel(poll_job)
             poll_job=None
         pos=number
-        save_position()
+        volume.moved(pos)
         size=(max(viewport.winfo_width()-12,1),max(viewport.winfo_height()-12,1))
         if min(size)<10:
             return
         size=tuple(min(3600,max(1,round(d*zoom))) for d in size)
-        wanted=[(i,size) for i in range(pos,min(pos+3,len(names)))]
+        # The next pages are made ready too. Online only their files are fetched ahead, by the volume.
+        wanted=[(i,size) for i in range(pos,min(pos+(1 if volume.online else 3),volume.total))]
         for item in list(active):
             if item not in wanted:
                 active.pop(item).cancel()
         for item in wanted:
             if item not in active:
                 index,dimensions=item
-                active[item]=pool.submit(page_image,path,names[index],dimensions,False,True)
+                active[item]=volume.page(index,dimensions,False)
         future=active[wanted[0]]
         update_controls()
         viewport.delete("all")
         center=(viewport.winfo_width()//2,viewport.winfo_height()//2)
-        viewport.create_text(*center,text=tr("Loading page…"),fill="#e4e6e6")
+        viewport.create_text(*center,text=tr("Loading page {page}…",page=pos+1),fill="#e4e6e6")
         def display():
             nonlocal poll_job,photo
             poll_job=None
@@ -3254,8 +3507,51 @@ def read():
                 viewport.xview_moveto(max(0,(width-viewport.winfo_width())/(2*width)))
                 viewport.yview_moveto(0)
             except Exception as error:
-                viewport.create_text(*center,text=tr("Page could not open\n{error}",error=error),fill="#f2e3e3",width=max(size[0]-40,100))
+                words=tr("Page could not open\n{error}",error=error)
+                if volume.online:
+                    words+="\n\n"+tr("Click here to try again")
+                viewport.create_text(*center,text=words,fill="#f2e3e3",width=max(size[0]-40,100),justify="center",
+                                     tags=("retry",) if volume.online else ())
         display()
+
+    def retry_page(_=None):
+        """A click on a page that did not come: fetch it again."""
+        nonlocal retried
+        retried=True
+        volume.retry(pos)
+        for item in [item for item in active if item[0]==pos]:
+            del active[item]
+        show(pos)
+
+    viewport.tag_bind("retry","<ButtonRelease-1>",retry_page)
+
+    def pages_changed():
+        """More pages of an online comic are known."""
+        total_label.configure(text=total_text())
+        update_controls()
+        continuous.set_page_count(volume.total)
+
+    def total_text():
+        # While chapters are still being counted, more pages will come.
+        return f"/ {volume.total}"+("" if volume.complete else "…")
+
+    def watch():
+        """Now and then, for a comic read online: more pages, the state of its download, a problem."""
+        nonlocal watch_job
+        if volume.poll():
+            pages_changed()
+        state=tasks.state(volume.key)
+        if state in ("running","waiting"):
+            download_button.configure(text=tr("Downloading…"),state="disabled")
+        elif readable().get(volume.key):
+            download_button.configure(text=tr("In library"),state="disabled")
+        else:
+            download_button.configure(text=tr("Download to library"),state="disabled" if switch_pending or tasks.stopping else "normal")
+        if volume.problem and not volume.complete:
+            page_hint.configure(text=tr("The later chapters could not be counted: {reason} Click here to try again.",reason=volume.problem))
+        elif page_hint.cget("text") and not typing_page() and volume.counting:
+            page_hint.configure(text="")
+        watch_job=win.after(300,watch)
     def resized(_):
         nonlocal render_job
         if render_job is not None:
@@ -3297,14 +3593,16 @@ def read():
             continuous_position(continuous.position())
             continuous.stop()
         stop_single()
-        readers.pop(edition,None)
+        if watch_job is not None:
+            win.after_cancel(watch_job)
+        readers.pop(volume.id,None)
         win.destroy()
-        if current() == key:
-            detail()
-    # Lets a restart close the reader the same way, saving the last position.
+        volume.closed()
+    # Lets a restart close the reader the same way, saving the last position. The rest is for automated checks.
     win.close_reader=close
+    win.show_page,win.page,win.continuous=show,lambda:pos,continuous
     def turn(amount):
-        number = max(0, min(pos + amount, len(names) - 1))
+        number = max(0, min(pos + amount, volume.total - 1))
         if number != pos:
             show(number)
         return "break"
@@ -3327,8 +3625,12 @@ def read():
                 continuous.schedule()
 
     def click_page_side(event):
-        nonlocal press_point
+        nonlocal press_point,retried
         press_point=None
+        if retried:
+            # The click was on a page that did not come, and tried it again.
+            retried=False
+            return
         if continuous.enabled or dragged:
             return
         return turn(-1 if event.x < viewport.winfo_width() / 2 else 1)
@@ -3396,14 +3698,14 @@ def read():
         if continuous.enabled:
             continuous.scroll_to("moveto",1)
         else:
-            show(len(names)-1)
+            show(volume.total-1)
         return "break"
 
     def go_to_typed_page(_=None):
         text=page_entry.get().strip()
-        if not text.isdigit() or not 1<=int(text)<=len(names):
+        if not text.isdigit() or not 1<=int(text)<=volume.total:
             # Say what is valid and stay on the page being read.
-            page_hint.configure(text=tr("Enter a page from 1 to {total}",total=len(names)))
+            page_hint.configure(text=tr("Enter a page from 1 to {total}",total=volume.total))
             win.after(3000,lambda:page_hint.winfo_exists() and page_hint.configure(text=""))
             page_entry.selection_range(0,"end")
             return "break"
@@ -3424,10 +3726,10 @@ def read():
     first_button=ttk.Button(bar,text=tr("First"),command=lambda:show(0))
     previous=ttk.Button(bar,text=tr("Previous"),command=lambda:turn(-1))
     page_entry=ttk.Entry(bar,width=5,justify="center")
-    total_label=ttk.Label(bar,style="Reader.TLabel",text=f"/ {len(names)}")
+    total_label=ttk.Label(bar,style="Reader.TLabel",text=total_text())
     following=ttk.Button(bar,text=tr("Next"),command=lambda:turn(1))
     # In continuous reading this goes to the top of the last page, so a long page is read from its start.
-    last_button=ttk.Button(bar,text=tr("Last"),command=lambda:show(len(names)-1))
+    last_button=ttk.Button(bar,text=tr("Last"),command=lambda:show(volume.total-1))
     for widget in (first_button,previous,page_entry,total_label,following,last_button):
         widget.pack(side="left",padx=3)
     page_hint=ttk.Label(bar,style="ReaderHint.TLabel")
@@ -3452,6 +3754,18 @@ def read():
     screen_button=ttk.Button(tools_bar,style="Reader.TButton",text=tr("Full screen"),command=toggle_fullscreen)
     Tooltip(screen_button,tr("Shortcut: F11. Press Esc to leave full screen."))
     screen_button.pack(side="right")
+    if volume.online:
+        # What is read online is not in the library; from here it can be downloaded into it.
+        download_button=ttk.Button(tools_bar,style="Reader.TButton",text=tr("Download to library"),
+                                   command=lambda:(tasks.download([volume.key]),watch_now())[1])
+        download_button.pack(side="right",padx=(8,8))
+        ttk.Label(tools_bar,style="Reader.TLabel",text=tr("Reading online · not in your library")).pack(side="right")
+        page_hint.bind("<Button-1>",lambda _:volume.count() if volume.problem else None)
+        def watch_now():
+            if watch_job is not None:
+                win.after_cancel(watch_job)
+            watch()
+        watch()
     for key_event in ("plus","equal","KP_Add"):
         win.bind(f"<{MOD}-{key_event}>",lambda _:zoom_step(1))
     for key_event in ("minus","KP_Subtract"):
@@ -4286,13 +4600,15 @@ def update_download_panel():
         choices=download_choices_for(key,tr("Download to library"))
         if state not in ("running","waiting"):
             choices.append((tr("Import ZIP…"),lambda:import_zip_for(key)))
+        # Without the ZIP it can still be read, a page at a time from JMComic.
+        choices.append((tr("Read online"),lambda:read_online(key[2:])))
         download_text.set(task_text(key) or (tr("The ZIP is missing from the library folder.") if has_edition(key) else
                                              tr("There is no ZIP for this comic yet.")))
         offer(download_actions,download_choices,choices)
         for button,(text,_) in zip(download_choices,choices):
             if text==tr("Import ZIP…"):
                 button.configure(state="disabled" if import_running or switch_pending else "normal")
-            elif text in (tr("Cancel this download"),tr("Test connection…")):
+            elif text in (tr("Cancel this download"),tr("Test connection…"),tr("Read online")):
                 button.configure(state="normal")
             else:
                 button.configure(state="disabled" if switch_pending or tasks.stopping else "normal")
@@ -4311,9 +4627,12 @@ def update_result_actions(number):
             choices+=download_choices_for(key,tr("Download to library"))
     else:
         choices=download_choices_for(key,tr("Download and add"))
+    # What has its ZIP is read from the library; anything else can be read online without downloading it.
+    choices.append((tr("Read"),lambda:read(key)) if readable().get(key) else (tr("Read online"),lambda:read_online(number)))
     offer(result_actions,result_choices,choices)
     for button,(text,_) in zip(result_choices,choices):
-        button.configure(state="disabled" if text not in (tr("Show in library"),tr("Cancel this download"),tr("Test connection…"))
+        button.configure(state="disabled" if text not in (tr("Show in library"),tr("Cancel this download"),tr("Test connection…"),
+                                                           tr("Read"),tr("Read online"))
                          and (switch_pending or tasks.stopping) else "normal")
     result_state.set(task_text(key))
 
@@ -4678,7 +4997,7 @@ download_box=ttk.Frame(single_panel)
 download_text=tk.StringVar()
 WrapLabel(download_box,220,textvariable=download_text,justify="left").pack(anchor="w",pady=(0,2))
 download_actions=ttk.Frame(download_box); download_actions.pack(fill="x")
-download_choices=[ttk.Button(download_actions) for _ in range(3)]
+download_choices=[ttk.Button(download_actions) for _ in range(5)]
 single_panel.pack(fill="x")
 multi_panel=ttk.Frame(side)
 multi_text=tk.StringVar()
@@ -4694,7 +5013,7 @@ multi_trash=ttk.Button(multi_panel,text=tr("Move selected to Recently Deleted"),
 multi_trash.pack(fill="x",pady=2)
 result_panel=ttk.Frame(side)
 result_actions=ttk.Frame(result_panel); result_actions.pack(fill="x")
-result_choices=[ttk.Button(result_actions) for _ in range(3)]
+result_choices=[ttk.Button(result_actions) for _ in range(5)]
 result_state=tk.StringVar(); result_details=tk.StringVar()
 WrapLabel(result_panel,220,textvariable=result_state,justify="left").pack(anchor="w",pady=(6,0))
 # Read-only text: it can be selected and copied, and the wheel scrolls it. details and result_details keep
@@ -4794,12 +5113,15 @@ def copy_jm(event):
         status.set(tr("Copied {key}", key=key))
 
 def open_selected(_=None):
-    """Enter or a double click: read the comic; a JM result that is in the library goes to its row."""
+    """Enter or a double click: read the comic. A JM result is read from the library when its ZIP is there,
+    else online, without downloading it."""
     selection=tree.selection()
     if len(selection)==1 and selection[0].startswith("jm:"):
         key="JM"+selection[0][3:]
-        if in_library(key):
-            go_to_library(key)
+        if readable().get(key):
+            read(key)
+        else:
+            read_online(selection[0][3:])
     elif len(selection)==1:
         read()
     return "break"
@@ -5330,6 +5652,11 @@ else:
 imports.shutdown(wait=False,cancel_futures=True)
 thumbnails.close()
 cover_pool.shutdown(wait=False,cancel_futures=True)
+for volume in list(online_volumes):
+    # Pages read online go with the window; what a fetch still writes is cleared when the library next opens.
+    volume.shut=True
+    volume.pool.shutdown(wait=False,cancel_futures=True)
+    shutil.rmtree(volume.folder,ignore_errors=True)
 pool.shutdown(wait=False,cancel_futures=True)
 db.close()
 library_lock.release()

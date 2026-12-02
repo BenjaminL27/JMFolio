@@ -164,6 +164,58 @@ def describe(album):
     }
 
 
+class Reading:
+    """A comic that is read a page at a time, without downloading all of it.
+
+    details are the comic's details and chapters the number of its chapters. pages(chapter) reads that
+    chapter's page list, once, and gives its number of pages; fetch(chapter, page, folder) downloads one
+    page into folder and gives its file. Chapters and pages count from 0. Several threads may use it.
+    """
+
+    def __init__(self, client, album):
+        self._client, self._album = client, album
+        self.details = describe(album)
+        self.chapters = len(album)
+        self._photos = {}
+        self._lock = threading.Lock()
+        self._locks = {}
+
+    def _photo(self, chapter):
+        """The chapter with its page list, read from the site the first time it is asked for."""
+        with self._lock:
+            lock = self._locks.setdefault(chapter, threading.Lock())
+        with lock:
+            if chapter not in self._photos:
+                photo = self._album[chapter]
+                self._client.check_photo(photo)
+                self._photos[chapter] = photo
+            return self._photos[chapter]
+
+    def pages(self, chapter):
+        try:
+            return len(self._photo(chapter))
+        except Exception as error:
+            raise translate(error) from error
+
+    def fetch(self, chapter, page, folder):
+        """Download page of chapter into folder, unless it is there already. The file is named by chapter and
+        page, so the files of a comic sort in reading order. A page that cannot be written to the disk raises
+        the OSError itself."""
+        try:
+            image = self._photo(chapter)[page]
+            target = Path(folder) / f"{chapter + 1:03d}-{page + 1:05d}{Path(image.filename).suffix or '.jpg'}"
+            if not target.is_file():
+                # Under another name until it is whole: a reader never opens half a page.
+                partial = target.with_name("part-" + target.name)
+                self._client.download_by_image_detail(image, str(partial))
+                partial.replace(target)
+            return target
+        except Exception as error:
+            if isinstance(error, OSError) and error.errno is not None and not type(error).__module__.startswith("curl_cffi"):
+                raise
+            raise translate(error) from error
+
+
 class Source:
     """One session with JMComic: a client shared by lookups, searches, tests and downloads, and its login."""
 
@@ -216,6 +268,19 @@ class Source:
                                 "author": str(info.get("author") or "").strip(),
                                 "category": str(category.get("title", "")) if isinstance(category, dict) else ""})
             return results, int(found.total or 0)
+        except Exception as error:
+            raise translate(error) from error
+
+    def open_comic(self, number):
+        """Start reading number without downloading it: its details now, its pages as they are asked for
+        (see Reading). Reading keeps the client of this moment, and with it the login."""
+        try:
+            client = self.client()
+            album = client.get_album_detail(str(number))
+            # A chapter's own number leads to the whole comic, which is read under its own number.
+            if str(album.album_id) != str(number):
+                raise NotFound(f"JM{number} is part of JM{album.album_id}")
+            return Reading(client, album)
         except Exception as error:
             raise translate(error) from error
 

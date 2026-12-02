@@ -182,6 +182,67 @@ class JmSourceTests(unittest.TestCase):
         self.assertTrue(raised.exception.no_response)
 
 
+class ReadingTests(unittest.TestCase):
+    """Reading a comic a page at a time, with the stand-in client."""
+
+    def setUp(self):
+        pin_jmcomic(self)
+
+    def test_a_comic_opens_with_its_details_and_reads_page_lists_as_they_are_asked_for(self):
+        client = Client([3, 2])
+        reading = source_with(client).open_comic("123")
+        self.assertEqual((reading.details["number"], reading.details["title"], reading.chapters), ("123", "Title", 2))
+        self.assertEqual(client.calls, ["album"])
+        self.assertEqual((reading.pages(0), reading.pages(0)), (3, 3))
+        self.assertEqual(client.calls, ["album", ("chapter", 1)])
+        self.assertEqual(reading.pages(1), 2)
+        self.assertEqual(client.calls, ["album", ("chapter", 1), ("chapter", 2)])
+
+    def test_a_page_is_fetched_into_the_folder_once(self):
+        client = Client([3, 2])
+        reading = source_with(client).open_comic("123")
+        with tempfile.TemporaryDirectory() as folder:
+            first = reading.fetch(1, 1, folder)
+            self.assertEqual((first.name, first.read_bytes()), ("002-00002.webp", b"page 2-2"))
+            self.assertEqual(reading.fetch(1, 1, folder), first)
+            self.assertEqual(reading.fetch(0, 2, folder).name, "001-00003.webp")
+            self.assertEqual(sorted(os.listdir(folder)), ["001-00003.webp", "002-00002.webp"])
+        # The chapter list is read before its first page; each page is asked for once.
+        self.assertEqual(client.calls, ["album", ("chapter", 2), (2, 2), ("chapter", 1), (1, 3)])
+
+    def test_a_comic_with_one_chapter_has_its_pages_in_that_chapter(self):
+        reading = source_with(Client([4])).open_comic("123")
+        self.assertEqual((reading.chapters, reading.pages(0)), (1, 4))
+
+    def test_what_fails_says_why(self):
+        with self.assertRaises(jm_source.NotFound):
+            source_with(Client([1], fail={"album": jm_exception.MissingAlbumPhotoException("gone", {})})).open_comic("123")
+        with self.assertRaises(jm_source.NotFound):
+            source_with(Client([1], number="999")).open_comic("123")
+        with self.assertRaises(jm_source.Unreachable) as raised:
+            source_with(Client([1], fail={"album": timed_out()})).open_comic("123")
+        self.assertTrue(raised.exception.no_response)
+        reading = source_with(Client([2, 2], fail={("chapter", 2): refused(), (1, 2): timed_out()})).open_comic("123")
+        with self.assertRaises(jm_source.Unreachable) as raised:
+            reading.pages(1)
+        self.assertFalse(raised.exception.no_response)
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(jm_source.Unreachable) as raised:
+                reading.fetch(0, 1, folder)
+            self.assertTrue(raised.exception.no_response)
+            # Nothing is left of a page that did not arrive, and the page before it still does.
+            self.assertEqual(reading.fetch(0, 0, folder).name, "001-00001.webp")
+            self.assertEqual(os.listdir(folder), ["001-00001.webp"])
+
+    def test_a_full_disk_is_the_disks_error(self):
+        client = Client([1], fail={(1, 1): OSError(28, "No space left on device")})
+        reading = source_with(client).open_comic("123")
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(OSError) as raised:
+            reading.fetch(0, 0, folder)
+        self.assertEqual(raised.exception.errno, 28)
+        self.assertNotIsInstance(raised.exception, jm_source.JmError)
+
+
 class SilentServer:
     """A local server: /silent accepts the request and never answers, /trickle sends a little every quarter
     second for three seconds."""
