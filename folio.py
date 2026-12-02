@@ -5604,6 +5604,37 @@ def run_self_test():
         return (f"jm_source {jm_source.INTERFACE} ({where}), jmcomic {jm_source.version()}, curl_cffi {curl_cffi.__version__}; "
                 "a packed comic was imported")
 
+    def appearances_and_views():
+        """Both appearances and the three views draw, and the tags of the imported comic are counted. The
+        appearance and the view the window had are put back."""
+        appearance, view = theme.name, view_mode
+        # The steps before this one imported without listing.
+        refresh()
+        try:
+            for palette in ("dark", "light"):
+                theme.apply(root, palette)
+                if ttk.Style().lookup(".", "background") != theme.color("frame"):
+                    raise RuntimeError(f"The {palette} appearance did not reach the styles")
+                for mode in VIEWS:
+                    set_view(mode)
+                    root.update()
+                    if list_area().winfo_manager() == "" or (mode != "list" and not cards.rows):
+                        raise RuntimeError(f"The {mode} view shows nothing")
+            if menus.OWN:
+                shown = menu_row.open(0)
+                root.update()
+                entries = len(shown.rows)
+                shown.close()
+                if not entries:
+                    raise RuntimeError("The Library menu opened empty")
+        finally:
+            theme.apply(root, appearance)
+            set_view(view)
+            root.update()
+        if "test" not in tag_counts:
+            raise RuntimeError(f"The tags of the library were not counted: {sorted(tag_counts)}")
+        return f"{len(theme.PALETTES)} appearances, {len(VIEWS)} views, {len(tag_counts)} tags"
+
     def temp_is_empty():
         leftovers = sorted(path.name for path in temp_dir.iterdir())
         if leftovers:
@@ -5614,7 +5645,7 @@ def run_self_test():
     for name, step in (("import", import_archive), ("ocr", recognize), ("export", export_workbook),
                        ("excel", excel_round_trip), ("files", manage_edition), ("drop", drop_file),
                        ("update", update_flow), ("jm", jm_pipeline), ("chinese", chinese_text),
-                       ("switch", switch_handshake), ("temp", temp_is_empty)):
+                       ("interface", appearances_and_views), ("switch", switch_handshake), ("temp", temp_is_empty)):
         try:
             checks[name] = {"ok": True, "detail": step()}
         except Exception as error:
