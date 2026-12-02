@@ -4402,10 +4402,11 @@ def update_search_button(*_):
     search_button.configure(state="normal" if query.get().strip() and not jm_results["busy"] else "disabled")
     sort_box.configure(state="disabled" if search_mode.get()=="jm" and jm_results["busy"] else "readonly")
 
-# Until something is searched for, Explore JMComic shows one of the site's own lists. The one looked at last is
-# kept for this run, and so is what each list gave, so that going back to a list does not ask the site again.
-BROWSE_LABELS={"day":"Today's ranking","week":"This week's ranking","month":"This month's ranking","latest":"Newest uploads"}
-jm_browse="day"
+# Until something is searched for, Explore JMComic shows one of the site's own lists, the newest uploads first.
+# The one looked at last is kept for this run, and so is what each list gave, so that going back to a list does
+# not ask the site again.
+BROWSE_LABELS={"latest":"Newest uploads","day":"Today's ranking","week":"This week's ranking","month":"This month's ranking"}
+jm_browse="latest"
 browse_kept={}
 
 def browse_jm(kind=None,more=False,again=False):
