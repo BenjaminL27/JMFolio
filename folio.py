@@ -2487,6 +2487,7 @@ class Tasks:
             if self.state(key,"verify") in ("waiting","running"):
                 if whole:
                     self.library_checks[key]=self.of(key,"verify")
+                    self.library_checks[key]["quiet"]=True
                     first=first or self.library_checks[key]
                 continue
             task=self.new("verify",key)
@@ -2696,6 +2697,8 @@ class Tasks:
                             result["details"]["pages"]=sum(len(names) for _,names in manifest)
                             if tracked and tracked.manifest==manifest and tracked.fingerprint in result["healthy"]:
                                 result["archive_status"]=tr("ZIP matches JMComic")
+                            elif not tracked and len(result["healthy"])==len(editions) and all(e.observed==manifest for e in editions):
+                                result["archive_status"]=tr("The JM page list has not changed since the last check")
                             else:
                                 folder=result["folder"]=Path(tempfile.mkdtemp(prefix=f"check-{key}-",dir=temp_dir))
                                 archive=result["download"]=self.prepare_download(task,session,folder)
@@ -2704,6 +2707,11 @@ class Tasks:
                                 task["report"]={"step":"local"}
                                 result["match"]=library_sync.matching_edition(editions,result["healthy"],archive["zip"],
                                                                              names,fingerprint,check)
+                                if not tracked and not result["match"]:
+                                    old,extended=library_sync.earlier_edition(editions,result["healthy"],archive["zip"],names,check)
+                                    result["previous"]=old
+                                    changed=any(e.observed and e.observed!=archive["details"]["manifest"] for e in editions)
+                                    result["baseline_only"]=not (extended or changed or len(result["healthy"])<len(editions))
                                 result["details"]=dict(archive["details"],pages=archive["pages"])
                         return
                 if control.is_cancelled:
@@ -2733,7 +2741,17 @@ class Tasks:
         names,fingerprint=archive["prepared"]
         manifest=archive["details"]["manifest"]
         match=result["match"]
-        affected={edition.fingerprint for edition in (tracked,match) if edition}
+        if result.get("baseline_only"):
+            # A translation or personal edit is not evidence that the site released an update.
+            with db:
+                db.execute("UPDATE editions SET jm_observed=? WHERE id=?", (json.dumps(manifest),key))
+            return tr("Kept imported editions and recorded the JM page list"),False
+        tracked=tracked or result.get("previous")
+        affected=set()
+        if tracked and tracked!=match:
+            affected.add(tracked.fingerprint)
+        if match and match.fingerprint not in result["healthy"]:
+            affected.add(match.fingerprint)
         if any((key,h) in readers for h in affected):
             raise VerifyProblem(tr("Close the reader of {key}, then retry the check.",key=key))
         if match:
@@ -2755,7 +2773,8 @@ class Tasks:
                                    (min(position,len(names)-1),old[1],key,match.fingerprint,old[1]))
                 trash_file(db,library,key,fingerprint=tracked.fingerprint)
                 outcome=tr("Updated the JM edition")
-            return outcome, tracked is not None and tracked!=match or match.fingerprint not in result["healthy"]
+            changed=(tracked is not None and tracked!=match) or match.fingerprint not in result["healthy"]
+            return outcome,changed
         if tracked:
             saved=db.execute("SELECT position FROM editions WHERE id=? AND hash=?",(key,tracked.fingerprint)).fetchone()[0]
             position=library_sync.reading_position(tracked.manifest,manifest,saved or 0)
@@ -2829,7 +2848,7 @@ class Tasks:
             task["state"]="cancelled"
             if task["kind"]=="download":
                 self.summary["cancelled"].append(task["key"])
-            elif task.get("quiet"):
+            elif self.library_checks is not None and self.library_checks.get(task["key"]) is task:
                 self.library_progress()
         elif task["state"]=="running":
             task["state"]="cancelling"

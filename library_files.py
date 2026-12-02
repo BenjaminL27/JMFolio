@@ -21,7 +21,7 @@ import tempfile
 import zipfile
 
 from i18n import tr
-from library_store import library_file, stored_path, timestamp
+from library_store import LibraryError, library_file, stored_path, timestamp
 
 BOOKS = "Books"
 TRASH = "Recently Deleted"
@@ -152,7 +152,7 @@ def edition_path(db, folder, key, fingerprint):
 def track_edition(db, key, fingerprint, manifest):
     """Remember which edition follows JM, in the same transaction that registers its ZIP."""
     db.execute("UPDATE editions SET jm_manifest=NULL WHERE id=? AND jm_manifest IS NOT NULL AND hash<>?", (key, fingerprint))
-    db.execute("UPDATE editions SET jm_manifest=? WHERE id=? AND hash=?", (json.dumps(manifest), key, fingerprint))
+    db.execute("UPDATE editions SET jm_manifest=?, jm_observed=NULL WHERE id=? AND hash=?", (json.dumps(manifest), key, fingerprint))
 
 
 def edition_file(db, folder, key, fingerprint, present=True):
@@ -226,7 +226,7 @@ def move_to_comic(db, folder, key, target, *, fingerprint=None, screenshot=None)
         with db:
             add_comic(db, target)
             if fingerprint is not None:
-                db.execute("UPDATE editions SET id=?, path=?, jm_manifest=NULL WHERE id=? AND hash=?",
+                db.execute("UPDATE editions SET id=?, path=?, jm_manifest=NULL, jm_observed=NULL WHERE id=? AND hash=?",
                            (target, stored_path(folder, destination), key, fingerprint))
             touch(db, key)
             touch(db, target)
@@ -267,12 +267,13 @@ def trash_comic(db, folder, key):
     row = db.execute("SELECT meta,cover,added,updated FROM books WHERE id=?", (key,)).fetchone()
     if row is None:
         raise ValueError(tr("{key} is no longer in the library.", key=key))
-    editions = db.execute("SELECT hash,path,pages,position,read_at,jm_manifest FROM editions WHERE id=? ORDER BY rowid",
+    editions = db.execute("SELECT hash,path,pages,position,read_at,jm_manifest,jm_observed FROM editions WHERE id=? ORDER BY rowid",
                           (key,)).fetchall()
     note = {"id": key, "metadata": json.loads(row[0]), "cover": row[1], "added": row[2], "updated": row[3],
             "deleted": timestamp(),
             "editions": [dict(hash=fingerprint, path=path, pages=json.loads(pages), position=position, read_at=read_at,
-                              jm_manifest=manifest) for fingerprint, path, pages, position, read_at, manifest in editions]}
+                              jm_manifest=manifest, jm_observed=observed)
+                         for fingerprint, path, pages, position, read_at, manifest, observed in editions]}
     source = comic_folder(folder, key)
     item = new_item(folder, key)
     moved = False
@@ -297,9 +298,10 @@ def trash_comic(db, folder, key):
 
 
 def edition_note(db, key, fingerprint):
-    pages, position, read_at, manifest = db.execute(
-        "SELECT pages,position,read_at,jm_manifest FROM editions WHERE id=? AND hash=?", (key, fingerprint)).fetchone()
-    return dict(hash=fingerprint, pages=json.loads(pages), position=position, read_at=read_at, jm_manifest=manifest)
+    pages, position, read_at, manifest, observed = db.execute(
+        "SELECT pages,position,read_at,jm_manifest,jm_observed FROM editions WHERE id=? AND hash=?", (key, fingerprint)).fetchone()
+    return dict(hash=fingerprint, pages=json.loads(pages), position=position, read_at=read_at, jm_manifest=manifest,
+                jm_observed=observed)
 
 
 def trash_file(db, folder, key, *, fingerprint=None, screenshot=None, cover=False):
@@ -364,10 +366,19 @@ def file_digest(path, check=None):
 def recover_replacements(db, folder):
     """Finish or undo an interrupted ZIP swap before the library discards its staging files."""
     for marker in (Path(folder) / TRASH).glob("*/" + SWAP_NOTE):
-        swap = json.loads(marker.read_text(encoding="utf-8"))
-        item, key = marker.parent, swap["key"]
-        if not KEY.fullmatch(key) or not all(plain_name(swap[k]) for k in ("old", "new")):
-            raise ValueError(tr("Could not recover the ZIP replacement in {path}.", path=item))
+        item = marker.parent
+        if not (item / FILE_NOTE).is_file():
+            continue
+        try:
+            swap = json.loads(marker.read_text(encoding="utf-8"))
+            key = swap["key"]
+            valid = (KEY.fullmatch(key) and item.name.startswith(key + "-") and
+                     all(plain_name(swap[k]) and swap[k].lower().endswith(".zip") for k in ("old", "new")) and
+                     re.fullmatch(r"[0-9a-f]{64}", swap["hash"]) and isinstance(swap["had_file"], bool))
+        except (ValueError, KeyError, TypeError):
+            valid = False
+        if not valid:
+            raise LibraryError(tr("Could not recover the ZIP replacement in {path}.", path=item))
         # A marker can only refer to this comic's local ZIP files.
         home = comic_folder(folder, key)
         old, new, backup = home / swap["old"], home / swap["new"], item / swap["old"]
@@ -375,6 +386,8 @@ def recover_replacements(db, folder):
         installed = new.is_file() and file_digest(new) == swap["hash"]
         if registered == new and installed:
             marker.unlink()
+            if not swap["had_file"]:
+                discard_item(item, FILE_NOTE)
             continue
         if installed and (backup.is_file() or not swap["had_file"]):
             new.unlink()
@@ -419,7 +432,7 @@ def replace_edition(db, folder, key, fingerprint, staged, new_fingerprint, pages
         installed = True
         page = edition["position"] if position is None else position
         with db:
-            db.execute("UPDATE editions SET hash=?,path=?,pages=?,position=?,jm_manifest=? WHERE id=? AND hash=?",
+            db.execute("UPDATE editions SET hash=?,path=?,pages=?,position=?,jm_manifest=?,jm_observed=NULL WHERE id=? AND hash=?",
                        (new_fingerprint, stored_path(folder, destination), json.dumps(pages),
                         max(0, min(page or 0, len(pages)-1)), json.dumps(manifest) if manifest else None, key, fingerprint))
             touch(db, key)
@@ -433,6 +446,8 @@ def replace_edition(db, folder, key, fingerprint, staged, new_fingerprint, pages
         discard_item(item, FILE_NOTE)
         raise
     marker.unlink()
+    if not backup.exists():
+        discard_item(item, FILE_NOTE)
     return destination
 
 
@@ -608,9 +623,9 @@ def put_back_edition(db, folder, key, edition, source, moves, spare, stored=None
         home = comic_folder(folder, key)
         destination = move(source, free_path(home, source.name), moves) if source.is_file() else home / source.name
         stored = stored_path(folder, destination)
-    db.execute("INSERT INTO editions(id,hash,path,pages,position,read_at,jm_manifest) VALUES(?,?,?,?,?,?,?)",
+    db.execute("INSERT INTO editions(id,hash,path,pages,position,read_at,jm_manifest,jm_observed) VALUES(?,?,?,?,?,?,?,?)",
                (key, fingerprint, stored, json.dumps(edition.get("pages") or []), edition.get("position") or 0,
-                edition.get("read_at"), manifest))
+                edition.get("read_at"), manifest, edition.get("jm_observed")))
 
 
 def restore(db, folder, item):

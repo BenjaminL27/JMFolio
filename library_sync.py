@@ -1,7 +1,9 @@
 """Compare the library's editions with one JM release, without modifying the catalog or the ZIPs."""
+from copy import copy
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import tempfile
 import zipfile
 
 from library_files import file_digest
@@ -14,12 +16,13 @@ class Edition:
     path: Path
     pages: list
     manifest: list | None
+    observed: list | None
 
 
 def editions_for(db, folder, key):
-    rows = db.execute("SELECT hash,path,pages,jm_manifest FROM editions WHERE id=? ORDER BY rowid", (key,))
-    return [Edition(digest, library_file(folder, path), json.loads(pages), json.loads(manifest) if manifest else None)
-            for digest, path, pages, manifest in rows]
+    rows = db.execute("SELECT hash,path,pages,jm_manifest,jm_observed FROM editions WHERE id=? ORDER BY rowid", (key,))
+    return [Edition(digest, library_file(folder, path), json.loads(pages), json.loads(manifest) if manifest else None,
+                    json.loads(observed) if observed else None) for digest, path, pages, manifest, observed in rows]
 
 
 def file_state(path):
@@ -50,6 +53,21 @@ def inspect_editions(editions, check):
     return healthy
 
 
+def same_pages(edition, remote, names, check):
+    with zipfile.ZipFile(edition.path) as local:
+        for a, b in zip(edition.pages, names):
+            check()
+            old, new = local.getinfo(a), remote.getinfo(b)
+            if (old.file_size, old.CRC) != (new.file_size, new.CRC):
+                return False
+            with local.open(old) as first, remote.open(new) as second:
+                for chunk in iter(lambda: first.read(1 << 20), b""):
+                    check()
+                    if chunk != second.read(len(chunk)):
+                        return False
+    return True
+
+
 def matching_edition(editions, healthy, archive, names, fingerprint, check):
     """Match old imports by the actual pages in reading order, independent of ZIP names or compression."""
     for edition in editions:
@@ -59,25 +77,34 @@ def matching_edition(editions, healthy, archive, names, fingerprint, check):
         for edition in editions:
             if edition.fingerprint not in healthy or len(edition.pages) != len(names):
                 continue
-            with zipfile.ZipFile(edition.path) as local:
-                for a, b in zip(edition.pages, names):
-                    check()
-                    old, new = local.getinfo(a), remote.getinfo(b)
-                    if (old.file_size, old.CRC) != (new.file_size, new.CRC):
-                        break
-                    with local.open(old) as first, remote.open(new) as second:
-                        while True:
-                            check()
-                            chunk = first.read(1 << 20)
-                            if chunk != second.read(1 << 20):
-                                break
-                            if not chunk:
-                                break
-                        if chunk:
-                            break
-                else:
-                    return edition
+            if same_pages(edition, remote, names, check):
+                return edition
     return None
+
+
+def earlier_edition(editions, healthy, archive, names, check):
+    """Find an appended release. A byte-identical JMFolio ZIP prefix identifies an old managed copy."""
+    extended = False
+    known = []
+    with zipfile.ZipFile(archive) as remote:
+        for edition in editions:
+            size = len(edition.pages)
+            if edition.fingerprint not in healthy or not 0 < size < len(names):
+                continue
+            if not same_pages(edition, remote, names[:size], check):
+                continue
+            extended = True
+            if edition.pages != names[:size]:
+                continue
+            with tempfile.TemporaryDirectory(dir=archive.parent) as folder:
+                prefix = Path(folder) / "previous.zip"
+                with zipfile.ZipFile(prefix, "w") as old:
+                    for name in names[:size]:
+                        check()
+                        old.writestr(copy(remote.getinfo(name)), remote.read(name))
+                if file_digest(prefix, check) == edition.fingerprint:
+                    known.append(edition)
+    return (known[0] if len(known)==1 else None), extended
 
 
 def reading_position(old, new, position):

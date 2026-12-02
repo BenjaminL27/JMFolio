@@ -316,6 +316,8 @@ class LibraryFileTests(unittest.TestCase):
         old = self.library.edition("JM1", A, "renamed.zip", position=1)
         new_hash = hashlib.sha256(b"new archive").hexdigest()
         item = files.new_item(self.folder, "JM1")
+        files.write_note(item / files.FILE_NOTE, dict(id="JM1", kind="edition", name=old.name,
+                                                      edition=files.edition_note(self.db, "JM1", A)))
         files.write_note(item / files.SWAP_NOTE, dict(key="JM1", old=old.name, new=old.name,
                                                       hash=new_hash, had_file=True))
         old.replace(item / old.name)

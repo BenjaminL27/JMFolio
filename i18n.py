@@ -386,6 +386,8 @@ ZH = {
     "The details match JMComic": "作品信息已和 JM 一致",
     "ZIP not checked against JMComic": "ZIP 未完成在线核对",
     "ZIP matches JMComic": "ZIP 已是最新",
+    "The JM page list has not changed since the last check": "JM 页面清单与上次一致",
+    "Kept imported editions and recorded the JM page list": "已保留导入版本，并记下 JM 页面清单供下次比对",
     "Checking the local ZIP files…": "正在核对本地 ZIP…",
     "Comparing chapters and pages…": "正在比对章节和页面…",
     "Close the reader of {key}, then retry the check.": "请先关闭 {key} 的阅读窗口，再重试校验。",
