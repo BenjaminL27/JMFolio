@@ -311,6 +311,25 @@ class LibraryFileTests(unittest.TestCase):
         self.assertTrue(path.is_file())
         self.assertEqual(len(self.library.editions("JM1")), 1)
 
+    def test_adopting_a_release_already_in_the_library_rolls_back_together(self):
+        self.library.comic("JM1")
+        path = self.library.edition("JM1", A, position=1, read_at="2026-11-03")
+        current = self.library.edition("JM1", B, name="current.zip")
+        first, updated = [["1", ["a", "b"]]], [["1", ["z", "a", "b"]]]
+        with self.db:
+            files.track_edition(self.db, "JM1", A, first)
+        successor = (B, updated, 2)
+        with patch.object(files, "touch", side_effect=sqlite3.OperationalError("disk full")), self.assertRaises(sqlite3.Error):
+            files.trash_file(self.db, self.folder, "JM1", fingerprint=A, successor=successor)
+        self.assertTrue(path.exists())
+        self.assertEqual(json.loads(files.edition_note(self.db, "JM1", A)["jm_manifest"]), first)
+        self.assertIsNone(files.edition_note(self.db, "JM1", B)["jm_manifest"])
+        item = files.trash_file(self.db, self.folder, "JM1", fingerprint=A, successor=successor)
+        promoted = files.edition_note(self.db, "JM1", B)
+        self.assertEqual((promoted["position"], promoted["read_at"], json.loads(promoted["jm_manifest"])),
+                         (2, "2026-11-03", updated))
+        self.assertTrue((item / path.name).exists() and current.exists())
+
     def test_a_zip_swap_interrupted_before_the_commit_recovers_on_open(self):
         home = self.library.comic("JM1")
         old = self.library.edition("JM1", A, "renamed.zip", position=1)

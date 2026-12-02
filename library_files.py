@@ -304,7 +304,7 @@ def edition_note(db, key, fingerprint):
                 jm_observed=observed)
 
 
-def trash_file(db, folder, key, *, fingerprint=None, screenshot=None, cover=False):
+def trash_file(db, folder, key, *, fingerprint=None, screenshot=None, cover=False, successor=None):
     """Move one edition, the cover or a screenshot to Recently Deleted. Returns the item.
 
     An edition whose ZIP is missing leaves just its note, so its reading position can still come back.
@@ -336,6 +336,14 @@ def trash_file(db, folder, key, *, fingerprint=None, screenshot=None, cover=Fals
         with db:
             if fingerprint is not None:
                 db.execute("DELETE FROM editions WHERE id=? AND hash=?", (key, fingerprint))
+                if successor is not None:
+                    # The new JM release is already another edition. Promote it together with the removal.
+                    new_hash, manifest, position = successor
+                    track_edition(db, key, new_hash, manifest)
+                    read_at = note["edition"]["read_at"]
+                    if read_at:
+                        db.execute("UPDATE editions SET position=?,read_at=? WHERE id=? AND hash=? AND COALESCE(read_at,'')<?",
+                                   (position, read_at, key, new_hash, read_at))
             elif cover:
                 db.execute("UPDATE books SET cover=NULL WHERE id=?", (key,))
             touch(db, key)
@@ -399,11 +407,11 @@ def recover_replacements(db, folder):
         discard_item(item, FILE_NOTE)
 
 
-def replace_edition(db, folder, key, fingerprint, staged, new_fingerprint, pages, *, manifest=None, position=None):
+def replace_edition(db, folder, key, fingerprint, staged, new_fingerprint, pages, *, manifest=None, position=None, repair=False):
     """Install a complete ZIP, keeping the edition's name, reading time and recoverable original."""
     source = edition_file(db, folder, key, fingerprint, present=False)
     edition = edition_note(db, key, fingerprint)
-    if new_fingerprint == fingerprint and manifest is None:
+    if new_fingerprint == fingerprint and manifest is None and not repair:
         raise ValueError(tr("This is the ZIP the edition already has."))
     if new_fingerprint != fingerprint and edition_path(db, folder, key, new_fingerprint):
         raise ValueError(tr("{key} already has this ZIP as another edition.", key=key))
@@ -431,10 +439,14 @@ def replace_edition(db, folder, key, fingerprint, staged, new_fingerprint, pages
         os.replace(staged, destination)
         installed = True
         page = edition["position"] if position is None else position
+        saved_manifest = json.dumps(manifest) if manifest else None
+        observed = None
+        if repair:
+            saved_manifest, observed = edition["jm_manifest"], edition["jm_observed"]
         with db:
-            db.execute("UPDATE editions SET hash=?,path=?,pages=?,position=?,jm_manifest=?,jm_observed=NULL WHERE id=? AND hash=?",
-                       (new_fingerprint, stored_path(folder, destination), json.dumps(pages),
-                        max(0, min(page or 0, len(pages)-1)), json.dumps(manifest) if manifest else None, key, fingerprint))
+            db.execute("UPDATE editions SET hash=?,path=?,pages=?,position=?,jm_manifest=?,jm_observed=? WHERE id=? AND hash=?",
+                       (new_fingerprint, stored_path(folder, destination), json.dumps(pages), max(0, min(page or 0, len(pages)-1)),
+                        saved_manifest, observed, key, fingerprint))
             touch(db, key)
     except BaseException:
         if installed:

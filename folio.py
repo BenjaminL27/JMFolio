@@ -2747,6 +2747,9 @@ class Tasks:
                 db.execute("UPDATE editions SET jm_observed=? WHERE id=?", (json.dumps(manifest),key))
             return tr("Kept imported editions and recorded the JM page list"),False
         tracked=tracked or result.get("previous")
+        if tracked and match and tracked!=match and match.fingerprint!=fingerprint:
+            # This second ZIP was repacked. Update the managed file and leave the other edition intact.
+            match=None
         affected=set()
         if tracked and tracked!=match:
             affected.add(tracked.fingerprint)
@@ -2756,23 +2759,20 @@ class Tasks:
             raise VerifyProblem(tr("Close the reader of {key}, then retry the check.",key=key))
         if match:
             if match.fingerprint not in result["healthy"]:
-                replace_edition(db,library,key,match.fingerprint,archive["zip"],fingerprint,names,manifest=manifest)
+                replace_edition(db,library,key,match.fingerprint,archive["zip"],fingerprint,names,repair=True)
                 task["warnings"]=[name for name in task["warnings"] if name!=match.path.name]
                 outcome=tr("Repaired the JM edition")
             else:
                 outcome=tr("Matched the local edition to JMComic")
-            with db:
-                track_edition(db,key,match.fingerprint,manifest)
             if tracked and tracked!=match:
-                # The newer edition is already in the library. Carry over the later reading position.
-                old=db.execute("SELECT position,read_at FROM editions WHERE id=? AND hash=?",(key,tracked.fingerprint)).fetchone()
-                if old[1]:
-                    position=library_sync.reading_position(tracked.manifest,manifest,old[0])
-                    with db:
-                        db.execute("UPDATE editions SET position=?,read_at=? WHERE id=? AND hash=? AND COALESCE(read_at,'')<?",
-                                   (min(position,len(names)-1),old[1],key,match.fingerprint,old[1]))
-                trash_file(db,library,key,fingerprint=tracked.fingerprint)
+                old=db.execute("SELECT position FROM editions WHERE id=? AND hash=?",(key,tracked.fingerprint)).fetchone()[0]
+                position=library_sync.reading_position(tracked.manifest,manifest,old or 0)
+                trash_file(db,library,key,fingerprint=tracked.fingerprint,
+                           successor=(match.fingerprint,manifest,min(position,len(names)-1)))
                 outcome=tr("Updated the JM edition")
+            else:
+                with db:
+                    track_edition(db,key,match.fingerprint,manifest)
             changed=(tracked is not None and tracked!=match) or match.fingerprint not in result["healthy"]
             return outcome,changed
         if tracked:
