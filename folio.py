@@ -1,9 +1,9 @@
 from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 import datetime, webbrowser
-import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, traceback, zipfile
+import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, traceback, zipfile, zlib
 from app_paths import (FROZEN, LINUX_WINDOW_CLASS, RELEASES_URL, VERSION, default_library, install_linux_launcher,
                        pointer_file, program_dir, resource_dir)
 
@@ -18,7 +18,7 @@ if sys.argv[1:] == ["--install-launcher"]:
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font as tkfont
-from PIL import Image, ImageTk, ImageOps, ImageGrab
+from PIL import Image, ImageTk, ImageOps, ImageGrab, UnidentifiedImageError
 from card_view import VIEWS, CardView, Thumbnails
 from continuous_reader import ContinuousReader
 import dialogs
@@ -45,6 +45,9 @@ jm_source, jm_component = components.load()
 JM = jm_source.Source()
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
+from openpyxl.packaging.relationship import get_dependents, get_rels_path
+from openpyxl.xml.constants import DRAWING_NS, IMAGE_NS, REL_NS, SHEET_DRAWING_NS
+from openpyxl.xml.functions import fromstring
 
 root = tk.Tk(className=LINUX_WINDOW_CLASS if sys.platform.startswith("linux") else "Tk")
 # Until a library is open, the interface follows the system language and the system's light or dark colors.
@@ -589,9 +592,9 @@ def cover_bounds(image):
     return (max(0,round((left-1)*scale)),max(0,round((start-1)*scale)),
             min(width,round((right+1)*scale)),min(height,round(bottom*scale)))
 
-def choose_crop(pic, bounds, *, replacing=None):
+def choose_crop(pic, bounds):
     dialog=dialogs.Window(root)
-    dialog.title(tr("Replace the cover for {key}?", key=replacing) if replacing else tr("Choose the cover"))
+    dialog.title(tr("Choose the cover"))
     preview=pic.copy()
     preview.thumbnail((min(1050,root.winfo_screenwidth()-90),min(680,root.winfo_screenheight()-170)))
     canvas=tk.Canvas(dialog,width=preview.width,height=preview.height,highlightthickness=0)
@@ -619,24 +622,50 @@ def choose_crop(pic, bounds, *, replacing=None):
     dialog.bind("<Escape>",lambda _:dialog.destroy())
     dialog.bind("<Return>",lambda _:use())
     ttk.Label(dialog,text=tr("Adjust the rectangle by dragging over the full cover.")).pack(pady=5)
-    ttk.Button(dialog,text=tr("Replace cover") if replacing else tr("Use as cover"),command=use).pack(side="right",padx=8,pady=6)
-    ttk.Button(dialog,text=tr("Keep current cover") if replacing else tr("No cover"),command=dialog.destroy).pack(side="right")
+    ttk.Button(dialog,text=tr("Use as cover"),command=use).pack(side="right",padx=8,pady=6)
+    ttk.Button(dialog,text=tr("No cover"),command=dialog.destroy).pack(side="right")
     dialog.transient(root);dialog.grab_set();root.wait_window(dialog)
     return result[0] if result else None
+
+def catalog_cover_parts(archive, sheet_path, column):
+    """Map cover cells to embedded images, including broken ones that openpyxl normally drops."""
+    sheet_rels=get_rels_path(sheet_path)
+    images={}
+    if sheet_rels not in archive.NameToInfo:
+        return images
+    ns={"x":SHEET_DRAWING_NS,"a":DRAWING_NS}
+    for drawing in get_dependents(archive,sheet_rels).find(REL_NS+"/drawing"):
+        if drawing.TargetMode=="External":
+            continue
+        anchors=fromstring(archive.read(drawing.target))
+        rels=get_rels_path(drawing.target)
+        targets={r.Id:r.target for r in get_dependents(archive,rels).find(IMAGE_NS)
+                 if r.TargetMode!="External"} if rels in archive.NameToInfo else {}
+        for anchor in anchors:
+            if anchor.findtext("x:from/x:col",namespaces=ns)!=str(column):
+                continue
+            blip=anchor.find(".//x:pic/x:blipFill/a:blip",ns)
+            row=anchor.findtext("x:from/x:row",namespaces=ns)
+            if blip is not None and row is not None:
+                embed=blip.get("{"+REL_NS+"}embed")
+                if embed:
+                    images[int(row)+1]=targets.get(embed,"")
+    return images
 
 def read_catalog(path):
     result=[]
     with path.open("rb") as source:
-        workbook=load_workbook(source,data_only=True)
+        workbook=load_workbook(source,data_only=True,read_only=True)
         try:
             for sheet in workbook:
+                sheet.reset_dimensions()
                 rows=iter(sheet.values)
                 # English and Chinese headers name the same stored fields.
                 headers=[field_for_header(header) for header in next(rows,())]
                 if "JM number" not in headers:
                     continue
-                illustrations={image.anchor._from.row+1:image for image in sheet._images
-                               if hasattr(image.anchor,"_from") and image.anchor._from.col==headers.index("Cover")} if "Cover" in headers else {}
+                illustrations=(catalog_cover_parts(workbook._archive,sheet._worksheet_path,headers.index("Cover"))
+                               if "Cover" in headers else {})
                 for number,row in enumerate(rows,2):
                     data=dict(zip(headers,row))
                     key=canon(data.pop("JM number",None))
@@ -645,8 +674,13 @@ def read_catalog(path):
                               for field,value in data.items() if field and value is not None and field!="Cover"}
                         if "Tag coverage" in data:
                             data["Tag coverage"]=coverage_value(data["Tag coverage"])
-                        art=illustrations.get(number)
-                        result.append((key,data,art._data() if art else None))
+                        art=None
+                        if number in illustrations:
+                            try:
+                                art=workbook._archive.read(illustrations[number])
+                            except (KeyError,OSError,EOFError,zipfile.BadZipFile,zlib.error):
+                                art=b""  # An unreadable cover still belongs to this JM number.
+                        result.append((key,data,art))
         finally:
             workbook.close()
     if not result:
@@ -1015,18 +1049,49 @@ def paste_screenshot(event=None):
     ingest([], picture=picture.convert("RGB"))
     return "break"
 
-def import_catalog_cover(key, illustration):
+def import_catalog_cover(key, illustration, replace_existing):
     previous = current_cover(db, library, key)
     with Image.open(BytesIO(illustration)) as image:
+        image.load()  # Report a damaged picture even when the existing cover will be kept.
         if previous:
+            if not replace_existing:
+                return "kept"
             old = previous.read_bytes()
             if old == illustration or old == cover_jpeg(image):
-                return
-            picture = ImageOps.exif_transpose(image)
-            image = choose_crop(picture, (0, 0, *picture.size), replacing=key)
-            if image is None:
-                return
+                return "kept"
         replace_cover_image(key, image, previous)
+    return "replaced" if previous else "added"
+
+def catalog_cover_summary(counts):
+    return tr("Covers · {added} added · {replaced} replaced · {kept} kept · {failed} failed",
+              added=counts["added"],replaced=counts["replaced"],kept=counts["kept"],failed=counts["failed"])
+
+class CatalogImport:
+    """Import Excel rows in order. The preview yields to Tk between groups of rows."""
+    def __init__(self,rows,replace_existing=False):
+        self.rows=rows
+        self.replace_existing=replace_existing
+        self.processed=0
+        self.covers=Counter()
+        self.warnings=[]
+
+    def advance(self,deadline=None):
+        while self.processed<len(self.rows):
+            key,data,illustration=self.rows[self.processed]
+            with db:
+                save(key,{**book(key),**data})
+            if illustration is not None:
+                try:
+                    outcome=import_catalog_cover(key,illustration,self.replace_existing)
+                except (OSError,ValueError,SyntaxError,EOFError,Image.DecompressionBombError) as error:
+                    reason=tr("The embedded picture could not be read.") if isinstance(error,UnidentifiedImageError) else str(error)
+                    self.warnings.append(tr("{key} cover could not be imported: {error}",key=key,error=reason))
+                    outcome="failed"
+                self.covers[outcome]+=1
+            self.processed+=1
+            if deadline is not None and time.monotonic()>=deadline:
+                break
+        return self.processed==len(self.rows)
 
 def apply_import(path,prepared,confirmed=None,details=None,manifest=None):
     """Write a prepared file into the library. confirmed is a JM number settled in the import preview.
@@ -1034,16 +1099,9 @@ def apply_import(path,prepared,confirmed=None,details=None,manifest=None):
     extension=path.suffix.lower()
     key=confirmed or canon(path.stem)
     if extension==".xlsx":
-        warnings=[]
-        for key,data,illustration in prepared:
-            with db:
-                save(key,{**book(key),**data})
-            if illustration:
-                try:
-                    import_catalog_cover(key, illustration)
-                except (OSError,ValueError) as error:
-                    warnings.append(tr("{key} cover could not be imported: {error}",key=key,error=error))
-        return "\n".join(warnings)
+        catalog=CatalogImport(prepared)
+        catalog.advance()
+        return "\n".join(catalog.warnings)
     if extension in formats:
         return "" if apply_screenshot(prepared, path=path, confirmed=confirmed) else None
     if not key:
@@ -1222,7 +1280,20 @@ class ImportPreview:
         window.transient(root)
         window.protocol("WM_DELETE_WINDOW",self.close)
         # Packed from the bottom first, so a short window shrinks the list and keeps the buttons.
-        actions=ttk.Frame(window,padding=(12,0,12,12)); actions.pack(side="bottom",fill="x")
+        footer=ttk.Frame(window,padding=(12,0,12,12)); footer.pack(side="bottom",fill="x")
+        actions=ttk.Frame(footer); actions.pack(side="bottom",fill="x")
+        self.replace_existing=tk.BooleanVar(master=window,value=False)
+        self.cover_option=ttk.Checkbutton(footer,text=tr("Replace existing covers with Excel covers"),
+                                          variable=self.replace_existing)
+        hint(self.cover_option,tr("Apply to all selected Excel catalogs. Missing covers are always added. "
+                                  "Replaced covers go to Recently Deleted."))
+        self.cover_summary=ttk.Label(footer)
+        self.cover_errors=ttk.Frame(footer)
+        self.error_list=ttk.Treeview(self.cover_errors,columns=("problem",),show="",height=3)
+        dialogs.CellTips(self.error_list)
+        scroll=ttk.Scrollbar(self.cover_errors,command=self.error_list.yview)
+        self.error_list.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right",fill="y"); self.error_list.pack(fill="both",expand=True)
         frame=ttk.Frame(window,padding=12); frame.pack(fill="both",expand=True)
         columns=("check","file","result","number","status")
         self.table=ttk.Treeview(frame,columns=columns,show="headings",selectmode="browse")
@@ -1282,6 +1353,8 @@ class ImportPreview:
             text=tr("Damaged file: {reason}",reason=row["detail"])
         elif state=="failed":
             text=tr("Import failed: {reason}",reason=row["detail"])
+        elif state=="importing" and row["detail"]:
+            text=row["detail"]
         elif state=="imported":
             text=tr("Imported · {note}",note=row["detail"]) if row["detail"] else tr("Imported")
         elif state=="unsupported" and row["path"].is_dir():
@@ -1324,7 +1397,8 @@ class ImportPreview:
             row["prepared"]=prepared
             extension=path.suffix.lower()
             if extension==".xlsx":
-                row.update(result=tr("Excel · {count} rows",count=len(prepared)),state="ready",checked=True)
+                row.update(result=tr("Excel · {count} rows",count=len(prepared)),state="ready",checked=True,
+                           has_covers=any(cover is not None for _,_,cover in prepared))
             elif extension==".zip":
                 row["result"]=tr("ZIP · {pages} pages",pages=len(prepared[0]))
                 self.settle(iid,row.get("for") or canon(path.stem))
@@ -1401,7 +1475,13 @@ class ImportPreview:
     def update_buttons(self):
         if self.window is None or not self.window.winfo_exists():
             return
-        count=len(self.chosen())
+        chosen=self.chosen()
+        count=len(chosen)
+        if not self.importing and any(self.rows[iid].get("has_covers") for iid in chosen):
+            self.cover_option.pack(anchor="w",pady=(0,6))
+        else:
+            self.cover_option.pack_forget()
+            self.replace_existing.set(False)
         self.import_button.configure(text=tr("Import selected ({count})",count=count),
                                      state="normal" if count and not self.importing and not switch_pending else "disabled")
 
@@ -1413,6 +1493,11 @@ class ImportPreview:
         self.batch=self.chosen()
         if not self.batch:
             return
+        self.batch_replace=self.replace_existing.get()
+        self.batch_covers=Counter()
+        self.cover_summary.pack_forget()
+        self.cover_errors.pack_forget()
+        self.error_list.delete(*self.error_list.get_children())
         for iid in self.batch:
             self.rows[iid].update(state="waiting",checked=False)
             self.refresh_row(iid)
@@ -1427,23 +1512,58 @@ class ImportPreview:
             refresh(); set_actions(); self.update_buttons()
             if self.window is not None and self.window.winfo_exists():
                 self.close_button.configure(text=tr("Close"))
+            if self.batch_covers:
+                self.cover_summary.configure(text=catalog_cover_summary(self.batch_covers))
+                self.cover_summary.pack(anchor="w",pady=(0,4))
+            if self.error_list.get_children():
+                self.cover_errors.pack(fill="x",pady=(0,6))
             # Red when a file failed, yellow when none came in because all were skipped.
-            say(tr("Imported {count} file(s)",count=self.done),"failed" if self.failed else "ok" if self.done else "stopped")
+            say(tr("Imported {count} file(s)",count=self.done),
+                "failed" if self.failed else "stopped" if self.batch_covers["failed"] or not self.done else "ok")
             return
         iid=self.batch.pop(0)
         row=self.rows[iid]
         row["state"]="importing"; self.refresh_row(iid); self.window.update_idletasks()
+        if row["path"].suffix.lower()==".xlsx":
+            self.import_excel(iid,CatalogImport(row["prepared"],self.batch_replace))
+            return
         try:
             note=apply_import(row["path"],row["prepared"],confirmed=row["key"] or None)
         except Exception as error:
+            self.finish_row(iid,error=error)
+        else:
+            self.finish_row(iid,note)
+
+    def import_excel(self,iid,catalog):
+        row=self.rows[iid]
+        try:
+            finished=catalog.advance(time.monotonic()+0.025)
+        except Exception as error:
+            self.finish_row(iid,error=error)
+        else:
+            row["detail"]=tr("Processed {done}/{total}",done=catalog.processed,total=len(catalog.rows))
+            if not finished:
+                self.refresh_row(iid)
+                self.window.after(1,lambda:self.import_excel(iid,catalog))
+                return
+            note=row["detail"]
+            if catalog.covers:
+                note+=" · "+catalog_cover_summary(catalog.covers)
+            self.finish_row(iid,note)
+        self.batch_covers.update(catalog.covers)
+        for warning in catalog.warnings:
+            self.error_list.insert("","end",values=(f"{row['path'].name} · {warning}",))
+
+    def finish_row(self,iid,note=None,error=None):
+        row=self.rows[iid]
+        if error is not None:
             row.update(state="failed",detail=str(error))
             self.failed+=1
+        elif note is None:
+            row.update(state="skipped")
         else:
-            if note is None:
-                row.update(state="skipped")
-            else:
-                row.update(state="imported",detail=note)
-                self.done+=1
+            row.update(state="imported",detail=note)
+            self.done+=1
         self.refresh_row(iid)
         self.window.after(30,self.import_next)
 
@@ -5577,9 +5697,7 @@ def button_help(text):
         tr("Apply selected"): tr("Save the ticked values in place of the saved ones."),
         tr("Apply this value"): tr("Tick to save this value."),
         tr("Use as cover"): tr("Make the marked part of the screenshot this comic's cover."),
-        tr("Replace cover"): tr("Make the marked part of the screenshot this comic's cover."),
         tr("No cover"): tr("Leave the comic without a cover."),
-        tr("Keep current cover"): tr("Leave the cover as it is."),
     }.get(text,"")
 
 def hint(widget,what=None,why=None):
@@ -6403,7 +6521,26 @@ def run_self_test():
         key, data, cover = next(row for row in rows if row[0] == "JM123456")
         if data != book(key) or not cover:
             raise RuntimeError(f"Read back {data} and cover={bool(cover)}; stored {book(key)}")
-        return "Chinese headers, tag coverage and the cover read back in English"
+        previous=current_cover(db,library,key)
+        original=previous.read_bytes()
+        saved_items={item["path"] for item in trash_items(library)}
+        blue=cover_jpeg(Image.new("RGB",(48,64),"navy"))
+        changed=[(key,data,blue)]
+        keep=CatalogImport(changed)
+        keep.advance()
+        if keep.covers!={"kept":1} or previous.read_bytes()!=original:
+            raise RuntimeError("An Excel import replaced an existing cover by default")
+        replace=CatalogImport(changed+[(key,data,b"broken cover")]+changed,replace_existing=True)
+        replace.advance()
+        if replace.covers!={"replaced":1,"failed":1,"kept":1} or key not in replace.warnings[0]:
+            raise RuntimeError(f"Unexpected Excel cover results: {replace.covers}, {replace.warnings}")
+        [backup]=[item for item in trash_items(library) if item["path"] not in saved_items]
+        if (backup["path"]/backup["name"]).read_bytes()!=original:
+            raise RuntimeError("The original Excel cover was not retained")
+        test_cover=trash_file(db,library,key,cover=True)
+        restore(db,library,backup["path"])
+        delete_item(library,test_cover)
+        return "Chinese headers, tag coverage, kept and replaced covers, and a row with a broken image"
 
     def chinese_text():
         interface = i18n.language

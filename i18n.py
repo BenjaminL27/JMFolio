@@ -306,6 +306,13 @@ ZH = {
     "Import failed: {reason}": "导入失败：{reason}",
     "Skipped": "已跳过",
     "Excel · {count} rows": "Excel · {count} 条",
+    "Replace existing covers with Excel covers": "用 Excel 封面替换已有封面",
+    "Apply to all selected Excel catalogs. Missing covers are always added. Replaced covers go to Recently Deleted.":
+        "应用于本次选中的所有 Excel 目录。缺少的封面会自动补上，被替换的旧封面移入「最近删除」。",
+    "Processed {done}/{total}": "已处理 {done}/{total}",
+    "Covers · {added} added · {replaced} replaced · {kept} kept · {failed} failed":
+        "封面 · 补全 {added} 张 · 替换 {replaced} 张 · 保留 {kept} 张 · 失败 {failed} 张",
+    "The embedded picture could not be read.": "无法读取内嵌图片。",
     "ZIP · {pages} pages": "ZIP · {pages} 页",
     "Screenshot · {title}": "截图 · {title}",
     "Screenshot": "截图",
@@ -354,9 +361,6 @@ ZH = {
     "Verify screenshot": "核对截图",
     "The screenshot shows {numbers}. Does it belong to {key}?": "截图里识别出 {numbers}。它属于 {key} 吗？",
     "Choose the cover": "选择封面",
-    "Replace the cover for {key}?": "替换 {key} 的封面？",
-    "Replace cover": "替换封面",
-    "Keep current cover": "保留当前封面",
     "Drag a rectangle around the cover first.": "请先拖动鼠标框出封面。",
     "Adjust the rectangle by dragging over the full cover.": "拖动鼠标框住完整的封面，即可调整选框。",
     "Use as cover": "用作封面",
@@ -969,8 +973,6 @@ ZH = {
         "把截图里框出的部分作为这部作品的封面。",
     "Leave the comic without a cover.":
         "不设封面。",
-    "Leave the cover as it is.":
-        "封面保持不变。",
     "Choose another folder for the library, or the folder of a library you already have.":
         "换一个文件夹放书库，或者选一个已有的书库文件夹。",
     "Close JMFolio without choosing a location.":
