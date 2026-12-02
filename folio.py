@@ -5314,6 +5314,7 @@ def download_selected():
 
 def update_login_button():
     login_button.configure(text=tr("Log out of JMComic ({name})",name=JM.user) if JM.user else tr("Log in to JMComic…"))
+    root.after_idle(arrange_header)
 
 def check_saved_login(session):
     if session is not JM or not session.user:
@@ -5706,6 +5707,9 @@ else:
     menubar.add_cascade(label=tr("View"),menu=view_menu)
     root.configure(menu=menubar)
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
+header.columnconfigure(0,weight=1)
+brand=ttk.Frame(header)
+brand.grid(row=0,column=0,sticky="w")
 # The name is set in Comic Sans MS where the system has it, as Windows and macOS do, else in the serif it had.
 heading_family="Comic Sans MS" if "Comic Sans MS" in tkfont.families() else "Georgia"
 heading_font=tkfont.Font(family=heading_family,size=14,weight="bold")
@@ -5716,22 +5720,49 @@ try:
 except OSError:
     heading_icon=None
 if heading_icon is not None:
-    ttk.Label(header,image=heading_icon).pack(side="left",padx=(0,8))
-heading=ttk.Label(header,text="JMFolio",font=heading_font)
+    ttk.Label(brand,image=heading_icon).pack(side="left",padx=(0,8))
+heading=ttk.Label(brand,text="JMFolio",font=heading_font)
 heading.pack(side="left")
-# Packed from the right, so the first button ends up rightmost.
-recognize_button=ttk.Button(header,text=tr("Recognize clipboard screenshot"),command=paste_screenshot)
-recognize_button.pack(side="right",padx=3)
-import_button=ttk.Button(header,text=tr("Import files…"),command=choose)
-import_button.pack(side="right",padx=3)
-library_check_button=ttk.Button(header,text=tr("Check library for updates"),command=lambda:verify_selected(whole=True))
-library_check_button.pack(side="right",padx=3)
+file_actions=ttk.Frame(header)
+file_actions.grid(row=0,column=2,sticky="e")
+library_check_button=ttk.Button(file_actions,text=tr("Check library for updates"),command=lambda:verify_selected(whole=True))
+import_button=ttk.Button(file_actions,text=tr("Import files…"),command=choose)
+recognize_button=ttk.Button(file_actions,text=tr("Recognize clipboard screenshot"),command=paste_screenshot)
+library_check_button.grid(row=0,column=0,padx=3)
+import_button.grid(row=0,column=1,padx=3)
+recognize_button.grid(row=0,column=2,padx=3)
 import_buttons=[import_button,recognize_button]
-# JMComic's login, for this session, and the test of the connection to it, left of the two ways to add comics.
-connection_button=ttk.Button(header,text=tr("Test JMComic connection…"),command=test_connection)
-connection_button.pack(side="right",padx=(3,14))
-login_button=ttk.Button(header,text=tr("Log in to JMComic…"),command=log_in)
-login_button.pack(side="right",padx=3)
+account_actions=ttk.Frame(header)
+account_actions.grid(row=0,column=1,sticky="e")
+login_button=ttk.Button(account_actions,text=tr("Log in to JMComic…"),command=log_in)
+connection_button=ttk.Button(account_actions,text=tr("Test JMComic connection…"),command=test_connection)
+login_button.grid(row=0,column=0,padx=3)
+connection_button.grid(row=0,column=1,padx=(3,14))
+
+def arrange_header(_=None):
+    """Keep the toolbar actions reachable in a narrow window or with larger interface text."""
+    width=header.winfo_width()-28
+    if width<=0:
+        return
+    brand_width=brand.winfo_reqwidth()
+    files=sum(b.winfo_reqwidth()+6 for b in (library_check_button,import_button,recognize_button))
+    accounts=login_button.winfo_reqwidth()+connection_button.winfo_reqwidth()+23
+    if files<=width:
+        recognize_button.grid(row=0,column=2,columnspan=1,sticky="e")
+    else:
+        recognize_button.grid(row=1,column=0,columnspan=2,sticky="e")
+    if brand_width+files+accounts<=width:
+        account_actions.grid(row=0,column=1,columnspan=1)
+        file_actions.grid(row=0,column=2,columnspan=1)
+    elif brand_width+files<=width:
+        file_actions.grid(row=0,column=1,columnspan=2)
+        account_actions.grid(row=1,column=0,columnspan=3)
+    else:
+        separate=brand_width+accounts>width
+        account_actions.grid(row=int(separate),column=0 if separate else 1,columnspan=3 if separate else 2)
+        file_actions.grid(row=2 if separate else 1,column=0,columnspan=3)
+
+header.bind("<Configure>",arrange_header)
 query=tk.StringVar(); status=tk.StringVar(); details=tk.StringVar()
 search=ttk.Frame(root,padding=(14,0)); search.pack(fill="x")
 # Two tabs above the search box say where it searches. My library filters the catalog while you type and
