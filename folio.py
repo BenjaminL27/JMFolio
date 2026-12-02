@@ -1631,8 +1631,8 @@ def selected_keys():
     """The selected library comics; JM search results are not among them."""
     return [item for item in tree.selection() if not item.startswith("jm:")]
 def refresh(*_,announce=True):
-    if search_mode.get()=="jm":
-        # In JM mode the list shows search results, which change only when the search runs.
+    if online_tab():
+        # The list shows comics of JMComic, which change when a search or a list is loaded, not here.
         show_jm_results()
         return
     old=selected_keys(); tree.delete(*tree.get_children())
@@ -2460,11 +2460,15 @@ def forget_readable():
     availability["changes"]=None
 
 def result_of(key):
-    """What the JM results on screen say about key, or {}."""
-    return next((item for item in jm_results["items"] if "JM"+item["number"]==key),{})
+    """What JMComic's lists said about key, the list on screen first, or {}."""
+    for results in (jm_results,explore_results,favorite_results):
+        for item in results["items"]:
+            if "JM"+item["number"]==key:
+                return item
+    return {}
 
 def comic_title(key):
-    """The title to show for key: the library's, else the one in the JM results on screen."""
+    """The title to show for key: the library's, else the one JMComic's lists gave."""
     return book(key).get("Clean title") or result_of(key).get("title","")
 
 class Tasks:
@@ -3211,7 +3215,7 @@ def show_tasks():
             continue
         if search_mode.get()=="library" and tree.exists(key):
             tree.set(key,"Status",row_status(key))
-        elif search_mode.get()=="jm" and tree.exists("jm:"+key[2:]):
+        elif online_tab() and tree.exists("jm:"+key[2:]):
             tree.set("jm:"+key[2:],"Status",result_status(key))
     update_download_panel()
     task_list.refresh()
@@ -3478,7 +3482,7 @@ class TaskList:
             return
         if in_library(key):
             go_to_library(key)
-        elif search_mode.get()=="jm" and tree.exists("jm:"+key[2:]):
+        elif online_tab() and tree.exists("jm:"+key[2:]):
             tree.selection_set("jm:"+key[2:])
             tree.see("jm:"+key[2:])
         root.lift()
@@ -4744,11 +4748,30 @@ def open_folder(path):
     except OSError as error:
         messagebox.showerror(tr("Could not open folder"),str(error),parent=root)
 
-# The JM side of the search bar and the details. JM mode lists search results in place of the library.
-def empty_jm_results():
-    return {"text":"","items":[],"total":0,"page":0,"busy":False,"error":"","login":False,"details":{},"order":"latest","browse":""}
+# The JM side of the search bar and the details. A tab that is not the library lists comics of JMComic in the
+# library's place: Explore JMComic, and My favorites for an account that is logged in. Each of the two has a state
+# of its own, so that one goes on loading and keeps what it shows while the other is looked at. jm_results is the
+# state of the tab on screen, or of the one seen last while the library shows.
+def empty_jm_results(details=None):
+    return {"text":"","items":[],"total":0,"page":0,"busy":False,"error":"","login":False,
+            "details":{} if details is None else details,"order":"latest","browse":""}
 
-jm_results=empty_jm_results()
+def new_jm_results():
+    """Fresh states for the two tabs. What was looked up about a comic holds in both, so they share it."""
+    global explore_results,favorite_results
+    looked_up={}
+    explore_results,favorite_results=empty_jm_results(looked_up),empty_jm_results(looked_up)
+
+new_jm_results()
+jm_results=explore_results
+
+def online_tab():
+    """Whether the list shows comics of JMComic, in Explore JMComic or in My favorites, and not the library."""
+    return search_mode.get()!="library"
+
+def in_use(results):
+    """Whether results is still the state of a tab: another account starts with new ones."""
+    return results is explore_results or results is favorite_results
 
 def in_library(key):
     return db.execute("SELECT 1 FROM books WHERE id=?",(key,)).fetchone() is not None
@@ -4993,7 +5016,7 @@ def update_search_button(*_):
     """Search JMComic can be clicked when there is something to search for and no search is running. While
     one runs its order cannot change."""
     search_button.configure(state="normal" if query.get().strip() and not jm_results["busy"] else "disabled")
-    sort_box.configure(state="disabled" if search_mode.get()=="jm" and jm_results["busy"] else "readonly")
+    sort_box.configure(state="disabled" if online_tab() and jm_results["busy"] else "readonly")
 
 # Until something is searched for, Explore JMComic shows one of the site's own lists, the newest uploads first.
 # The one looked at last is kept for this run, and so is what each list gave, so that going back to a list does
@@ -5058,38 +5081,43 @@ def run_jm_search(event=None,more=False,again=False):
     load_results(work,page)
     return "break"
 
-def load_results(work,page,done=None):
-    """Run work, which gives (results, total, details), in the background and add what it gives to the list.
-    done() runs after results arrived."""
-    results, session = jm_results, JM
-    jm_results["busy"]=True
-    show_jm_results()
+def load_results(work,page,done=None,results=None,failed=None):
+    """Run work, which gives (results, total, details), in the background and add what it gives to results,
+    the state of the tab on screen unless another is given. done() runs after results arrived, failed(error)
+    when they did not."""
+    results=jm_results if results is None else results
+    session=JM
+    results["busy"]=True
+    if results is jm_results:
+        show_jm_results()
     future=jm_call(work)
     def finish():
         if not future.done():
             root.after(100,finish)
             return
         jm_futures.discard(future)
-        if results is not jm_results:
+        if not in_use(results):
             return
-        jm_results["busy"]=False
+        results["busy"]=False
         try:
             items,total,found=future.result()
         except Exception as error:
-            jm_results["error"]=jm_message(error)
+            results["error"]=jm_message(error)
             # A comic only accounts may see: the empty list offers to log in and search again.
-            jm_results["login"]=isinstance(error,jm_source.NotFound) and not JM.user
+            results["login"]=isinstance(error,jm_source.NotFound) and not JM.user
+            if failed is not None:
+                failed(error)
         else:
             if session is JM:
                 connection["probed_session"] = session
-            known={item["number"] for item in jm_results["items"]}
-            jm_results["items"]+=[item for item in items if item["number"] not in known]
-            jm_results.update(total=total,page=page)
-            jm_results["details"].update(found)
+            known={item["number"] for item in results["items"]}
+            results["items"]+=[item for item in items if item["number"] not in known]
+            results.update(total=total,page=page)
+            results["details"].update(found)
             if done is not None:
                 done()
-        # Back in the library meanwhile: the results wait for JM mode.
-        if search_mode.get()=="jm":
+        # Another tab on screen meanwhile: what arrived waits for its own tab.
+        if results is jm_results and online_tab():
             show_jm_results()
     root.after(100,finish)
 
@@ -5485,7 +5513,8 @@ def check_saved_login(session):
 def use_jm_session(session):
     global JM,jm_results
     JM=session
-    jm_results=empty_jm_results()
+    new_jm_results()
+    jm_results=explore_results
     # Another account may see other covers.
     forget_covers()
     update_login_button()
