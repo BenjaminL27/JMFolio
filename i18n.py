@@ -361,6 +361,7 @@ ZH = {
     "Adjust the rectangle by dragging over the full cover.": "拖动鼠标框住完整的封面，即可调整选框。",
     "Use as cover": "用作封面",
     "No cover": "不要封面",
+    "Could not recover the ZIP replacement in {path}.": "无法恢复 {path} 中的 ZIP 替换操作。",
     # Verify details
     "Verify the details of the {count} selected comics?\n\nTheir titles, authors, tags, covers and other details "
     "are replaced with what JMComic has; a comic JMComic does not give is updated from its saved screenshot. "

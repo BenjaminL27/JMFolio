@@ -307,6 +307,8 @@ def open_catalog(folder, create=False, *, initialize_temp=False):
                 rollback.callback(directory.rmdir)
         if initialize_temp:
             if not create:
+                from library_files import recover_replacements
+                recover_replacements(db, folder)
                 finish_interrupted_installs(db, folder)
             prepare_temp(folder)
         rollback.pop_all()

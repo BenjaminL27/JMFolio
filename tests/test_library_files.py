@@ -1,5 +1,6 @@
 from datetime import datetime
 import json
+import hashlib
 import sqlite3
 import tempfile
 import unittest
@@ -309,6 +310,20 @@ class LibraryFileTests(unittest.TestCase):
             files.trash_file(self.db, self.folder, "JM1", fingerprint=A)
         self.assertTrue(path.is_file())
         self.assertEqual(len(self.library.editions("JM1")), 1)
+
+    def test_a_zip_swap_interrupted_before_the_commit_recovers_on_open(self):
+        home = self.library.comic("JM1")
+        old = self.library.edition("JM1", A, "renamed.zip", position=1)
+        new_hash = hashlib.sha256(b"new archive").hexdigest()
+        item = files.new_item(self.folder, "JM1")
+        files.write_note(item / files.SWAP_NOTE, dict(key="JM1", old=old.name, new=old.name,
+                                                      hash=new_hash, had_file=True))
+        old.replace(item / old.name)
+        old.write_bytes(b"new archive")
+        open_catalog(self.folder, initialize_temp=True).close()
+        self.assertEqual((home / old.name).read_bytes(), A.encode())
+        self.assertEqual(self.library.editions("JM1")[0][2], 1)
+        self.assertFalse(item.exists())
         self.assertEqual(list((self.folder / files.TRASH).iterdir()), [])
 
     def test_a_failed_restore_leaves_the_item_in_recently_deleted(self):
