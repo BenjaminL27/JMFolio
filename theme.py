@@ -19,7 +19,8 @@ from tkinter import ttk
 # has a color of its own in a palette, so a color leads back to its role.
 BACK = ("frame", "window", "lighter", "dark", "darker", "darkest", "selectbg", "focus", "altindicator", "disabledalt",
         "tooltip", "reader")
-FORE = ("text", "selectfg", "disabledfg", "muted", "strong", "accent", "error", "reader_text", "reader_choice")
+FORE = ("text", "selectfg", "disabledfg", "muted", "strong", "accent", "error", "reader_text", "reader_choice", "success",
+        "warning")
 PALETTES = {
     "light": {
         # ttk's clam theme: the window, fields and lists, hover and bevel highlight, bevel shadow, troughs and
@@ -31,6 +32,9 @@ PALETTES = {
         "tooltip": "#fffbe6", "reader": "#f3f3ef",
         "muted": "#5b6762", "strong": "#1f2a26", "accent": "#2f6b4f", "error": "#a13a2b", "reader_text": "#343e3a",
         "reader_choice": "#293d34",
+        # How something went, beside "error": it worked, or it was canceled or left undone. Dark enough to read on
+        # the window's gray, which makes the yellow an amber here.
+        "success": "#136c2e", "warning": "#855700",
         # Used by name only: the filled part of a progress bar; a card, its border, a selected card and its
         # border; the place of a cover that is missing or on its way; a menu JMFolio draws, and its border.
         "bar": "#dcdad5", "card": "#ffffff", "card_border": "#d5d2cb", "card_selected": "#dbe6f0", "card_selected_border": "#4a6984",
@@ -42,7 +46,7 @@ PALETTES = {
         "text": "#e3e5e8", "selectfg": "#ffffff", "disabledfg": "#767b82",
         "tooltip": "#3b3e44", "reader": "#2d3035",
         "muted": "#9ca5a2", "strong": "#f1f3f2", "accent": "#6fc59b", "error": "#f08c7c", "reader_text": "#d3d8d6",
-        "reader_choice": "#dfe3e1",
+        "reader_choice": "#dfe3e1", "success": "#56d364", "warning": "#e3b341",
         "bar": "#3f77b0", "card": "#202226", "card_border": "#3a3d43", "card_selected": "#2a3f55", "card_selected_border": "#5b8fc4",
         "placeholder": "#2e3136", "menu": "#2b2e33", "menu_border": "#4b4f56",
     },

@@ -477,6 +477,17 @@ def digest(p):
     with p.open("rb") as f:
         for chunk in iter(lambda:f.read(1048576),b""): h.update(chunk)
     return h.hexdigest()
+# The status line at the bottom left says what JMFolio is doing or has just done, and its color says how that
+# went: green for what worked, red for what failed, yellow for what was canceled or left undone without
+# anything having gone wrong, and the usual color for everything else.
+STATUS_COLORS={"ok":"success","failed":"error","stopped":"warning"}
+status_kind=""
+def say(text,kind=""):
+    """Show text in the status line as news of kind: "ok", "failed", "stopped", or "" for plain words. Words
+    written into status without say() are plain as well (see color_status)."""
+    global status_kind
+    status_kind=kind
+    status.set(text)
 def book(key):
     row=db.execute("SELECT meta FROM books WHERE id=?",(key,)).fetchone()
     return json.loads(row[0]) if row else {}
@@ -810,7 +821,7 @@ def review_ocr():
         ocr_reviews.pop(key, None)
         close()
         set_actions()
-        status.set(tr("Kept the saved details of {key}", key=key))
+        say(tr("Kept the saved details of {key}", key=key), "ok")
 
     def commit():
         selected = {field: (entry.get().strip(), coverage_value(coverage.get()))
@@ -854,7 +865,7 @@ def review_ocr():
             ocr_reviews.pop(key, None)
         close()
         refresh()
-        status.set(tr("Updated the details of {key}", key=key))
+        say(tr("Updated the details of {key}", key=key), "ok")
 
     actions = ttk.Frame(window, padding=(12, 0, 12, 12))
     actions.pack(fill="x")
@@ -944,7 +955,7 @@ def verify_selected():
                "Notes and reading progress stay as they are.", count=len(keys)), parent=root, default="no"):
         return
     queued = tasks.verify(keys)
-    status.set(tr("Verifying the details of {count} comics · see the task list", count=queued) if queued != 1 else
+    say(tr("Verifying the details of {count} comics · see the task list", count=queued) if queued != 1 else
                tr("Verifying the details of {key} · see the task list", key=keys[0]))
 
 
@@ -968,7 +979,7 @@ def paste_screenshot(event=None):
             if event is None:
                 messagebox.showinfo(tr("Recognize screenshot"), hint, parent=root)
             else:
-                status.set(hint)
+                say(hint, "failed")
         elif event is None:
             # The button was clicked and nothing can happen: say so where it is seen. The shortcut stays
             # silent, since it may only have been meant to paste text.
@@ -978,7 +989,7 @@ def paste_screenshot(event=None):
                                    shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"), parent=root)
         return
     if import_running:
-        status.set(tr("JMFolio is importing. Try again when it finishes."))
+        say(tr("JMFolio is importing. Try again when it finishes."), "stopped")
         return "break"
     ingest([], picture=picture.convert("RGB"))
     return "break"
@@ -1088,18 +1099,19 @@ def ingest(paths, picture=None):
                 if tree.exists(pasted_key):
                     tree.selection_set(pasted_key)
                     tree.see(pasted_key)
-                status.set(tr("Added {key}", key=pasted_key)
-                           + (" · " + tr("recognition to review") if pasted_key in ocr_reviews else ""))
+                say(tr("Added {key}", key=pasted_key)
+                    + (" · " + tr("recognition to review") if pasted_key in ocr_reviews else ""), "ok")
             elif picture is not None:
-                status.set(tr("Screenshot import canceled") if not problems else tr("Screenshot could not be imported"))
+                say(tr("Screenshot import canceled") if not problems else tr("Screenshot could not be imported"),
+                    "failed" if problems else "stopped")
             else:
-                status.set(tr("Processed {count} file(s) · {visible} comics shown",
-                              count=completed, visible=len(tree.get_children())))
+                say(tr("Processed {count} file(s) · {visible} comics shown", count=completed, visible=len(tree.get_children())),
+                    "failed" if problems else "ok")
             if problems:
                 messagebox.showwarning(tr("Import report"), "\n".join(problems[:15]), parent=root)
             return
         name = tr("clipboard screenshot") if from_clipboard else path.name
-        status.set(tr("Importing {name}…", name=name))
+        say(tr("Importing {name}…", name=name))
         future = imports.submit(prepare_clipboard, picture) if from_clipboard else imports.submit(prepare_import, path)
 
         def finish():
@@ -1375,7 +1387,7 @@ class ImportPreview:
         for iid in self.batch:
             self.rows[iid].update(state="waiting",checked=False)
             self.refresh_row(iid)
-        self.importing=True; import_running=True; self.done=0
+        self.importing=True; import_running=True; self.done=self.failed=0
         set_actions(); self.update_buttons()
         self.window.after(30,self.import_next)
 
@@ -1386,7 +1398,8 @@ class ImportPreview:
             refresh(); set_actions(); self.update_buttons()
             if self.window is not None and self.window.winfo_exists():
                 self.close_button.configure(text=tr("Close"))
-            status.set(tr("Imported {count} file(s)",count=self.done))
+            # Red when a file failed, yellow when none came in because all were skipped.
+            say(tr("Imported {count} file(s)",count=self.done),"failed" if self.failed else "ok" if self.done else "stopped")
             return
         iid=self.batch.pop(0)
         row=self.rows[iid]
@@ -1395,6 +1408,7 @@ class ImportPreview:
             note=apply_import(row["path"],row["prepared"],confirmed=row["key"] or None)
         except Exception as error:
             row.update(state="failed",detail=str(error))
+            self.failed+=1
         else:
             if note is None:
                 row.update(state="skipped")
@@ -1424,7 +1438,7 @@ def export(keys=None):
     except (OSError,ValueError) as error:
         messagebox.showerror(tr("Export failed"),str(error),parent=root)
         return
-    status.set(tr("Exported {name}",name=target.name))
+    say(tr("Exported {name}",name=target.name),"ok")
 def write_workbook(target,keys=None):
     # Headers and tag coverage follow the interface language; importing reads either language.
     w=Workbook(); s=w.active; s.title=tr("Catalog"); s.append([field_name(k) for k in HEAD])
@@ -1496,7 +1510,7 @@ def refresh(*_):
     sort_catalog()
     shown=len(tree.get_children())
     # A list that leaves comics out says how many of the library's it shows.
-    status.set(tr("Library “{name}” · {count} comics",name=library.name,count=shown) if shown==total else
+    say(tr("Library “{name}” · {count} comics",name=library.name,count=shown) if shown==total else
                tr("Library “{name}” · {shown} of {total} comics",name=library.name,shown=shown,total=total))
     detail()
     show_empty_state()
@@ -1652,7 +1666,7 @@ def delete_entry(event=None):
                       retry=lambda: trash_one(key), key=key)
         return "break"
     refresh()
-    status.set(tr("Moved {name} to Recently Deleted", name=label))
+    say(tr("Moved {name} to Recently Deleted", name=label), "ok")
     return "break"
 
 
@@ -1693,8 +1707,8 @@ def delete_entries(keys):
                                         tr("Could not move to Recently Deleted"), error,
                                         retry=lambda key=key: trash_one(key), key=key, show=False))
     refresh()
-    status.set(tr("Moved {count} comics to Recently Deleted", count=len(moved))
-               + (" · " + tr("{count} could not be moved", count=len(failed)) if failed else ""))
+    say(tr("Moved {count} comics to Recently Deleted", count=len(moved))
+        + (" · " + tr("{count} could not be moved", count=len(failed)) if failed else ""), "failed" if failed else "ok")
     if failed:
         task_list.show(failed[0])
 
@@ -1782,8 +1796,8 @@ def recently_deleted():
             if tree.exists(restored[0]):
                 tree.selection_set(restored[0])
                 tree.see(restored[0])
-            status.set(tr("Restored {name}", name=describe(chosen[0])) if len(restored) == 1
-                       else tr("Restored {count} items", count=len(restored)))
+            say(tr("Restored {name}", name=describe(chosen[0])) if len(restored) == 1
+                else tr("Restored {count} items", count=len(restored)), "ok")
 
     def delete_for_good():
         chosen = [items[iid] for iid in table.selection()]
@@ -1806,10 +1820,10 @@ def recently_deleted():
                 failed.append(tasks.problem(tr("Delete permanently"), describe(item), tr("Could not delete"), error,
                                             retry=lambda item=item: delete_item(library, item["path"]), show=False))
         fill()
-        status.set(" · ".join(part for part in (
+        say(" · ".join(part for part in (
             tr("Deleted {name} permanently", name=describe(deleted[0])) if len(deleted) == 1 else
             tr("Deleted {count} items permanently", count=len(deleted)) if deleted else "",
-            tr("{count} could not be deleted", count=len(failed)) if failed else "") if part))
+            tr("{count} could not be deleted", count=len(failed)) if failed else "") if part), "failed" if failed else "ok")
         if failed:
             task_list.show(failed[0])
 
@@ -2027,7 +2041,7 @@ def manage_files():
         fill(select)
         refresh()
         note.set(message)
-        status.set(message)
+        say(message, "ok")
 
     def failed(title, error):
         messagebox.showerror(title, str(error), parent=window)
@@ -2262,9 +2276,9 @@ def try_new_component():
     jm_source,jm_component=components.switch(folder,{"version":entry["version"],"interface":entry["interface"]},jm_component)
     JM=jm_source.Source()
     if jm_component is not None and jm_component.get("folder")==str(folder):
-        status.set(tr("JMFolio now uses JM component {version}",version=entry["version"]))
+        say(tr("JMFolio now uses JM component {version}",version=entry["version"]),"ok")
     else:
-        status.set(tr("JM component {version} did not load, so JMFolio keeps the one it had.",version=entry["version"]))
+        say(tr("JM component {version} did not load, so JMFolio keeps the one it had.",version=entry["version"]),"failed")
 
 def jm_component_text():
     if jm_component:
@@ -2630,7 +2644,8 @@ class Tasks:
             text=tr("Tasks paused: {error} · Retry in the task list continues them",error=self.paused)
         if failed:
             text+=" · "+tr("Failed: {keys}",keys=", ".join(failed[:8])+("…" if len(failed)>8 else ""))
-        status.set(text)
+        # Red when a download failed or the rest cannot start, yellow when some were canceled and none failed.
+        say(text,"failed" if failed or self.paused else "stopped" if cancelled else "ok")
         self.summary={"added":[],"failed":[],"cancelled":[]}
 
     def cancel(self,task):
@@ -3097,7 +3112,7 @@ def finish_tasks(then):
         return False
     tasks.stopping=True
     tasks.cancel_all()
-    status.set(tr("Stopping the download…"))
+    say(tr("Stopping the download…"))
     started=time.monotonic()
     def wait():
         # A request that does not come back is not waited for: what it leaves in the library's temporary
@@ -3418,7 +3433,7 @@ def read_online(number):
         return
     key="JM"+number
     online_opening.add(number)
-    status.set(tr("Opening {key} to read online…",key=key))
+    say(tr("Opening {key} to read online…",key=key))
     session,reached=JM,online_positions.get(number,0)
     def work():
         reading=session.open_comic(number)
@@ -3437,7 +3452,7 @@ def read_online(number):
         try:
             reading,lengths=future.result()
         except Exception as error:
-            status.set(tr("Could not open {key} to read online",key=key))
+            say(tr("Could not open {key} to read online",key=key),"failed")
             if isinstance(error,jm_source.NotFound) and not JM.user:
                 # It may be a comic that only accounts may see.
                 if messagebox.askyesno(tr("Could not read online"),f"{key}\n\n{jm_message(error)}\n\n"+
@@ -3447,10 +3462,10 @@ def read_online(number):
                 messagebox.showerror(tr("Could not read online"),f"{key}\n\n{page_problem(error)}",parent=root)
             return
         if not sum(lengths):
-            status.set(tr("Could not open {key} to read online",key=key))
+            say(tr("Could not open {key} to read online",key=key),"failed")
             messagebox.showerror(tr("Could not read online"),tr("{key} has no pages to read.",key=key),parent=root)
             return
-        status.set(tr("Reading {key} online. It is not in your library.",key=key))
+        say(tr("Reading {key} online. It is not in your library.",key=key))
         open_reader(OnlineVolume(number,reading,lengths))
     root.after(100,finish)
 
@@ -4260,7 +4275,7 @@ def reopen(target, create, progress, failure_title, undo=None):
         return
     switch_pending = True
     set_actions()
-    status.set(progress)
+    say(progress)
     reply = pool.submit(child.stdout.readline)
 
     def finish():
@@ -4282,7 +4297,7 @@ def reopen(target, create, progress, failure_title, undo=None):
             return
         switch_pending = False
         set_actions()
-        status.set(tr("Library: {path}", path=library))
+        say(tr("Library: {path}", path=library))
         fail(error, child)
 
     root.after(50, finish)
@@ -5031,7 +5046,7 @@ def download_selected():
     can_read=sum(1 for key in keys if readable().get(key))
     already=sum(1 for key in keys if not readable().get(key) and tasks.state(key) in ("waiting","running"))
     queued=tasks.download(keys)
-    status.set(tr("Queued {count} downloads · skipped {readable} that can be read and {queued} already queued",
+    say(tr("Queued {count} downloads · skipped {readable} that can be read and {queued} already queued",
                   count=queued,readable=can_read,queued=already))
 
 def update_login_button():
@@ -5059,7 +5074,7 @@ def log_in(then=None):
     if JM.user:
         JM.logout()
         use_jm_session(jm_source.Source())
-        status.set(tr("Logged out of JMComic"))
+        say(tr("Logged out of JMComic"),"ok")
         # A JM component that waited for the login to end.
         try_new_component()
         return
@@ -5112,7 +5127,7 @@ def log_in(then=None):
             window.destroy()
             repeat_search=search_mode.get()=="jm" and query.get().strip()==jm_results["text"]
             use_jm_session(candidate)
-            status.set(tr("Logged in to JMComic as {name}",name=user))
+            say(tr("Logged in to JMComic as {name}",name=user),"ok")
             if repeat_search:
                 run_jm_search()
             if then is not None:
@@ -5583,7 +5598,7 @@ def copy_jm(event):
         key=tree.set(row,"JM")
         root.clipboard_clear()
         root.clipboard_append(key)
-        status.set(tr("Copied {key}", key=key))
+        say(tr("Copied {key}", key=key),"ok")
 
 def open_selected(_=None):
     """Enter or a double click: read the comic. A JM result is read from the library when its ZIP is there,
@@ -5626,6 +5641,12 @@ footer=ttk.Frame(root,padding=(6,10)); footer.pack(side="bottom",fill="x",before
 status_font=tkfont.nametofont("TkDefaultFont").copy()
 status_font.configure(size=round(status_font.cget("size")*1.5))
 status_label=ttk.Label(footer,textvariable=status,padding=8,font=status_font)
+def color_status(*_):
+    """The status line was written: it gets the color of its kind, which holds for these words only."""
+    global status_kind
+    status_label.configure(foreground=theme.color(STATUS_COLORS[status_kind]) if status_kind else "")
+    status_kind=""
+status.trace_add("write",color_status)
 # How many tasks run, wait or failed; a click opens the task list.
 task_summary=tk.StringVar()
 task_label=ttk.Label(footer,textvariable=task_summary,foreground=theme.color("accent"),cursor="hand2",font=status_font)
@@ -5676,13 +5697,13 @@ def check_for_updates():
                        error=result.get("error",""))
         if result.get("ready"):
             updates["ready"]=result["ready"]
-            status.set(tr("JMFolio {version} is ready. It installs the next time JMFolio starts; Check for updates can restart now.",
-                          version=updates["ready"]["version"]))
+            say(tr("JMFolio {version} is ready. It installs the next time JMFolio starts; Check for updates can restart now.",
+                   version=updates["ready"]["version"]),"ok")
         if result.get("component"):
             component_update["pending"]=result["component"]
             if JM.user:
-                status.set(tr("JM component {version} is ready. JMFolio uses it once you log out of JMComic, or the next time it starts.",
-                              version=result["component"][0]["version"]))
+                say(tr("JM component {version} is ready. JMFolio uses it once you log out of JMComic, or the next time it starts.",
+                       version=result["component"][0]["version"]),"ok")
             try_new_component()
         show_update_state()
     root.after(250,finish)
@@ -5803,7 +5824,7 @@ def change_theme(_=None):
     try:
         write_settings(library,{**read_settings(library),"theme":theme_setting})
     except OSError as error:
-        status.set(tr("The appearance could not be saved, so it lasts until JMFolio closes: {error}",error=error))
+        say(tr("The appearance could not be saved, so it lasts until JMFolio closes: {error}",error=error),"failed")
 theme_box.bind("<<ComboboxSelected>>",change_theme)
 def follow_system(event):
     """With Follow system: when the window comes to the front, take the system's setting as it is now."""
@@ -5880,7 +5901,7 @@ accept_drops(root)
 set_view()
 query.trace_add("write",refresh); query.trace_add("write",update_search_button); refresh()
 if AFTER_UPDATE:
-    status.set(tr("Updated to JMFolio {version}",version=VERSION))
+    say(tr("Updated to JMFolio {version}",version=VERSION),"ok")
 # A quiet check a few seconds after start, unless it is turned off in the update window.
 if (read_settings(library).get("check_updates",True) and not (SELF_TEST or SELF_TEST_CHILD or SWITCH_CHILD)
         and not updates["ready"] and not updater.why_not_updatable()):
