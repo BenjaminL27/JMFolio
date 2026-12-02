@@ -53,7 +53,7 @@ NAMED = {"black": "#000000", "white": "#ffffff"}
 PLAIN_OPTIONS = ("background", "foreground", "insertbackground", "selectbackground", "selectforeground",
                  "inactiveselectbackground", "highlightbackground", "activebackground", "activeforeground", "disabledforeground",
                  "troughcolor", "readonlybackground", "disabledbackground")
-TTK_OPTIONS = ("foreground", "background")
+TTK_OPTIONS = ("foreground", "background", "placeholderforeground")
 # Styles to go through where Tk cannot list them (before 8.7): clam's own and JMFolio's.
 STYLES = (".", "TFrame", "TLabel", "TButton", "Toolbutton", "TCheckbutton", "TRadiobutton", "TEntry", "TCombobox",
           "ComboboxPopdownFrame", "TMenubutton", "TNotebook", "TNotebook.Tab", "Treeview", "Heading", "Treeview.Separator",
@@ -63,6 +63,13 @@ STYLES = (".", "TFrame", "TLabel", "TButton", "Toolbutton", "TCheckbutton", "TRa
 
 name = "light"
 listeners = []
+# The zoom of the interface, 1.0 for 100 %. Sizes written in pixels go through px().
+zoom = 1.0
+
+
+def px(size):
+    """A size in pixels at the zoom in use."""
+    return max(1, round(size * zoom))
 
 
 def color(role):
@@ -191,6 +198,8 @@ def title_bar(window):
             for attribute in (20, 19):
                 if ctypes.windll.dwmapi.DwmSetWindowAttribute(handle, attribute, ctypes.byref(value), ctypes.sizeof(value)) == 0:
                     break
+            # A window that is on screen draws its frame again: SWP_NOSIZE, NOMOVE, NOZORDER, NOACTIVATE, FRAMECHANGED.
+            ctypes.windll.user32.SetWindowPos(handle, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
         elif sys.platform == "darwin":
             window.tk.call("::tk::unsupported::MacWindowStyle", "appearance", window, "darkaqua" if dark() else "aqua")
     except (AttributeError, OSError, tk.TclError):
@@ -221,9 +230,11 @@ def start(root):
     extras(root)
     root.configure(background=color("frame"))
     defaults(root)
-    # A window that opens later gets the title bar of the palette in use.
+    # A window that opens later gets the title bar of the palette in use; so does the main window each time it
+    # comes on screen, because the system forgets the request when Tk makes the window's frame anew.
     root.bind_class("Toplevel", "<Map>", lambda event: title_bar(event.widget) if isinstance(event.widget, tk.Toplevel) else None,
                     add="+")
+    root.bind("<Map>", lambda event: title_bar(root) if event.widget is root else None, add="+")
     return style
 
 

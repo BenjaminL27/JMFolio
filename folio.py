@@ -77,8 +77,14 @@ def window_title():
     """The main window's title, which the taskbar shows too: the program's name first."""
     return "JMFolio · "+tr("JM Library")
 root.title(window_title())
-root.geometry("1060x740")
+def fit_window(window,wide,high):
+    """Give window its usual size, or as much of it as the screen has room for beside the taskbar."""
+    window.geometry(f"{min(wide,window.winfo_screenwidth()-40)}x{min(high,window.winfo_screenheight()-110)}")
+fit_window(root,1680,1050)
 root.minsize(820,520)
+# The side with the buttons and the details of what is selected, and the cover shown there.
+SIDE_WIDTH=360
+SIDE_COVER=(320,340)
 # The last library is remembered next to the program, so deleting the program folder
 # and the library leaves nothing behind. None means this copy saves no pointer.
 POINTER = pointer_file()
@@ -1538,7 +1544,7 @@ def detail(*_):
             cover=(str(path),stamp.st_mtime_ns,stamp.st_size)
             def load_cover():
                 with Image.open(path) as im:
-                    im.thumbnail((210,220))
+                    im.thumbnail((theme.px(SIDE_COVER[0]),theme.px(SIDE_COVER[1])))
                     return ImageTk.PhotoImage(im)
     listed=m.get("Pages","")
     ep=db.execute("SELECT pages FROM editions WHERE id=? ORDER BY rowid DESC LIMIT 1",(key,)).fetchone()
@@ -3356,7 +3362,8 @@ def open_reader(volume):
     pos=volume.start
     win=tk.Toplevel(root)
     readers[volume.id]=win
-    win.geometry(f"{min(950,root.winfo_screenwidth()-60)}x{min(800,root.winfo_screenheight()-110)}")
+    # Upright like a page; a screen that is not as tall gets its own height.
+    fit_window(win,1050,1680)
     win.title(volume.title)
     palette=ttk.Style(win)
     palette.configure("Reader.TFrame",background=theme.color("reader"))
@@ -4080,8 +4087,9 @@ def result_status(key):
 def set_search_mode():
     """Show the chosen tab. What is typed in the search box stays."""
     jm=search_mode.get()=="jm"
-    search_label.configure(text=tr("JM number or keywords · press Enter to search online") if jm else
-                           tr("Title, author, tag or JM number · filters as you type"))
+    # What the box searches is said inside it, in gray, until something is typed.
+    dialogs.set_placeholder(search_box,query,tr("JM number or keywords · press Enter to search online") if jm else
+                            tr("Title, author, tag or JM number · filters as you type"))
     # One box sorts both lists: by the library's own orders, or by the ones JMComic offers.
     sort_box.configure(values=[tr(label) for label in (JM_SORTS if jm else SORTS).values()])
     if jm:
@@ -4450,7 +4458,7 @@ def detail_cover(number):
     if photo is None and number in jm_cover_data:
         try:
             with Image.open(BytesIO(jm_cover_data[number])) as picture:
-                picture.thumbnail((210,220))
+                picture.thumbnail((theme.px(SIDE_COVER[0]),theme.px(SIDE_COVER[1])))
                 photo=jm_covers[number]=ImageTk.PhotoImage(picture)
         except Exception:
             # The text and the download do not depend on the picture.
@@ -4697,8 +4705,8 @@ def download_selected():
     status.set(tr("Queued {count} downloads · skipped {readable} that can be read and {queued} already queued",
                   count=queued,readable=can_read,queued=already))
 
-def update_jm_menu():
-    jm_menu.entryconfigure(JM_LOGIN,label=tr("Log out of JMComic ({name})",name=JM.user) if JM.user else tr("Log in to JMComic…"))
+def update_login_button():
+    login_button.configure(text=tr("Log out of JMComic ({name})",name=JM.user) if JM.user else tr("Log in to JMComic…"))
 
 def use_jm_session(session):
     global JM,jm_results
@@ -4706,7 +4714,7 @@ def use_jm_session(session):
     jm_results=empty_jm_results()
     # Another account may see other covers.
     forget_covers()
-    update_jm_menu()
+    update_login_button()
     if search_mode.get()=="jm":
         show_jm_results()
 
@@ -4886,20 +4894,13 @@ library_menu.add_command(label=tr("Task list…"),command=lambda:task_list.show(
 library_menu.add_separator()
 library_menu.add_command(label=tr("Show in folder"),command=lambda:open_folder(library))
 MENU_SWITCH,MENU_EXPORT,MENU_TRASH=0,1,2
-# JM: this session's login and the connection test. Downloads are in the task list (Library menu).
-jm_menu=tk.Menu(menubar,tearoff=False)
-jm_menu.add_command(label=tr("Log in to JMComic…"),command=log_in)
-jm_menu.add_command(label=tr("Test connection…"),command=test_connection)
-JM_LOGIN,JM_TEST=0,1
 if menus.OWN:
     # The system's menu bar cannot follow the appearance: a row of JMFolio's own stands in for it, with the same menus.
     menu_row=menus.MenuBar(root)
     menu_row.pack(fill="x")
     menu_row.add(tr("Library"),library_menu)
-    menu_row.add("JM",jm_menu)
 else:
     menubar.add_cascade(label=tr("Library"),menu=library_menu)
-    menubar.add_cascade(label="JM",menu=jm_menu)
     root.configure(menu=menubar)
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
 # The name is set in Comic Sans MS where the system has it, as Windows and macOS do, else in the serif it had.
@@ -4912,25 +4913,29 @@ recognize_button.pack(side="right",padx=3)
 import_button=ttk.Button(header,text=tr("Import files…"),command=choose)
 import_button.pack(side="right",padx=3)
 import_buttons=[import_button,recognize_button]
+# JMComic's login, for this session, and the test of the connection to it, left of the two ways to add comics.
+connection_button=ttk.Button(header,text=tr("Test JMComic connection…"),command=test_connection)
+connection_button.pack(side="right",padx=(3,14))
+login_button=ttk.Button(header,text=tr("Log in to JMComic…"),command=log_in)
+login_button.pack(side="right",padx=3)
 query=tk.StringVar(); status=tk.StringVar(); details=tk.StringVar()
 search=ttk.Frame(root,padding=(14,0)); search.pack(fill="x")
 # Two tabs above the search box say where it searches. My library filters the catalog while you type and
-# never goes online; JMComic online searches on Enter or with the button. The current tab is bold and underlined.
+# never goes online; Explore JMComic searches on Enter or with the button. The current tab is bold and underlined.
 tabs=ttk.Frame(search); tabs.pack(fill="x",pady=(0,4))
+# Large enough to be seen as the two places to look in, not as a caption of the box.
 tab_font=tkfont.nametofont("TkDefaultFont").copy()
-tab_font.configure(size=tab_font.cget("size")+1)
+tab_font.configure(size=tab_font.cget("size")+5)
 current_tab_font=tab_font.copy()
 current_tab_font.configure(weight="bold",underline=True)
 style.layout("Tab.TRadiobutton",[("Radiobutton.padding",{"sticky":"nswe","children":[("Radiobutton.label",{"sticky":"nswe"})]})])
-style.configure("Tab.TRadiobutton",font=tab_font,padding=(0,2,16,2),foreground=theme.color("muted"))
+style.configure("Tab.TRadiobutton",font=tab_font,padding=(0,4,32,6),foreground=theme.color("muted"))
 style.map("Tab.TRadiobutton",font=[("selected",current_tab_font)],
           foreground=[("selected",theme.color("strong")),("active",theme.color("strong"))])
 search_mode=tk.StringVar(value="library")
-for value,label in (("library",tr("My library")),("jm",tr("JMComic online"))):
+for value,label in (("library",tr("My library")),("jm",tr("Explore JMComic"))):
     ttk.Radiobutton(tabs,text=label,value=value,variable=search_mode,command=set_search_mode,
                     style="Tab.TRadiobutton",cursor="hand2").pack(side="left")
-search_label=ttk.Label(tabs,text=tr("Title, author, tag or JM number · filters as you type"),foreground=theme.color("muted"))
-search_label.pack(side="left",padx=(4,0))
 search_row=ttk.Frame(search); search_row.pack(fill="x")
 # What is on the right is packed first so the search box takes only the remaining width.
 multi_select=tk.BooleanVar(value=False)
@@ -4972,6 +4977,7 @@ sort_box.bind("<<ComboboxSelected>>",choose_sort)
 search_button=ttk.Button(search_row,text=tr("Search JMComic"),command=run_jm_search)
 search_box=ttk.Entry(search_row,textvariable=query)
 search_box.pack(side="left",fill="x",expand=True)
+dialogs.set_placeholder(search_box,query,tr("Title, author, tag or JM number · filters as you type"))
 search_box.bind("<Return>",run_jm_search)
 root.bind(f"<{MOD}-v>", paste_screenshot)
 def paste_into_search(event):
@@ -4981,7 +4987,7 @@ def paste_into_search(event):
 
 search_box.bind(f"<{MOD}-v>", paste_into_search)
 body=ttk.Frame(root,padding=14); body.pack(fill="both",expand=True)
-side=ttk.Frame(body,width=240,padding=8); side.pack(side="right",fill="y"); side.pack_propagate(False)
+side=ttk.Frame(body,width=theme.px(SIDE_WIDTH),padding=8); side.pack(side="right",fill="y"); side.pack_propagate(False)
 # The side shows the buttons of one library comic, of several, or of a JM search result (one of three panels),
 # and below them the cover and the details, which scroll when they do not fit.
 single_panel=ttk.Frame(side)
@@ -4995,13 +5001,13 @@ review_button=ttk.Button(single_panel,command=review_ocr)
 # For a comic without a readable ZIP: Download to library and Import ZIP…; while it downloads, its progress.
 download_box=ttk.Frame(single_panel)
 download_text=tk.StringVar()
-WrapLabel(download_box,220,textvariable=download_text,justify="left").pack(anchor="w",pady=(0,2))
+WrapLabel(download_box,theme.px(SIDE_WIDTH-20),textvariable=download_text,justify="left").pack(anchor="w",pady=(0,2))
 download_actions=ttk.Frame(download_box); download_actions.pack(fill="x")
 download_choices=[ttk.Button(download_actions) for _ in range(5)]
 single_panel.pack(fill="x")
 multi_panel=ttk.Frame(side)
 multi_text=tk.StringVar()
-WrapLabel(multi_panel,220,textvariable=multi_text,justify="left").pack(anchor="w",pady=(0,8))
+WrapLabel(multi_panel,theme.px(SIDE_WIDTH-20),textvariable=multi_text,justify="left").pack(anchor="w",pady=(0,8))
 # Each batch action takes the selection of the moment it is clicked.
 multi_download=ttk.Button(multi_panel,command=lambda:download_selected())
 multi_download.pack(fill="x",pady=2)
@@ -5015,7 +5021,7 @@ result_panel=ttk.Frame(side)
 result_actions=ttk.Frame(result_panel); result_actions.pack(fill="x")
 result_choices=[ttk.Button(result_actions) for _ in range(5)]
 result_state=tk.StringVar(); result_details=tk.StringVar()
-WrapLabel(result_panel,220,textvariable=result_state,justify="left").pack(anchor="w",pady=(6,0))
+WrapLabel(result_panel,theme.px(SIDE_WIDTH-20),textvariable=result_state,justify="left").pack(anchor="w",pady=(6,0))
 # Read-only text: it can be selected and copied, and the wheel scrolls it. details and result_details keep
 # the same words for whoever reads them back.
 info_frame=ttk.Frame(side); info_frame.pack(fill="both",expand=True,pady=(10,0))
@@ -5147,13 +5153,15 @@ style.configure("Empty.TLabel",background=theme.color("window"),foreground=theme
 empty_label=WrapLabel(body,440,style="Empty.TLabel",anchor="center",justify="center",padding=12)
 jm_hint=ttk.Button(body)
 # Placed before the list, so a short window shrinks the list and keeps the footer.
-footer=ttk.Frame(root); footer.pack(side="bottom",fill="x",before=body)
-status_label=ttk.Label(footer,textvariable=status,padding=8)
-status_label.pack(side="left")
+footer=ttk.Frame(root,padding=(6,10)); footer.pack(side="bottom",fill="x",before=body)
+# What JMFolio is doing or has just done, in larger letters than the rest: it is the only place that says so.
+# It is packed after what is on the right (see below), so that a long status is cut short, not they.
+status_font=tkfont.nametofont("TkDefaultFont").copy()
+status_font.configure(size=round(status_font.cget("size")*1.5))
+status_label=ttk.Label(footer,textvariable=status,padding=8,font=status_font)
 # How many tasks run, wait or failed; a click opens the task list.
 task_summary=tk.StringVar()
-task_label=ttk.Label(footer,textvariable=task_summary,foreground=theme.color("accent"),cursor="hand2")
-task_label.pack(side="left",padx=(0,8))
+task_label=ttk.Label(footer,textvariable=task_summary,foreground=theme.color("accent"),cursor="hand2",font=status_font)
 task_label.bind("<Button-1>",lambda _:task_list.show(front=True))
 # Updates come from the signed list on the releases page (see updater.py). A newer version downloads
 # in the background and installs when JMFolio restarts; copies that cannot update themselves open the page.
@@ -5333,6 +5341,8 @@ def follow_system(event):
     if event.widget is root and theme_setting=="system":
         theme.apply(root,theme.resolve("system",root))
 root.bind("<FocusIn>",follow_system,add="+")
+status_label.pack(side="left")
+task_label.pack(side="left",padx=(0,8))
 # Hover hints say why a button cannot be used right now, or how to use it.
 def busy_reason():
     if import_running:

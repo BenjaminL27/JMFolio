@@ -88,6 +88,34 @@ def fill(pieces, font, width):
     return lines
 
 
+def set_placeholder(entry, variable, text):
+    """Gray words in an empty entry that say what to type there; they go once something is typed.
+
+    Tk 8.7 and later have them built in. Before that, a label lies over the entry while variable, the
+    entry's text, is empty."""
+    try:
+        entry.configure(placeholder=text, placeholderforeground=theme.color("muted"))
+        return
+    except tk.TclError:
+        pass
+    label = getattr(entry, "placeholder_label", None)
+    if label is None:
+        label = entry.placeholder_label = ttk.Label(entry, foreground=theme.color("muted"), background=theme.color("window"), cursor="xterm")
+        label.bind("<Button-1>", lambda _: entry.focus_set())
+
+        def show(*_):
+            if not entry.winfo_exists():
+                return
+            if variable.get():
+                label.place_forget()
+            else:
+                label.place(x=6, rely=0.5, anchor="w")
+
+        variable.trace_add("write", show)
+        show()
+    label.configure(text=text)
+
+
 class WrapLabel(ttk.Label):
     """A label for text that may be Chinese: it wraps at wraplength between characters, not only at spaces.
 
