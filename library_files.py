@@ -57,6 +57,25 @@ def pack_pages(pages, target):
     return target
 
 
+# A date as catalogs, listings and JMComic write it: a year, a month and a day with something between them.
+DAY = re.compile(r"(?<!\d)(\d{4})\D{1,3}(\d{1,2})\D{1,3}(\d{1,2})(?!\d)")
+
+
+def day(text):
+    """The date in text as YYYY-MM-DD, or "" when it has none: 2024-3-5, 2024/03/05 and 2024年3月5日 are one day."""
+    found = DAY.search(str(text or ""))
+    if not found:
+        return ""
+    year, month, date = (int(part) for part in found.groups())
+    return f"{year:04d}-{month:02d}-{date:02d}" if 1 <= month <= 12 and 1 <= date <= 31 else ""
+
+
+def comic_day(meta):
+    """The comic's own date, which "Date updated" sorts by: the day its listing says it was updated, else
+    the day it was listed, as YYYY-MM-DD; "" when the details give neither."""
+    return day(meta.get("Updated")) or day(meta.get("Listed"))
+
+
 def file_name(stored):
     """The file name in a path saved in the catalog; earlier Windows versions saved backslashes."""
     return PurePosixPath(stored.replace("\\", "/")).name

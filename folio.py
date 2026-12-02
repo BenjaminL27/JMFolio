@@ -17,9 +17,9 @@ from i18n import LANGUAGES, field_for_header, field_name, set_language, system_l
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            install_note, library_file, open_catalog, read_pointer, read_settings,
                            remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_settings)
-from library_files import (SCREENSHOT, TRASH, clear_deleted, current_cover, delete_item, edition_label, edition_path,
-                           free_path, move_to_comic, pack_pages, rename_edition, replace_edition, restore, trash_comic,
-                           trash_file, trash_items)
+from library_files import (SCREENSHOT, TRASH, clear_deleted, comic_day, current_cover, delete_item, edition_label,
+                           edition_path, free_path, move_to_comic, pack_pages, rename_edition, replace_edition, restore,
+                           trash_comic, trash_file, trash_items)
 from listing_ocr import clean_title, comparable, verify_listing_metadata
 import components
 import menus
@@ -1476,8 +1476,8 @@ def refresh(*_):
     q=query.get().strip().casefold()
     sort_data.clear(); tag_counts.clear()
     total=0
-    for key,m,rowid,added,updated,read_at,cover in db.execute(
-            "SELECT b.id,b.meta,b.rowid,b.added,b.updated,max(e.read_at),b.cover FROM books b "
+    for key,m,rowid,added,read_at,cover in db.execute(
+            "SELECT b.id,b.meta,b.rowid,b.added,max(e.read_at),b.cover FROM books b "
             "LEFT JOIN editions e ON b.id=e.id GROUP BY b.id ORDER BY b.id"):
         data=json.loads(m)
         total+=1
@@ -1487,8 +1487,8 @@ def refresh(*_):
         for name,spelling in tags.items():
             tag_counts.setdefault(name,[spelling,0])[1]+=1
         tree.insert("","end",iid=key,values=(key,data.get("Clean title") or key,data.get("Author",""),row_status(key)))
-        # The cards show the cover and the tags too.
-        sort_data[key]={"added":added,"updated":updated,"read":read_at,"rowid":rowid,"cover":cover,
+        # The cards show the cover and the tags too. "updated" is the comic's own date, not the library's.
+        sort_data[key]={"added":added,"updated":comic_day(data),"read":read_at,"rowid":rowid,"cover":cover,
                         "tags":"、".join(spelling for spelling in tags.values() if spelling)}
     keep=[key for key in old if tree.exists(key)]
     if keep: tree.selection_set(keep)
@@ -1597,9 +1597,10 @@ def detail(*_):
         text+=f"{label}\n{m[k]}"
     added,updated,read_at=db.execute("SELECT b.added,b.updated,max(e.read_at) FROM books b LEFT JOIN editions e ON b.id=e.id "
                                      "WHERE b.id=? GROUP BY b.id",(key,)).fetchone()
-    dates=[]
+    # The comic's own dates first, as its listing gives them: "Date updated" sorts by these. Then the library's.
+    dates=[tr("{field}: {new}",field=field_name(field),new=m[field]) for field in ("Listed","Updated") if m.get(field)]
     if added: dates.append(tr("Added on {date}",date=local_date(added)))
-    if updated: dates.append(tr("Updated on {date}",date=local_date(updated)))
+    if updated: dates.append(tr("Details last changed on {date}",date=local_date(updated)))
     if read_at: dates.append(tr("Last read on {date}",date=local_date(read_at)))
     details.set("\n\n".join(part for part in (text,"\n".join(dates)) if part))
     show_info(key,details.get(),cover,load_cover,links=links)
@@ -3860,7 +3861,9 @@ def open_reader(volume):
 
 # Column headings by column id.
 COLUMN_LABELS={"JM":"JM number","Title":"Title","Author":"Author","Status":"Status"}
-# Orders offered next to the search box; the three times come from the catalog, not the columns.
+# Orders offered next to the search box. The three dates are not columns: when the comic was added to the
+# library and last read come from the catalog, and "Date updated" is the comic's own date, the day its listing
+# was updated or else the day it was listed (see comic_day). Comics without the date stay at the end.
 SORTS={"added":"Date added","updated":"Date updated","read":"Last read","JM":"JM number","Title":"Title","Author":"Author"}
 TIME_SORTS=("added","updated","read")
 # The orders JMComic offers for a search, in the same box while its tab is shown. The site does the sorting,
@@ -5680,7 +5683,8 @@ hint(multi_button,tr("Tick several comics to act on them together: a click on a 
      lambda:tr("Results on JMComic are handled one at a time."))
 hint(view_box,tr("How the list looks: a table, a card to a row, or a grid of covers."))
 hint(sort_box,lambda:tr("The order of the results. JMComic does the sorting, so another order searches again.") if search_mode.get()=="jm" else
-     tr("The order of the list. Choosing the same order again turns it around."),
+     tr("The order of the list. Choosing the same order again turns it around. Date updated is the comic's own date on "
+        "JMComic: the day it was updated, or the day it was listed when that is not known."),
      lambda:tr("A search is running. Wait for it to finish."))
 for button,words in zip(tab_buttons,(tr("Your own comics. Typing in the box filters them, and nothing goes online."),
                                      tr("Rankings and searches on JMComic. This tab goes online."))):

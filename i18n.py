@@ -163,7 +163,7 @@ ZH = {
     "Date updated": "更新时间",
     "Last read": "最近阅读",
     "Added on {date}": "添加于 {date}",
-    "Updated on {date}": "更新于 {date}",
+    "Details last changed on {date}": "信息修改于 {date}",
     "Last read on {date}": "上次阅读 {date}",
     "Read": "阅读",
     "Continue · page {page}": "继续阅读 · 第 {page} 页",
@@ -748,8 +748,9 @@ ZH = {
         "到 JM 搜索搜索框里的内容。输入完整的车牌号就直接查这一部。",
     "How the list looks: a table, a card to a row, or a grid of covers.":
         "列表的样子：表格、一行一张的卡片，或多列的封面。",
-    "The order of the list. Choosing the same order again turns it around.":
-        "列表的顺序。再选一次同样的顺序就反过来。",
+    "The order of the list. Choosing the same order again turns it around. Date updated is the comic's own date on "
+    "JMComic: the day it was updated, or the day it was listed when that is not known.":
+        "列表的顺序。再选一次同样的顺序就反过来。「更新时间」按作品在 JM 上的更新日期排，不知道更新日期的按上架日期。",
     "The order of the results. JMComic does the sorting, so another order searches again.":
         "结果的顺序。排序由 JM 完成，所以换一种会重新搜索。",
     "Tick several comics to act on them together: a click on a comic ticks or unticks it. Without it, hold {key} and click, or hold Shift and click to select a range.":

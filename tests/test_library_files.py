@@ -12,6 +12,21 @@ from library_store import open_catalog
 A, B = "a" * 64, "b" * 64
 
 
+class ComicDateTests(unittest.TestCase):
+    def test_a_date_is_read_however_it_is_written(self):
+        for text, expected in (("2024-03-05", "2024-03-05"), ("2024/3/5", "2024-03-05"), ("2024年3月5日", "2024-03-05"),
+                               (" 更新日期 : 2024-12-31 ", "2024-12-31"), ("2024.1.9 12:30", "2024-01-09"), ("", ""), (None, ""),
+                               ("0", ""), ("last week", ""), ("2024-13-05", ""), ("123456789", "")):
+            with self.subTest(text=text):
+                self.assertEqual(files.day(text), expected)
+
+    def test_a_comic_sorts_by_its_update_and_else_by_its_listing(self):
+        self.assertEqual(files.comic_day({"Listed": "2023-05-06", "Updated": "2024/1/2"}), "2024-01-02")
+        self.assertEqual(files.comic_day({"Listed": "2023-05-06"}), "2023-05-06")
+        self.assertEqual(files.comic_day({"Listed": "2023-05-06", "Updated": "soon"}), "2023-05-06")
+        self.assertEqual(files.comic_day({"Clean title": "No dates"}), "")
+
+
 class Library:
     """A temporary library with a catalog."""
 
