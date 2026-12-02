@@ -17,7 +17,7 @@ from i18n import LANGUAGES, field_for_header, field_name, set_language, system_l
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            install_note, library_file, open_catalog, read_pointer, read_settings,
                            remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_settings)
-from library_files import (SCREENSHOT, TRASH, clear_deleted, comic_day, current_cover, delete_item, edition_label,
+from library_files import (SCREENSHOT, TRASH, clear_deleted, comic_day, current_cover, day, delete_item, edition_label,
                            edition_path, free_path, move_to_comic, pack_pages, rename_edition, replace_edition, restore,
                            trash_comic, trash_file, trash_items)
 from listing_ocr import clean_title, comparable, verify_listing_metadata
@@ -2195,13 +2195,16 @@ def catalog_fields(details, pages=None):
     return fields
 
 def fill_details(saved, fields):
-    """saved with its empty fields filled from fields; what the user entered stays."""
+    """saved with its empty fields filled from fields; what the user entered stays. The day the comic was
+    updated is the exception: a later day than the saved one is the newer truth."""
     merged=dict(saved)
     for field,value in fields.items():
         if field!="Tag coverage" and not merged.get(field):
             merged[field]=value
             if field=="Tags" and "Tag coverage" in fields:
                 merged["Tag coverage"]=fields["Tag coverage"]
+    if day(fields.get("Updated"))>day(merged.get("Updated")):
+        merged["Updated"]=fields["Updated"]
     return merged
 
 def jm_message(error):
@@ -2283,12 +2286,13 @@ def forget_readable():
     """For file changes the catalog does not see."""
     availability["changes"]=None
 
+def result_of(key):
+    """What the JM results on screen say about key, or {}."""
+    return next((item for item in jm_results["items"] if "JM"+item["number"]==key),{})
+
 def comic_title(key):
     """The title to show for key: the library's, else the one in the JM results on screen."""
-    title=book(key).get("Clean title") or ""
-    if not title:
-        title=next((item["title"] for item in jm_results["items"] if "JM"+item["number"]==key),"")
-    return title
+    return book(key).get("Clean title") or result_of(key).get("title","")
 
 class Tasks:
     """Work that takes long and may fail, one task for each comic: downloads and checks of details, one of
@@ -2320,8 +2324,10 @@ class Tasks:
             # One row for each comic: a new try replaces the old result.
             self.rows.pop(old["id"],None)
         self.last+=1
+        # updated: the day the comic was updated, which only the list it was found in says (see finish_download).
         task={"id":self.last,"kind":kind,"key":key,"title":comic_title(key),"state":"waiting","report":None,"since":0.0,
-              "error":None,"pages":0,"left":None,"control":None,"source":None,"changes":[],"why":None,"screenshots only":False}
+              "error":None,"pages":0,"left":None,"control":None,"source":None,"changes":[],"why":None,"screenshots only":False,
+              "updated":result_of(key).get("updated","")}
         self.rows[task["id"]]=self.newest[(kind,key)]=task
         return task
 
@@ -2509,9 +2515,10 @@ class Tasks:
                 raise jm_source.Cancelled()
             if "error" in result:
                 raise result["error"]
-            # The comic is saved with its details only now, after every page arrived.
-            apply_import(result["zip"],result["prepared"],confirmed=key,
-                         details=catalog_fields(result["details"],result["pages"]))
+            # The comic is saved with its details only now, after every page arrived. JMComic's details of one
+            # comic do not say when it was updated; the list it was chosen from did.
+            details={**result["details"],"updated":result["details"].get("updated") or task["updated"]}
+            apply_import(result["zip"],result["prepared"],confirmed=key,details=catalog_fields(details,result["pages"]))
             task["state"]="done"
             self.summary["added"].append(key)
         except jm_source.Cancelled:
@@ -4802,15 +4809,17 @@ def show_result_detail(number):
     lines=[f"{key}\n{item.get('title','')}"]
     if found is None:
         # What the search itself gave shows at once; the rest follows once the result stayed selected.
-        if item.get("author"):
-            lines.append(f"{field_name('Author')}\n{item['author']}")
+        for field,value in (("Author",item.get("author")),("Updated",item.get("updated"))):
+            if value:
+                lines.append(f"{field_name(field)}\n{value}")
         lines.append(tr("Loading details…"))
     elif "error" in found:
         lines.append(found["error"])
     else:
         for label,value in ((field_name("Author"),"、".join(found["authors"])),(field_name("Tags"),"、".join(found["tags"])),
                             (field_name("Work / series"),"、".join(found["works"])),(field_name("Pages"),str(found["pages"] or "")),
-                            (tr("Chapters"),str(found["chapters"])),(field_name("Listed"),found["published"])):
+                            (tr("Chapters"),str(found["chapters"])),(field_name("Listed"),found["published"]),
+                            (field_name("Updated"),found.get("updated") or item.get("updated",""))):
             if value:
                 lines.append(f"{label}\n{value}")
         # Rounded figures, as the site gives them.

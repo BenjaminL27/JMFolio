@@ -8,6 +8,7 @@ error kinds below into messages.
 Writes go only to the folder each download is given. jmcomic's logging is turned off, and it follows
 the system proxy settings.
 """
+from datetime import datetime
 from pathlib import Path
 import re
 import threading
@@ -147,6 +148,18 @@ def natural(name):
     return [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", name)]
 
 
+def day_of(stamp):
+    """The local date of a time the site gives as seconds since 1970, as YYYY-MM-DD; "" for anything else."""
+    try:
+        seconds = int(stamp)
+        if seconds > 100_000_000_000:
+            # Milliseconds.
+            seconds //= 1000
+        return datetime.fromtimestamp(seconds).strftime("%Y-%m-%d") if seconds > 0 else ""
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
 def describe(album):
     """The details of a jmcomic album as plain values."""
     return {
@@ -253,10 +266,12 @@ class Source:
             raise translate(error) from error
 
     def search(self, text, page=1, order="latest"):
-        """Results as [{"number", "title", "author", "category"}] and the total count.
+        """Results as [{"number", "title", "author", "category", "updated"}] and the total count.
 
         order is one of ORDERS. The site does the sorting, so another order is another search; the
-        results themselves carry no likes, views or dates.
+        results themselves carry no likes or views. "updated" is the day the comic was last updated, as
+        YYYY-MM-DD, or "" when the site does not say: a list is the only place where it does, the details
+        of one comic (describe) have the day it was listed alone.
         """
         try:
             client = self.client()
@@ -286,7 +301,8 @@ class Source:
             category = info.get("category") or {}
             results.append({"number": str(number), "title": str(info.get("name") or "").strip(),
                             "author": str(info.get("author") or "").strip(),
-                            "category": str(category.get("title", "")) if isinstance(category, dict) else ""})
+                            "category": str(category.get("title", "")) if isinstance(category, dict) else "",
+                            "updated": day_of(info.get("update_at"))})
         return results, int(found.total or 0)
 
     def open_comic(self, number):

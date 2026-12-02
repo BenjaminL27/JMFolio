@@ -66,7 +66,7 @@ class Client:
         self.calls.append(("search", search_query, page, order_by))
 
         class Page:
-            content = [("123", {"name": " Title ", "author": "A", "category": {"title": "doujin"}})]
+            content = [("123", {"name": " Title ", "author": "A", "category": {"title": "doujin"}, "update_at": 1717243200})]
             total = 41
         return Page()
 
@@ -149,7 +149,8 @@ class JmSourceTests(unittest.TestCase):
     def test_the_sites_own_lists_are_its_most_viewed_and_its_newest(self):
         client = Client([1])
         source = source_with(client)
-        self.assertEqual(source.browse("day"), ([{"number": "456", "title": "Listed", "author": "B", "category": "single"}], 2000))
+        self.assertEqual(source.browse("day"), ([{"number": "456", "title": "Listed", "author": "B", "category": "single",
+                                                  "updated": ""}], 2000))
         for kind in ("week", "month", "latest", "unknown"):
             source.browse(kind, 3)
         self.assertEqual([call[1:] for call in client.calls],
@@ -158,12 +159,20 @@ class JmSourceTests(unittest.TestCase):
     def test_a_search_asks_the_site_for_the_order(self):
         client = Client([1])
         source = source_with(client)
-        self.assertEqual(source.search("words"), ([{"number": "123", "title": "Title", "author": "A", "category": "doujin"}], 41))
+        # 1717243200 is noon on 2024-06-01, universal time: the same day in every time zone but the farthest.
+        self.assertEqual(source.search("words"), ([{"number": "123", "title": "Title", "author": "A", "category": "doujin",
+                                                    "updated": "2024-06-01"}], 41))
         for order in jm_source.ORDERS + ("unknown",):
             source.search("words", 2, order)
         self.assertEqual([call[1:] for call in client.calls],
                          [("words", 1, "mr"), ("words", 2, "mr"), ("words", 2, "tf"), ("words", 2, "mv"), ("words", 2, "mp"),
                           ("words", 2, "mr")])
+
+    def test_the_time_a_list_gives_becomes_a_day(self):
+        for stamp, day in ((1717243200, "2024-06-01"), ("1717243200", "2024-06-01"), (1717243200000, "2024-06-01"),
+                           (0, ""), (None, ""), ("", ""), ("soon", ""), (-5, ""), (10 ** 30, "")):
+            with self.subTest(stamp=stamp):
+                self.assertEqual(jm_source.day_of(stamp), day)
 
     def test_the_interface_has_a_version(self):
         self.assertIsInstance(jm_source.INTERFACE, int)
