@@ -416,15 +416,15 @@ class CardView:
         table = self.table
         if self.single():
             table.selection_set(row)
-        elif on_box or event.state & self.adding:
-            # The box, or Control: this card alone changes.
-            table.selection_toggle(row)
-        elif event.state & 0x0001 and self.anchor in self.place:
+        elif event.state & 0x0001 and self.anchor in self.place and not on_box:
             # Shift: everything from the card clicked before to this one.
             first, last = sorted((self.place[self.anchor], self.place[row]))
             table.selection_set(self.rows[first:last + 1])
             table.focus(row)
             return
+        elif on_box or self.boxes() or event.state & self.adding:
+            # A box, any card while the boxes show, or Control: this card alone changes.
+            table.selection_toggle(row)
         else:
             table.selection_set(row)
         table.focus(row)

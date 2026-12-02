@@ -125,7 +125,6 @@ ZH = {
     "Importing. Try again when it finishes.": "正在导入，完成后再试。",
     "Opening the other window. Please wait.": "正在打开新窗口，请稍候。",
     "Select a comic first": "先选中一部作品",
-    "No ZIP for this comic yet": "还没有这部作品的 ZIP",
     "Copy a listing screenshot first. You can also press {shortcut} in the main window.":
         "先复制作品页截图，也可以在主窗口按 {shortcut}。",
     "Shortcut: F11. Press Esc to leave full screen.": "快捷键 F11，按 Esc 退出全屏。",
@@ -545,13 +544,13 @@ ZH = {
     "The ZIP at {path} has different contents. Move it aside before restoring.":
         "{path} 里的 ZIP 内容不同。请先移走该文件，再还原。",
     # Reading
-    "No ZIP yet": "还没有 ZIP",
-    "There is no ZIP for this comic yet. Click Download to library on the right to download it from JMComic. "
-    "If you already have its ZIP, drag it into the window or click Import ZIP….":
-        "这部作品还没有 ZIP。点右侧的「下载到书库」可以直接从 JM 下载。已经有 ZIP 的话，把它拖进窗口，或点「导入 ZIP…」。",
-    "There is no ZIP for this comic yet. Click Download to library on the right to download it from JMComic. "
-    "If you already have its ZIP, click Import ZIP….":
-        "这部作品还没有 ZIP。点右侧的「下载到书库」可以直接从 JM 下载。已经有 ZIP 的话，点「导入 ZIP…」添加。",
+    "Not saved on this computer": "还没有存到本地",
+    "This comic is not saved on this computer yet, so there is nothing to open.": "这部作品还没有存到本地，所以现在打不开。",
+    "• Download to library, on the right, downloads it from JMComic.\n"
+    "• Read online reads it from JMComic without downloading it.\n"
+    "• If you already have its ZIP, click Import ZIP…{drag}.":
+        "• 点右侧的「下载到书库」，从 JM 下载。\n• 点「在线阅读」，不下载直接看。\n• 已经有它的 ZIP 的话，点「导入 ZIP…」{drag}。",
+    ", or drag the ZIP into the window": "，或者把 ZIP 拖进窗口",
     "Still downloading": "还在下载",
     "{key} is still downloading. You can read it when the download has finished.": "{key} 还在下载，下载完成后就可以阅读。",
     "Choose edition": "选择版本",
@@ -614,8 +613,8 @@ ZH = {
     "Loading the cover…": "正在加载封面…",
     "Cover unavailable for now": "封面暂不可用",
     "Chapters": "章节",
-    "There is no ZIP for this comic yet.": "还没有这部作品的 ZIP。",
-    "The ZIP is missing from the library folder.": "书库文件夹里找不到这部作品的 ZIP。",
+    "This comic is not saved on this computer yet.": "这部作品还没有存到本地。",
+    "This comic's file is no longer in the library folder.": "这部作品的文件不在书库文件夹里了。",
     "Downloading…": "下载中…",
     "Waiting to download": "等待下载",
     "Download failed": "下载失败",

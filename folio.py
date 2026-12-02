@@ -419,15 +419,17 @@ class Checkboxes:
             self.table.selection_set(rows)
 
     def pressed(self, event):
+        """While the boxes show, a click anywhere on a row ticks or unticks that row alone. With Shift or
+        Control the table selects in its own way, a range or one more row; a box does not care about them."""
         if not self.shown() or self.table.identify_region(event.x, event.y) != "cell":
             return None
-        if self.table.column(self.table.identify_column(event.x), "id") != self.column:
-            return None
         row = self.table.identify_row(event.y)
-        if row:
-            self.table.selection_toggle(row)
-            self.table.focus(row)
-            self.table.focus_set()
+        on_box = self.table.column(self.table.identify_column(event.x), "id") == self.column
+        if not row or (not on_box and event.state & 0x0005):
+            return None
+        self.table.selection_toggle(row)
+        self.table.focus(row)
+        self.table.focus_set()
         return "break"
 def index_zip(file):
     with zipfile.ZipFile(file) as z:
@@ -3069,6 +3071,14 @@ def import_zip_for(key):
     if path:
         preview.add([path],key=key)
 
+def NOT_SAVED_HELP():
+    """What to do about a comic the library only has the details of."""
+    return (tr("This comic is not saved on this computer yet, so there is nothing to open.")+"\n\n"+
+            tr("• Download to library, on the right, downloads it from JMComic.\n"
+               "• Read online reads it from JMComic without downloading it.\n"
+               "• If you already have its ZIP, click Import ZIP…{drag}.",
+               drag=tr(", or drag the ZIP into the window") if DROPS else ""))
+
 def readable_editions(key):
     """Local ZIPs for the reader, most recently read first."""
     rows=db.execute("SELECT hash,path,pages,position FROM editions WHERE id=? ORDER BY read_at DESC,rowid DESC",(key,))
@@ -3083,11 +3093,8 @@ def read(key=None):
         if tasks.state(key) in ("running","waiting"):
             messagebox.showinfo(tr("Still downloading"),tr("{key} is still downloading. You can read it when the download has finished.",key=key),parent=root)
             return
-        # The details on the right offer both ways to get the ZIP.
-        messagebox.showinfo(tr("No ZIP yet"),tr("There is no ZIP for this comic yet. Click Download to library on the right to download it from JMComic. "
-                                                "If you already have its ZIP, drag it into the window or click Import ZIP….")
-                            if DROPS else tr("There is no ZIP for this comic yet. Click Download to library on the right to download it from JMComic. "
-                                             "If you already have its ZIP, click Import ZIP…."),parent=root)
+        # The details on the right offer the ways to get it, or to read it without getting it.
+        messagebox.showinfo(tr("Not saved on this computer"),NOT_SAVED_HELP(),parent=root)
         return
     idx=1
     if len(editions)>1:
@@ -3821,7 +3828,7 @@ jm_sort="latest"
 sort_data={}
 # The list as a table, as cards or as a grid of covers; the choice is kept in the library, for both tabs.
 VIEW_LABELS={"list":"List","cards":"Cards","tiles":"Large icons"}
-view_mode=read_settings(library).get("view") if read_settings(library).get("view") in VIEWS else "list"
+view_mode=read_settings(library).get("view") if read_settings(library).get("view") in VIEWS else "cards"
 
 def set_view(mode=None):
     """Show the list in the view chosen, or in mode, which is then kept in the library."""
@@ -4610,8 +4617,11 @@ def update_download_panel():
             choices.append((tr("Import ZIP…"),lambda:import_zip_for(key)))
         # Without the ZIP it can still be read, a page at a time from JMComic.
         choices.append((tr("Read online"),lambda:read_online(key[2:])))
-        download_text.set(task_text(key) or (tr("The ZIP is missing from the library folder.") if has_edition(key) else
-                                             tr("There is no ZIP for this comic yet.")))
+        doing=task_text(key)
+        download_text.set(doing or (tr("This comic's file is no longer in the library folder.") if has_edition(key) else
+                                    tr("This comic is not saved on this computer yet.")))
+        # That the file is not there is said in red; what a download is doing, in the usual color.
+        download_label.configure(foreground="" if doing else theme.color("error"))
         offer(download_actions,download_choices,choices)
         for button,(text,_) in zip(download_choices,choices):
             if text==tr("Import ZIP…"):
@@ -5001,7 +5011,8 @@ review_button=ttk.Button(single_panel,command=review_ocr)
 # For a comic without a readable ZIP: Download to library and Import ZIP…; while it downloads, its progress.
 download_box=ttk.Frame(single_panel)
 download_text=tk.StringVar()
-WrapLabel(download_box,theme.px(SIDE_WIDTH-20),textvariable=download_text,justify="left").pack(anchor="w",pady=(0,2))
+download_label=WrapLabel(download_box,theme.px(SIDE_WIDTH-20),textvariable=download_text,justify="left")
+download_label.pack(anchor="w",pady=(0,2))
 download_actions=ttk.Frame(download_box); download_actions.pack(fill="x")
 download_choices=[ttk.Button(download_actions) for _ in range(5)]
 single_panel.pack(fill="x")
@@ -5356,7 +5367,7 @@ def read_reason():
     reason=selection_reason()
     if reason or str(read_button["state"])!="disabled":
         return reason
-    return tr("The ZIP is missing from the library folder.") if has_edition(current()) else tr("No ZIP for this comic yet")
+    return tr("This comic's file is no longer in the library folder.") if has_edition(current()) else tr("This comic is not saved on this computer yet.")
 Tooltip(import_button,lambda:busy_reason() or (tr("You can also drag files into the window.") if DROPS else ""))
 Tooltip(recognize_button,lambda:busy_reason() or tr("Copy a listing screenshot first. You can also press {shortcut} in the main window.",
                                                     shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"))
