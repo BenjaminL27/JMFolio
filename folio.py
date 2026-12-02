@@ -1198,6 +1198,7 @@ class ImportPreview:
         frame=ttk.Frame(window,padding=12); frame.pack(fill="both",expand=True)
         columns=("check","file","result","number","status")
         self.table=ttk.Treeview(frame,columns=columns,show="headings",selectmode="browse")
+        dialogs.CellTips(self.table)
         for column,label,width in (("check","",34),("file",tr("File"),230),("result",tr("Recognized"),200),
                                    ("number",tr("JM number"),100),("status",tr("Status"),260)):
             self.table.heading(column,text=label)
@@ -2380,14 +2381,20 @@ class Tasks:
                 trash_window["fill"]()
             show_tasks()
 
-    def clear_finished(self):
-        """Take the rows of finished and canceled tasks off the list. The library is not touched."""
-        for task in list(self.rows.values()):
-            if task["state"] in ("done","cancelled"):
+    def remove(self,chosen):
+        """Take the rows of the tasks in chosen that are over off the list, the failed ones too. The library is
+        not touched. A task that waits or runs stays: it has to be canceled first."""
+        for task in chosen:
+            if task["state"] in RESULTS and task["id"] in self.rows:
                 del self.rows[task["id"]]
                 if self.newest.get((task["kind"],task["key"])) is task:
                     del self.newest[(task["kind"],task["key"])]
         show_tasks()
+
+    def clear_finished(self):
+        """Take the rows of finished and canceled tasks off the list. Failed ones stay until they are removed
+        themselves, so that one click does not lose what went wrong."""
+        self.remove([task for task in list(self.rows.values()) if task["state"] in ("done","cancelled")])
 
     def of(self,key,kind="download"):
         return self.newest.get((kind,key))
@@ -2687,6 +2694,9 @@ class Tasks:
         show_tasks()
 
 tasks=Tasks()
+# How a task ended, by its state: the word that starts its status wherever it is shown, and the role of the
+# color the word and the task's row in the task list have.
+RESULTS={"done":("Succeeded","success"),"cancelled":("Canceled","warning"),"failed":("Failed","error")}
 
 def failure_reason(error):
     """Why a download failed, in a few words, by what jm_source says about the error."""
@@ -2722,12 +2732,12 @@ def changed_fields(task):
     return tr("、").join(dict.fromkeys(field_name(field) for field,_,_ in task["changes"] if field!="Tag coverage"))
 
 def verify_status(task):
-    """What a check of details is doing or how it ended."""
+    """What a check of details is doing, or what came of it: task_status puts the word for how it ended in front."""
     state,why=task["state"],task["why"]
     if state=="running":
         return tr("Recognizing the screenshot…") if task["report"]["step"]=="screenshot" else tr("Getting the details from JMComic…")
     if state=="cancelled":
-        return tr("Canceled · the details are as they were")
+        return tr("The details are as they were")
     because=verify_reason(why) if why is not None else tr("Screenshots only")
     if state=="failed":
         error=task["error"]
@@ -2745,17 +2755,16 @@ def verify_status(task):
     return tr("{reason} · the screenshot gives nothing new",reason=because)+review
 
 def task_status(task):
-    """What a task is doing or how it ended, in one line. The same words go wherever the task is shown."""
+    """What a task is doing or how it ended, in one line. A task that is over starts with the word for how it
+    ended: Succeeded, Canceled or Failed (see RESULTS). The same words go wherever the task is shown."""
     state=task["state"]
-    if task["kind"]=="problem":
-        return tr("Done") if state=="done" else tr("{problem}: {reason}",problem=task["problem"],reason=task["error"])
     if state=="waiting":
         return tr("Waiting, number {position} in line",position=[each["id"] for each in tasks.waiting(task["kind"])].index(task["id"])+1)
     if state=="cancelling":
         return tr("Canceling…")
-    if task["kind"]=="verify":
-        return verify_status(task)
     if state=="running":
+        if task["kind"]=="verify":
+            return verify_status(task)
         report=task["report"]
         if report["step"]=="details":
             return tr("Reading the comic's details…")
@@ -2766,15 +2775,23 @@ def task_status(task):
         if report["total"]:
             return tr("Downloaded {pages} of {total} pages",pages=report["pages"],total=report["total"])
         return tr("Downloaded {pages} pages",pages=report["pages"])
-    if state=="done":
-        return tr("Added to the library")
-    if state=="failed":
-        return tr("Download failed: {error}",error=failure_reason(task["error"]))
-    if task["left"] is not None:
-        return tr("Canceled · temporary files are still in {path}",path=task["left"])
-    if task["pages"]:
-        return tr("Canceled · removed the {pages} downloaded pages",pages=task["pages"])
-    return tr("Canceled")
+    # Over. What follows the word says what that means for the comic or the file.
+    if task["kind"]=="problem":
+        words="" if state=="done" else tr("{problem}: {reason}",problem=task["problem"],reason=task["error"])
+    elif task["kind"]=="verify":
+        words=verify_status(task)
+    elif state=="done":
+        words=tr("Added to the library")
+    elif state=="failed":
+        words=failure_reason(task["error"])
+    elif task["left"] is not None:
+        words=tr("Temporary files are still in {path}",path=task["left"])
+    elif task["pages"]:
+        words=tr("Removed the {pages} downloaded pages",pages=task["pages"])
+    else:
+        words=""
+    word=tr(RESULTS[state][0])
+    return f"{word} · {words}" if words else word
 
 def task_detail(task):
     """task_status with what it means for the comic, for the details beside the list."""
@@ -2874,9 +2891,18 @@ class TaskList:
 
     def __init__(self):
         self.window=None
+        theme.listeners.append(self.colors)
 
     def open(self):
         return self.window is not None and self.window.winfo_exists()
+
+    def colors(self):
+        """The colors of how tasks ended, for the rows and for the word below the list, in the appearance in use."""
+        if not self.open():
+            return
+        for role in ("success","warning","error"):
+            self.table.tag_configure(role,foreground=theme.color(role))
+            self.detail.tag_configure(role,foreground=theme.color(role),font=self.result_font)
 
     def build(self):
         window=self.window=tk.Toplevel(root)
@@ -2912,6 +2938,9 @@ class TaskList:
         self.empty=ttk.Label(frame,text=tr("No tasks yet."),style="Empty.TLabel",padding=12)
         table.bind("<<TreeviewSelect>>",self.selected,add="+")
         table.bind("<Double-1>",self.go)
+        table.bind("<Delete>",lambda _:self.remove_selected())
+        # A status is often longer than its column: all of it shows while the pointer rests on it.
+        dialogs.CellTips(table)
         self.paused=tk.StringVar(master=window)
         ttk.Button(self.banner,text=tr("Try again"),command=tasks.retry_failed).pack(side="right")
         # For checks that wait: go on without JMComic.
@@ -2930,15 +2959,21 @@ class TaskList:
                             font="TkDefaultFont",background=style.lookup("TFrame","background"),takefocus=False,state="disabled")
         self.detail.pack(fill="x")
         self.detail.bind("<Button-1>",lambda _:self.detail.focus_set(),add="+")
+        self.result_font=tkfont.nametofont("TkDefaultFont").copy()
+        self.result_font.configure(weight="bold")
         self.choices=ttk.Frame(detail); self.choices.pack(fill="x",pady=(4,0))
         self.choice_buttons=[ttk.Button(self.choices) for _ in range(3)]
         self.cancel_button=ttk.Button(actions,text=tr("Cancel selected"),command=self.cancel_selected)
         self.cancel_button.pack(side="left")
         self.retry_button=ttk.Button(actions,text=tr("Retry selected"),command=self.retry_selected)
         self.retry_button.pack(side="left",padx=6)
+        # Any task that is over can leave the list, also one that failed.
+        self.remove_button=ttk.Button(actions,text=tr("Remove selected"),command=self.remove_selected)
+        self.remove_button.pack(side="left",padx=(0,6))
         self.clear_button=ttk.Button(actions,text=tr("Clear finished"),command=tasks.clear_finished)
         hint(self.cancel_button,why=lambda:tr("Tick a task that is running or waiting first."))
         hint(self.retry_button,why=lambda:tr("Tick a task that failed or was canceled first."))
+        hint(self.remove_button,why=lambda:tr("Tick a task that is over first: one that finished, failed or was canceled."))
         hint(self.clear_button,why=lambda:tr("No task has finished or been canceled yet."))
         for button in self.choice_buttons:
             hint(button,why=waiting_reason)
@@ -2946,6 +2981,7 @@ class TaskList:
         ttk.Button(actions,text=tr("Close"),command=self.close).pack(side="right")
         window.bind("<Escape>",lambda _:self.close())
         self.shown_detail=None
+        self.colors()
 
     def close(self):
         if self.open():
@@ -3002,12 +3038,17 @@ class TaskList:
         added=False
         for row,task in zip(rows,wanted):
             values=(task_operation(task),task_item(task),task_status(task))
+            # A task that is over has the color of how it ended; a ticked row has the colors of the selection.
+            mark=(RESULTS[task["state"]][1],) if task["state"] in RESULTS else ()
             if not table.exists(row):
-                table.insert("","end",iid=row,values=values)
+                table.insert("","end",iid=row,values=values,tags=mark)
                 added=True
-            elif tuple(table.item(row,"values"))[:3]!=values:
+                continue
+            if tuple(table.item(row,"values"))[:3]!=values:
                 for column,value in zip(("operation","item","status"),values):
                     table.set(row,column,value)
+            if tuple(table.item(row,"tags"))!=mark:
+                table.item(row,tags=mark)
         if list(table.get_children())!=rows:
             table.set_children("",*rows)
         if added:
@@ -3057,6 +3098,10 @@ class TaskList:
             self.detail.configure(state="normal")
             self.detail.delete("1.0","end")
             self.detail.insert("end",text)
+            if len(chosen)==1 and chosen[0]["state"] in RESULTS:
+                # The second line is the status: its first word says how the task ended, in its color.
+                word,role=RESULTS[chosen[0]["state"]]
+                self.detail.tag_add(role,"2.0",f"2.{len(tr(word))}")
             self.detail.configure(state="disabled")
         offer(self.choices,self.choice_buttons,choices,across=True)
         for button,(label,_) in zip(self.choice_buttons,choices):
@@ -3065,6 +3110,7 @@ class TaskList:
         self.cancel_button.configure(state="normal" if any(task["state"] in ("waiting","running") for task in chosen) else "disabled")
         self.retry_button.configure(state="normal" if any(self.can_retry(task) for task in chosen)
                                     and not (switch_pending or tasks.stopping) else "disabled")
+        self.remove_button.configure(state="normal" if any(task["state"] in RESULTS for task in chosen) else "disabled")
         self.clear_button.configure(state="normal" if any(task["state"] in ("done","cancelled") for task in tasks.rows.values())
                                     else "disabled")
 
@@ -3081,6 +3127,10 @@ class TaskList:
         for task in self.chosen():
             if self.can_retry(task):
                 tasks.retry(task)
+
+    def remove_selected(self):
+        """Take the ticked tasks that are over off the list."""
+        tasks.remove(self.chosen())
 
     def go(self,event):
         """A double click on a task goes to its comic in the main list."""
@@ -5233,6 +5283,7 @@ def button_help(text):
         tr("Only unfinished and failed"): tr("Hide the tasks that finished or were canceled."),
         tr("Cancel selected"): tr("Stop the ticked tasks that are running or waiting."),
         tr("Retry selected"): tr("Start the ticked tasks that failed or were canceled again."),
+        tr("Remove selected"): tr("Take the ticked tasks that are over off this list, also the ones that failed. Nothing in the library changes."),
         tr("Clear finished"): tr("Take finished and canceled tasks off this list. Nothing in the library changes."),
         tr("Close"): tr("Close this window."),
         tr("Cancel"): tr("Close this window and change nothing."),

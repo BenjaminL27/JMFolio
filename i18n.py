@@ -367,7 +367,7 @@ ZH = {
     "Verify selected details ({count})": "校验所选信息（{count}）",
     "Getting the details from JMComic…": "正在从 JM 获取信息…",
     "Recognizing the screenshot…": "正在识别截图…",
-    "Canceled · the details are as they were": "已取消，信息没有变化",
+    "The details are as they were": "信息没有变化",
     "Updated from JMComic: {fields}": "按 JM 更新：{fields}",
     "No changes · the details match JMComic": "没有变化，信息已和 JM 一致",
     "{reason} · updated from the screenshot: {fields}": "{reason}，按截图更新：{fields}",
@@ -449,7 +449,9 @@ ZH = {
     "Retry selected": "重试所选",
     "Clear finished": "清除已结束的",
     "Download": "下载",
-    "Done": "已完成",
+    "Succeeded": "成功",
+    "Failed": "失败",
+    "Remove selected": "移除所选",
     "{problem}: {reason}": "{problem}：{reason}",
     "Details: {error}": "详细信息：{error}",
     "{count} tasks selected": "选中了 {count} 个任务",
@@ -644,7 +646,6 @@ ZH = {
     "Downloading…": "下载中…",
     "Waiting to download": "等待下载",
     "Download failed": "下载失败",
-    "Download failed: {error}": "下载失败：{error}",
     "Waiting, number {position} in line": "等待中，第 {position} 位",
     "Canceling…": "正在取消…",
     "Reading the comic's details…": "正在获取作品信息…",
@@ -653,8 +654,8 @@ ZH = {
     "Downloaded {pages} pages": "已下载 {pages} 页",
     "Packing the pages…": "正在打包…",
     "Added to the library": "已入库",
-    "Canceled · removed the {pages} downloaded pages": "已取消，已清理下载的 {pages} 页",
-    "Canceled · temporary files are still in {path}": "已取消，但临时文件没能清理，还在 {path}",
+    "Removed the {pages} downloaded pages": "已清理下载的 {pages} 页",
+    "Temporary files are still in {path}": "临时文件没能清理，还在 {path}",
     ". Nothing was added to the library; downloading again starts from the beginning.": "，本次未入库。重新下载将从头开始。",
     "The comic does not exist, or only logged-in accounts can see it": "作品不存在，或需要登录才能看到",
     "The comic does not exist, or this account cannot see it": "作品不存在或当前账号不可见",
@@ -835,6 +836,10 @@ ZH = {
         "请先勾选一个正在进行或等待中的任务。",
     "Tick a task that failed or was canceled first.":
         "请先勾选一个失败或已取消的任务。",
+    "Tick a task that is over first: one that finished, failed or was canceled.":
+        "请先勾选一个已结束的任务：已完成、失败或已取消的。",
+    "Take the ticked tasks that are over off this list, also the ones that failed. Nothing in the library changes.":
+        "把勾选的已结束任务从列表里移除，失败的也可以移除。书库不受影响。",
     "No task has finished or been canceled yet.":
         "还没有已完成或已取消的任务。",
     "Close this window.":

@@ -201,7 +201,11 @@ class Tooltip:
         tk.Label(self.window, text=wrap(text, tkfont.nametofont("TkDefaultFont"), theme.px(360)), justify="left", wraplength=theme.px(360),
                  background=theme.color("tooltip"), foreground=theme.color("strong"),
                  relief="solid", borderwidth=1, padx=6, pady=3).pack()
-        self.window.wm_geometry(f"+{self.widget.winfo_rootx() + 8}+{self.widget.winfo_rooty() + self.widget.winfo_height() + 4}")
+        self.window.wm_geometry("+%d+%d" % self.place())
+
+    def place(self):
+        """Where the hint goes on the screen: just under the widget."""
+        return self.widget.winfo_rootx() + 8, self.widget.winfo_rooty() + self.widget.winfo_height() + 4
 
     def hide(self, _=None):
         if self.job is not None:
@@ -210,6 +214,52 @@ class Tooltip:
         if self.window is not None:
             self.window.destroy()
             self.window = None
+
+
+class CellTips(Tooltip):
+    """For a table: while the pointer rests on a cell that is too narrow for its text, all of the text shows
+    next to the pointer."""
+
+    def __init__(self, table, delay=450):
+        super().__init__(table, self.cut, delay)
+        self.cell, self.point = None, (0, 0)
+        table.bind("<Motion>", self.moved, add="+")
+        table.bind("<Leave>", self.left, add="+")
+        table.bind("<MouseWheel>", self.left, add="+")
+
+    def moved(self, event):
+        table = self.widget
+        self.point = (event.x_root, event.y_root)
+        cell = ((table.identify_row(event.y), table.identify_column(event.x))
+                if table.identify_region(event.x, event.y) == "cell" else None)
+        if cell != self.cell:
+            # Another cell: its text shows once the pointer has rested on it.
+            self.cell = cell
+            if cell:
+                self.schedule()
+            else:
+                self.hide()
+
+    def left(self, _=None):
+        self.cell = None
+        self.hide()
+
+    def cut(self):
+        """The text of the cell under the pointer when its column is too narrow for it, else ""."""
+        table = self.widget
+        if not self.cell or not table.exists(self.cell[0]):
+            return ""
+        row, column = self.cell
+        text = str(table.item(row, "text") if column == "#0" else table.set(row, column))
+        named = str(ttk.Style(table).lookup(str(table.cget("style")) or "Treeview", "font") or "TkDefaultFont")
+        try:
+            font = tkfont.nametofont(named)
+        except tk.TclError:
+            font = tkfont.Font(table, font=named)
+        return text if font.measure(text) > int(table.column(column, "width")) - theme.px(12) else ""
+
+    def place(self):
+        return self.point[0] + 12, self.point[1] + 18
 
 
 class Hint(Tooltip):
