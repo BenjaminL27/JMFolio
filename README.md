@@ -78,7 +78,7 @@ JMFolio 将漫画和设置保存在书库里，更新文件放在程序文件夹
 - **语言**：在窗口右下角的「语言」里选择「中文」或「English」，窗口会重新打开。选择保存在书库里。
 - **外观**：在窗口右下角的「外观」里选择「跟随系统」「浅色」或「深色」，马上生效，不用重开窗口，选择保存在书库里。默认是「跟随系统」：Windows 和 macOS 用系统的深浅色设置，系统改了以后，回到 JMFolio 的窗口时跟着变；Linux 上是浅色。主窗口、阅读器、各个对话框、菜单和下拉列表都跟着变，Windows 和 macOS 的标题栏也是。消息框和选文件的窗口由系统绘制，跟随系统自己的设置。
 
-JMFolio 只在你进入「探索 JMComic」（取榜单，以及卡片和大图标视图里看得见的封面）、用 JM 搜索（包括选中结果时取它的详情和封面）、在线阅读、下载、校验和更新书库、登录或恢复保存的登录、测试连接或检查软件更新时联网，其他功能都在本机完成。
+每次启动时，JMFolio 会在后台连接 JM 目录。此时点击「在线阅读」，连接成功后会接着打开所选作品。连接失败会弹窗提示，本地书库仍可使用。JMFolio 也会在你进入「探索 JMComic」（取榜单，以及卡片和大图标视图里看得见的封面）、用 JM 搜索（包括选中结果时取它的详情和封面）、在线阅读、下载、校验和更新书库、登录或恢复保存的登录、测试连接或检查软件更新时联网，其他功能都在本机完成。
 
 ## 更新
 
@@ -184,7 +184,7 @@ JMFolio keeps your comics and settings in the library and stages software update
 - **Language**: choose 中文 or English next to **Language** at the bottom right; the window reopens in that language. The choice is saved in the library.
 - **Appearance**: choose **Follow system**, **Light** or **Dark** next to **Appearance** at the bottom right. It changes at once, without reopening the window, and is saved in the library. **Follow system**, the default, uses the light or dark setting of Windows or macOS and takes a changed setting when you come back to JMFolio's window; on Linux it is light. The main window, the reader, the dialogs, the menus and the drop-down lists all follow, and so does the title bar on Windows and macOS. Message boxes and file choosers are drawn by the system and follow its own setting.
 
-JMFolio goes online only when you open **Explore JMComic** (for its list, and the covers in view in the card and large icon views), search JMComic (which includes the details and the cover of a result you select), read online, download, verify or update comics, log in or restore a saved login, test the connection, or check for software updates; everything else works on your computer.
+JMFolio connects to the JMComic catalog in the background at startup. If you choose **Read online** during the check, the selected comic opens once the connection succeeds. A failed check shows a warning and you can keep using your local library. JMFolio also goes online when you open **Explore JMComic** (for its list, and the covers in view in the card and large icon views), search JMComic (which includes the details and the cover of a result you select), read online, download, verify or update comics, log in or restore a saved login, test the connection, or check for software updates. Everything else works on your computer.
 
 ### Updating
 

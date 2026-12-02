@@ -192,6 +192,15 @@ class JmSourceTests(unittest.TestCase):
                          [("words", 1, "mr"), ("words", 2, "mr"), ("words", 2, "tf"), ("words", 2, "mv"), ("words", 2, "mp"),
                           ("words", 2, "mr")])
 
+    def test_catalog_check_uses_the_latest_list_and_rejects_empty_results(self):
+        client = Client([1])
+        source = source_with(client)
+        self.assertEqual(source.test_catalog(), 2000)
+        self.assertEqual(client.calls, [("list", 1, "a", "0", "mr")])
+        with patch.object(source, "browse", return_value=([], 0)):
+            with self.assertRaises(jm_source.Unreachable):
+                source.test_catalog()
+
     def test_the_time_a_list_gives_becomes_a_day(self):
         for stamp, day in ((1717243200, "2024-06-01"), ("1717243200", "2024-06-01"), (1717243200000, "2024-06-01"),
                            (0, ""), (None, ""), ("", ""), ("soon", ""), (-5, ""), (10 ** 30, "")):

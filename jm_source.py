@@ -424,8 +424,8 @@ class Source:
         self.user = None
 
     def test_catalog(self):
-        """Read one page of public search results for a tag nearly every comic has; returns the total."""
-        results, total = self.search("中文", 1)
+        """Read the public list that Explore opens first, using this session's shared client."""
+        results, total = self.browse("latest")
         if not results:
             raise Unreachable("The catalog answered with no results.")
         return total

@@ -744,6 +744,10 @@ ZH = {
     "JM features need the jmcomic package, which could not be loaded: {reason}": "JM 功能需要 jmcomic 组件，但它没能加载：{reason}",
     "Test connection…": "测试连接…",
     "Test JMComic connection…": "测试 JM 连接…",
+    "Connecting to JMComic…": "正在连接 JMComic…",
+    "Could not connect to JMComic": "无法连接至 JMComic",
+    "You can keep using your local library. To try again, choose Read online.":
+        "你可以继续使用本地书库。要重试，请点击「在线阅读」。",
     "Test connection": "测试连接",
     "Test this comic's connection": "测试本书连接",
     "Catalog service": "目录服务",

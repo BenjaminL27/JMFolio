@@ -40,7 +40,7 @@ import updater
 from tags import NONE as NO_TAGS, split_tags, tag_key, tag_spans
 
 # The JM interface, from the newest working component in the program folder or the copy built in.
-# Nothing goes online until the user searches in JM mode, downloads, logs in or tests the connection.
+# The startup check and online reading use the same JM session.
 jm_source, jm_component = components.load()
 JM = jm_source.Source()
 from openpyxl import load_workbook, Workbook
@@ -2398,6 +2398,9 @@ def jm_message(error):
 # component is used only while none of them runs.
 jm_pool=ThreadPoolExecutor(max_workers=2)
 jm_futures=set()
+# Books requested while their session is connecting, in click order.
+pending_jm_reads = {}
+
 def jm_call(function,*args):
     future=jm_pool.submit(function,*args)
     jm_futures.add(future)
@@ -2408,7 +2411,7 @@ def jm_idle():
         if future.done():
             jm_futures.discard(future)
     # A comic being read online keeps fetching pages with the component it was opened with.
-    return not tasks.workers and not jm_futures and not online_volumes
+    return not tasks.workers and not jm_futures and not pending_jm_reads and not online_volumes
 
 # A JM component downloaded by the update check, as (its entry in the update list, its folder).
 component_update={"pending":None,"waiting":False}
@@ -3815,6 +3818,14 @@ def read_online(number):
         return
     if number in online_opening or switch_pending:
         return
+    if connection["probed_session"] is not JM:
+        if JM not in pending_jm_reads:
+            check_jm_connection(at_startup=False)
+        waiting = pending_jm_reads[JM]
+        if number not in waiting:
+            waiting.append(number)
+            say(tr("Connecting to JMComic…"))
+        return
     key="JM"+number
     online_opening.add(number)
     say(tr("Opening {key} to read online…",key=key))
@@ -3836,6 +3847,8 @@ def read_online(number):
         try:
             reading,lengths=future.result()
         except Exception as error:
+            if session is JM and isinstance(error,jm_source.Unreachable):
+                connection["probed_session"] = None
             say(tr("Could not open {key} to read online",key=key),"failed")
             if isinstance(error,jm_source.NotFound) and not JM.user:
                 # It may be a comic that only accounts may see.
@@ -5048,7 +5061,7 @@ def run_jm_search(event=None,more=False,again=False):
 def load_results(work,page,done=None):
     """Run work, which gives (results, total, details), in the background and add what it gives to the list.
     done() runs after results arrived."""
-    results=jm_results
+    results, session = jm_results, JM
     jm_results["busy"]=True
     show_jm_results()
     future=jm_call(work)
@@ -5067,6 +5080,8 @@ def load_results(work,page,done=None):
             # A comic only accounts may see: the empty list offers to log in and search again.
             jm_results["login"]=isinstance(error,jm_source.NotFound) and not JM.user
         else:
+            if session is JM:
+                connection["probed_session"] = session
             known={item["number"] for item in jm_results["items"]}
             jm_results["items"]+=[item for item in items if item["number"] not in known]
             jm_results.update(total=total,page=page)
@@ -5573,7 +5588,49 @@ def log_in(then=None):
     except tk.TclError:
         pass
 
-connection={"catalog":"","pages":"","time":""}
+connection = {"catalog": "", "pages": "", "time": "", "probed_session": None}
+
+def check_jm_connection(*, at_startup):
+    """Check the reader's JM session off the UI thread. Resume any books requested meanwhile."""
+    session = JM
+    pending_jm_reads[session] = []
+    problem = None
+
+    def probe():
+        nonlocal problem
+        try:
+            session.test_catalog()
+        except Exception as error:
+            problem = error
+
+    # A slow connection must not keep the application running after the user closes it.
+    worker = threading.Thread(target=probe, daemon=True)
+    worker.start()
+
+    def finish():
+        if worker.is_alive():
+            root.after(100, finish)
+            return
+        waiting = pending_jm_reads.pop(session)
+        if switch_pending or tasks.stopping:
+            return
+        if session is JM:
+            # Explore or a manual connection test may already have reached JM during the probe.
+            reachable = problem is None or connection["probed_session"] is session
+            connection["time"] = datetime.datetime.now().strftime("%H:%M:%S")
+            connection["catalog"] = tr("The catalog is reachable") if reachable else jm_message(problem)
+            if not reachable and at_startup:
+                title = tr("Could not connect to JMComic")
+                advice = tr("You can keep using your local library. To try again, choose Read online.")
+                say(title, "failed", notice=False)
+                messagebox.showwarning(title, f"{connection['catalog']}\n\n{advice}", parent=root)
+                return
+            connection["probed_session"] = session
+        # An explicit retry can still open a specific comic if only the catalog endpoint is down.
+        for number in waiting:
+            read_online(number)
+    root.after(100, finish)
+
 def test_connection():
     """Test the catalog service, and with one comic selected the pages of that comic, separately."""
     selection=tree.selection()
@@ -5596,15 +5653,16 @@ def test_connection():
         catalog.set(tr("Testing…"))
         pages.set(tr("Testing…") if key else tr("Not tested · select one comic to test its images"))
         folder=Path(tempfile.mkdtemp(prefix="jm-test-",dir=temp_dir))
+        session = JM
         def work():
             out={}
             try:
-                out["catalog"]=JM.test_catalog()
+                out["catalog"] = session.test_catalog()
             except Exception as error:
                 out["catalog error"]=error
             if key:
                 try:
-                    out["pages"]=JM.test_images(key[2:],folder)
+                    out["pages"] = session.test_images(key[2:], folder)
                 except Exception as error:
                     out["pages error"]=error
             return out
@@ -5615,6 +5673,8 @@ def test_connection():
                 return
             shutil.rmtree(folder,ignore_errors=True)
             out=future.result()
+            if session is JM and "catalog" in out:
+                connection["probed_session"] = session
             connection["catalog"]=tr("The catalog is reachable") if "catalog" in out else jm_message(out["catalog error"])
             if key:
                 connection["pages"]=(tr("Images of {key} can be loaded",key=key) if "pages" in out
@@ -6438,6 +6498,8 @@ accept_drops(root)
 set_view()
 query.trace_add("write",refresh); query.trace_add("write",update_search_button); refresh()
 update_login_button()
+if not (SELF_TEST or SELF_TEST_CHILD or SWITCH_CHILD):
+    check_jm_connection(at_startup=True)
 if JM.user and not (SELF_TEST or SELF_TEST_CHILD):
     root.after_idle(lambda session=JM:check_saved_login(session))
 if AFTER_UPDATE:
