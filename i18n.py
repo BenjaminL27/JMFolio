@@ -185,7 +185,7 @@ ZH = {
     "Read": "阅读",
     "Continue · page {page}": "继续阅读 · 第 {page} 页",
     "Edit details…": "编辑信息…",
-    "Verify details": "校验信息",
+    "Verify and update details": "校验、更新信息",
     "Manage files…": "管理文件…",
     "Review recognition ({count})": "核对识别结果（{count}）",
     "Title": "标题",
@@ -362,15 +362,23 @@ ZH = {
     "Use as cover": "用作封面",
     "No cover": "不要封面",
     "Could not recover the ZIP replacement in {path}.": "无法恢复 {path} 中的 ZIP 替换操作。",
-    # Verify details
-    "Verify the details of the {count} selected comics?\n\nTheir titles, authors, tags, covers and other details "
-    "are replaced with what JMComic has; a comic JMComic does not give is updated from its saved screenshot. "
-    "Notes and reading progress stay as they are.":
-        "校验所选 {count} 部作品的信息？\n\n它们的标题、作者、标签、封面等信息会替换成 JM 上的；JM 取不到的作品按保存的截图更新。"
-        "笔记和阅读进度不变。",
+    # Verify and update details
+    "Check library for updates": "检查书库更新",
+    "Check all {count} comics in this library?": "检查当前书库的全部 {count} 部作品？",
+    "Check the {count} selected comics?": "校验所选的 {count} 部作品？",
+    "JM details and matching ZIPs will be updated. Old ZIPs go to Recently Deleted. Notes and reading progress are kept.":
+        "将更新作品资料和匹配的 JM 版本。替换的 ZIP 会移入「最近删除」，笔记和阅读进度保留。",
+    "Checking library · {done} of {total} finished": "正在检查书库 · 已完成 {done}/{total} 部",
+    "Library check · {total} comics · {updated} updated · {current} current · {partial} to review · "
+    "{failed} failed · {cancelled} canceled":
+        "书库检查 · 共 {total} 部 · 已更新 {updated} · 已是最新 {current} · 待核对 {partial} · 失败 {failed} · 已取消 {cancelled}",
+    "A library check is already running. See the task list for its progress.": "正在检查书库，进度见任务列表。",
+    "Add a comic to this library first.": "请先向当前书库添加作品。",
+    "Check every comic in this library, including those hidden by filters. Progress is in the task list.":
+        "检查当前书库的全部作品，包括筛选隐藏的条目。进度见任务列表。",
     "Verifying the details of {count} comics · see the task list": "正在校验 {count} 部作品的信息，进度见任务列表",
     "Verifying the details of {key} · see the task list": "正在校验 {key} 的信息，进度见任务列表",
-    "Verify selected details ({count})": "校验所选信息（{count}）",
+    "Verify and update selected details ({count})": "校验、更新所选信息（{count}）",
     "Getting the details from JMComic…": "正在从 JM 获取信息…",
     "Recognizing the screenshot…": "正在识别截图…",
     "The details are as they were": "信息没有变化",
@@ -794,8 +802,8 @@ ZH = {
         "把 ZIP 放回去，或用「导入 ZIP…」重新导入；阅读进度会保留。",
     "Change this comic's title, author, tags and other details yourself.":
         "手动修改这部作品的标题、作者、标签等信息。",
-    "Bring this comic's details up to date: from JMComic by its JM number, or from its saved screenshot when JMComic cannot be reached.":
-        "把这部作品的信息更新到最准确：先按车牌号向 JM 取，JM 取不到时用保存的截图。",
+    "Check this comic's details and local ZIPs against JMComic. Its saved screenshot can supply missing details.":
+        "按 JM 核对作品资料和本地 ZIP。JM 取不到时，可用保存的截图核对资料。",
     "This comic's ZIPs, cover and screenshots: rename, move, replace or remove them.":
         "这部作品的 ZIP、封面和截图：改名、移动、替换或移除。",
     "Take this out of the library. It can be put back from Library → Recently Deleted.":
@@ -824,8 +832,8 @@ ZH = {
         "先登录 JM 账号，然后重新开始这一项。",
     "Download every selected comic that has no file yet. Those that can be read or are downloading are skipped.":
         "下载选中的作品里还没有文件的那些。已经能读的和正在下载的会跳过。",
-    "Bring the details of every selected comic up to date, one after another.":
-        "逐部更新选中作品的信息。",
+    "Check the details and ZIPs of each selected comic, one after another.":
+        "逐部核对所选作品的资料和 ZIP。",
     "Write the selected comics to an Excel workbook, with their covers.":
         "把选中的作品导出到 Excel 工作簿，带封面。",
     "Leave JMComic and show your own comics again.":
