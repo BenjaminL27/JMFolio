@@ -210,6 +210,46 @@ class Tooltip:
             self.window = None
 
 
+class Hint(Tooltip):
+    """What a button does, shown while the pointer rests on it. While the button is disabled the hint also says
+    why, and a click on it says so in a dialog, since a click that does nothing leaves one guessing.
+
+    what and why are texts or functions that give them; why says what to do about it too. A disabled
+    button without a why gets a general sentence in the dialog.
+    """
+
+    def __init__(self, widget, what, why=None):
+        self.what, self.why = what, why
+        super().__init__(widget, self.words)
+        widget.bind("<ButtonPress-1>", self.pressed, add="+")
+
+    def disabled(self):
+        try:
+            return self.widget.instate(["disabled"])
+        except (AttributeError, tk.TclError):
+            return False
+
+    @staticmethod
+    def text_of(value):
+        return (value() if callable(value) else value) or ""
+
+    def reason(self):
+        return self.text_of(self.why) if self.disabled() else ""
+
+    def words(self):
+        return "\n\n".join(part for part in (self.text_of(self.what), self.reason()) if part)
+
+    def pressed(self, _=None):
+        if not self.disabled():
+            return
+        try:
+            title = str(self.widget.cget("text")).rstrip("….").strip()
+        except tk.TclError:
+            title = ""
+        messagebox.showinfo(title or tr("Not available now"), self.reason() or tr("This cannot be used right now."),
+                            parent=self.widget.winfo_toplevel())
+
+
 def size_text(count):
     """A number of bytes in the unit that fits it."""
     for unit in ("KB", "MB", "GB", "TB"):
@@ -307,12 +347,17 @@ def choose_first_library(parent, default=None):
         result.append(folder)
         dialog.destroy()
 
-    ttk.Button(row, text=tr("Change…"), command=change).pack(side="right", anchor="n")
+    change_button = ttk.Button(row, text=tr("Change…"), command=change)
+    change_button.pack(side="right", anchor="n")
+    Hint(change_button, tr("Choose another folder for the library, or the folder of a library you already have."))
     buttons = ttk.Frame(frame)
     buttons.pack(anchor="e")
-    ttk.Button(buttons, text=tr("Quit"), command=dialog.destroy).pack(side="right")
+    quit_button = ttk.Button(buttons, text=tr("Quit"), command=dialog.destroy)
+    quit_button.pack(side="right")
+    Hint(quit_button, tr("Close JMFolio without choosing a location."))
     use_button = ttk.Button(buttons, command=use)
     use_button.pack(side="right", padx=(0, 6))
+    Hint(use_button, tr("Keep the library in this folder and open JMFolio."))
     show()
     dialog.bind("<Return>", use)
     dialog.bind("<Escape>", lambda _: dialog.destroy())
@@ -374,8 +419,12 @@ def _ask(parent, title, prompt, initial, convert):
 
     buttons = ttk.Frame(frame)
     buttons.pack(anchor="e")
-    ttk.Button(buttons, text=tr("Cancel"), command=dialog.destroy).pack(side="right")
-    ttk.Button(buttons, text=tr("OK"), command=accept).pack(side="right", padx=(0, 6))
+    cancel_button = ttk.Button(buttons, text=tr("Cancel"), command=dialog.destroy)
+    cancel_button.pack(side="right")
+    Hint(cancel_button, tr("Close this window and change nothing."))
+    accept_button = ttk.Button(buttons, text=tr("OK"), command=accept)
+    accept_button.pack(side="right", padx=(0, 6))
+    Hint(accept_button, tr("Use what you entered."))
     for key in ("<Return>", "<KP_Enter>"):
         dialog.bind(key, accept)
     dialog.bind("<Escape>", lambda _: dialog.destroy())

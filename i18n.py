@@ -112,8 +112,6 @@ ZH = {
     "JM number or keywords · press Enter to search online": "车牌号或关键字 · 按回车联网搜索",
     "Search JMComic": "搜索 JM",
     "Multi-select": "多选",
-    "Tick several comics to act on them together. You can also hold {key} and click, "
-    "or hold Shift and click to select a range.": "勾选多部作品一起操作。也可以按住 {key} 点选、按住 Shift 连选。",
     "JM number": "车牌号",
     "Select a comic to see its details": "选中一部作品查看信息",
     "Your library is empty. Drag ZIPs, an Excel catalog or listing screenshots here, or click Import files….":
@@ -125,9 +123,6 @@ ZH = {
     "Importing. Try again when it finishes.": "正在导入，完成后再试。",
     "Opening the other window. Please wait.": "正在打开新窗口，请稍候。",
     "Select a comic first": "先选中一部作品",
-    "Copy a listing screenshot first. You can also press {shortcut} in the main window.":
-        "先复制作品页截图，也可以在主窗口按 {shortcut}。",
-    "Shortcut: F11. Press Esc to leave full screen.": "快捷键 F11，按 Esc 退出全屏。",
     # The first start
     "Choose a location": "选择存放位置",
     "JMFolio keeps your comics, covers, reading progress and settings together in one folder, called the library.":
@@ -697,6 +692,223 @@ ZH = {
     "JM component: {version} (built in)": "JM 组件：{version}（内置）",
     "Could not update the JM component: {error}": "无法更新 JM 组件：{error}",
     "The JM component could not be installed: {error}": "无法安装 JM 组件：{error}",
+    # What buttons do, and why they cannot be used
+    "Not available now":
+        "现在不能用",
+    "This cannot be used right now.":
+        "这个按钮现在不能用。",
+    "JMFolio is finishing its downloads or opening another window. Try again in a moment.":
+        "JMFolio 正在结束下载或打开另一个窗口，请稍后再试。",
+    "A check is running.":
+        "正在检查，请稍等。",
+    "A search is running. Wait for it to finish.":
+        "正在搜索，请等它结束。",
+    "Type a JM number or keywords in the box first.":
+        "请先在搜索框里输入车牌号或关键字。",
+    "Every selected comic can already be read, or is downloading or waiting.":
+        "选中的作品都已经可以阅读，或者已在下载或等待中。",
+    "Results on JMComic are handled one at a time.":
+        "JM 上的结果一次只能处理一部。",
+    "Add ZIPs, an Excel catalog or listing screenshots to the library. The originals stay where they are.":
+        "把 ZIP、Excel 目录或作品页截图加入书库。原件留在原处。",
+    "Read a comic's details from a listing screenshot. Copy the screenshot first; you can also press {shortcut} in the main window.":
+        "从作品页截图里识别作品信息。先复制截图；也可以在主窗口按 {shortcut}。",
+    "Log in for the comics only accounts may see. The login lasts until JMFolio closes, and nothing is saved.":
+        "登录后可以看到只有账号才能看的作品。登录只保留到 JMFolio 关闭，不保存账号和密码。",
+    "Log out. The comics only accounts may see are hidden again.":
+        "退出登录。只有账号才能看的作品会重新隐藏。",
+    "Check whether JMComic's catalog and its pictures can be reached from this computer.":
+        "测试这台电脑能不能连上 JM 的目录和图片。",
+    "Check whether JMComic can be reached from this computer.":
+        "测试这台电脑能不能连上 JM。",
+    "Your own comics. Typing in the box filters them, and nothing goes online.":
+        "你自己的作品。在搜索框里输入就筛选，不联网。",
+    "Rankings and searches on JMComic. This tab goes online.":
+        "JM 上的排行和搜索。这一页会联网。",
+    "Search JMComic for what is in the box. A whole JM number looks up that one comic.":
+        "到 JM 搜索搜索框里的内容。输入完整的车牌号就直接查这一部。",
+    "How the list looks: a table, a card to a row, or a grid of covers.":
+        "列表的样子：表格、一行一张的卡片，或多列的封面。",
+    "The order of the list. Choosing the same order again turns it around.":
+        "列表的顺序。再选一次同样的顺序就反过来。",
+    "The order of the results. JMComic does the sorting, so another order searches again.":
+        "结果的顺序。排序由 JM 完成，所以换一种会重新搜索。",
+    "Tick several comics to act on them together: a click on a comic ticks or unticks it. Without it, hold {key} and click, or hold Shift and click to select a range.":
+        "勾选多部作品一起操作：点一部作品就勾选或取消它。不开这个开关时，按住 {key} 点选，或按住 Shift 连选。",
+    "Open the reader on this comic, at the page you stopped at.":
+        "打开阅读器，从上次读到的那一页继续。",
+    "Open the reader on this comic.":
+        "打开阅读器读这部作品。",
+    "Put the ZIP back, or import it again with Import ZIP…; the reading position is kept.":
+        "把 ZIP 放回去，或用「导入 ZIP…」重新导入；阅读进度会保留。",
+    "Change this comic's title, author, tags and other details yourself.":
+        "手动修改这部作品的标题、作者、标签等信息。",
+    "Bring this comic's details up to date: from JMComic by its JM number, or from its saved screenshot when JMComic cannot be reached.":
+        "把这部作品的信息更新到最准确：先按车牌号向 JM 取，JM 取不到时用保存的截图。",
+    "This comic's ZIPs, cover and screenshots: rename, move, replace or remove them.":
+        "这部作品的 ZIP、封面和截图：改名、移动、替换或移除。",
+    "Take this out of the library. It can be put back from Library → Recently Deleted.":
+        "把它移出书库。之后可以在「书库 → 最近删除」里还原。",
+    "Take the selected comics out of the library. They can be put back from Library → Recently Deleted.":
+        "把选中的作品移出书库。之后可以在「书库 → 最近删除」里还原。",
+    "Go through what was recognized from the screenshot where it differs from the saved details.":
+        "逐项核对截图识别结果和已保存信息不一致的地方。",
+    "Download this comic from JMComic and keep it in the library.":
+        "从 JM 下载这部作品，保存在书库里。",
+    "Download this comic from JMComic and add it to the library.":
+        "从 JM 下载这部作品并加入书库。",
+    "Choose this comic's ZIP on this computer; it is copied into the library.":
+        "在这台电脑上选这部作品的 ZIP，它会被复制进书库。",
+    "Read this comic from JMComic now, without downloading it. Nothing is added to the library.":
+        "不下载，直接从 JM 读这部作品。书库里不增加任何东西。",
+    "Go to this comic in your library.":
+        "到书库里查看这部作品。",
+    "Stop this download. The pages it has fetched are removed.":
+        "停止这次下载，已经下载的页面会被清理。",
+    "Stop checking this comic's details.":
+        "停止校验这部作品的信息。",
+    "Start this again.":
+        "重新开始这一项。",
+    "Log in to JMComic, then start this again.":
+        "先登录 JM 账号，然后重新开始这一项。",
+    "Download every selected comic that has no file yet. Those that can be read or are downloading are skipped.":
+        "下载选中的作品里还没有文件的那些。已经能读的和正在下载的会跳过。",
+    "Bring the details of every selected comic up to date, one after another.":
+        "逐部更新选中作品的信息。",
+    "Write the selected comics to an Excel workbook, with their covers.":
+        "把选中的作品导出到 Excel 工作簿，带封面。",
+    "Leave JMComic and show your own comics again.":
+        "离开 JM，回到你自己的书库。",
+    "Show the next page.":
+        "显示下一页结果。",
+    "Look for a newer JMFolio. It downloads in the background and installs when JMFolio next starts.":
+        "检查有没有新版本。新版本在后台下载，下次启动时安装。",
+    "The language of the interface. The window opens again in it.":
+        "界面的语言。更换后窗口会重新打开。",
+    "Light or dark colors, or whichever the system uses.":
+        "浅色或深色，或者跟随系统。",
+    "Open the task list.":
+        "打开任务列表。",
+    "Stop asking JMComic, and check the waiting comics from their saved screenshots.":
+        "不再向 JM 取信息，改用保存的截图校验还在等待的作品。",
+    "Hide the tasks that finished or were canceled.":
+        "不显示已完成和已取消的任务。",
+    "Stop the ticked tasks that are running or waiting.":
+        "停止勾选的、正在进行或等待中的任务。",
+    "Start the ticked tasks that failed or were canceled again.":
+        "重新开始勾选的、失败或已取消的任务。",
+    "Take finished and canceled tasks off this list. Nothing in the library changes.":
+        "把已完成和已取消的任务从列表里拿掉，书库不受影响。",
+    "Tick a task that is running or waiting first.":
+        "请先勾选一个正在进行或等待中的任务。",
+    "Tick a task that failed or was canceled first.":
+        "请先勾选一个失败或已取消的任务。",
+    "No task has finished or been canceled yet.":
+        "还没有已完成或已取消的任务。",
+    "Close this window.":
+        "关闭这个窗口。",
+    "Close this window and change nothing.":
+        "关闭这个窗口，不做任何改动。",
+    "Put the ticked items back where they were, with their details and reading position.":
+        "把勾选的项目放回原处，作品信息和阅读进度一起回来。",
+    "Delete the ticked items from the disk to free space. This cannot be undone.":
+        "把勾选的项目从磁盘上删除，腾出空间。无法还原。",
+    "Open the folder in the file manager.":
+        "在文件管理器里打开这个文件夹。",
+    "Give this edition a name, to choose it by when reading.":
+        "给这个版本起个名字，阅读时按名字选版本。",
+    "Move this file to another JM number.":
+        "把这个文件移到另一个车牌号下面。",
+    "Put another picture or ZIP in its place. An edition keeps its name and reading position.":
+        "换成另一张图片或另一个 ZIP。版本会保留名字和阅读进度。",
+    "Tick every file that can be imported.":
+        "勾选所有可以导入的文件。",
+    "Untick every file.":
+        "取消所有勾选。",
+    "Add more files to this list.":
+        "再往这个列表里添加文件。",
+    "Copy the ticked files into the library. The originals stay where they are.":
+        "把勾选的文件复制进书库。原件留在原处。",
+    "Tick at least one file that can be imported first, and wait for a running import to finish.":
+        "请先勾选至少一个可以导入的文件；有导入在进行时请等它结束。",
+    "Save what you changed and close this window.":
+        "保存修改并关闭这个窗口。",
+    "Go to the first page.":
+        "到第一页。",
+    "Go back one page.":
+        "上一页。",
+    "Go on one page.":
+        "下一页。",
+    "Go to the last page.":
+        "到最后一页。",
+    "This is the first page.":
+        "已经是第一页了。",
+    "This is the last page.":
+        "已经是最后一页了。",
+    "Show one page at a time.":
+        "一次显示一页。",
+    "Show the pages one under another and scroll through them.":
+        "把页面上下连在一起，滚动着看。",
+    "Make the page smaller.":
+        "缩小页面。",
+    "Make the page larger.":
+        "放大页面。",
+    "The page cannot get smaller than this.":
+        "已经是最小了。",
+    "The page cannot get larger than this.":
+        "已经是最大了。",
+    "Show the whole page in the window.":
+        "让整页刚好放进窗口。",
+    "Fill the screen with the reader. Shortcut: F11.":
+        "让阅读器占满屏幕。快捷键：F11。",
+    "Go back to a window. Shortcut: Esc or F11.":
+        "回到窗口。快捷键：Esc 或 F11。",
+    "This comic is being downloaded into your library.":
+        "这部作品正在下载到书库。",
+    "This comic is in your library now.":
+        "这部作品已经在书库里了。",
+    "Take out every chosen tag.":
+        "去掉所有已选的标签。",
+    "No tag is chosen.":
+        "还没有选标签。",
+    "Send the account name and the password to JMComic.":
+        "把账号和密码发给 JM 验证。",
+    "Run the test now.":
+        "现在开始测试。",
+    "Run the test now, with this comic's pictures.":
+        "现在开始测试，用这部作品的图片。",
+    "Close JMFolio, install the version that was downloaded and open it again.":
+        "关闭 JMFolio，安装已下载的新版本，再重新打开。",
+    "No newer version has been downloaded yet.":
+        "还没有下载好的新版本。",
+    "Look for a newer version now.":
+        "现在检查有没有新版本。",
+    "Open JMFolio's download page in the browser.":
+        "在浏览器里打开 JMFolio 的下载页。",
+    "Look for a newer version a few seconds after each start.":
+        "每次启动几秒后自动检查有没有新版本。",
+    "Leave the saved details as they are and drop what was recognized.":
+        "保留已保存的信息，丢弃这次识别的结果。",
+    "Close this window and decide another time.":
+        "先关闭这个窗口，以后再决定。",
+    "Save the ticked values in place of the saved ones.":
+        "用勾选的值替换已保存的值。",
+    "Tick to save this value.":
+        "勾选后保存这个值。",
+    "Make the marked part of the screenshot this comic's cover.":
+        "把截图里框出的部分作为这部作品的封面。",
+    "Leave the comic without a cover.":
+        "不设封面。",
+    "Leave the cover as it is.":
+        "封面保持不变。",
+    "Choose another folder for the library, or the folder of a library you already have.":
+        "换一个文件夹放书库，或者选一个已有的书库文件夹。",
+    "Close JMFolio without choosing a location.":
+        "不选位置，关闭 JMFolio。",
+    "Keep the library in this folder and open JMFolio.":
+        "把书库放在这个文件夹里，并打开 JMFolio。",
+    "Use what you entered.":
+        "使用输入的内容。",
     # Dialogs
     "OK": "确定",
     "Cancel": "取消",

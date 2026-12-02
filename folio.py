@@ -1176,6 +1176,8 @@ class ImportPreview:
         self.close_button=ttk.Button(actions,text=tr("Cancel"),command=self.close)
         self.close_button.pack(side="right")
         self.import_button=ttk.Button(actions,command=self.import_selected)
+        hint(self.import_button,tr("Copy the ticked files into the library. The originals stay where they are."),
+             lambda:tr("Tick at least one file that can be imported first, and wait for a running import to finish."))
         self.import_button.pack(side="right",padx=6)
         self.update_buttons()
         accept_drops(window)
@@ -1790,10 +1792,10 @@ def recently_deleted():
 
     restore_button = ttk.Button(actions, text=tr("Restore"), command=put_back)
     restore_button.pack(side="left")
-    Tooltip(restore_button, lambda: "" if table.selection() else tr("Select what to restore first"))
+    hint(restore_button, why=lambda: tr("Select what to restore first"))
     delete_button = ttk.Button(actions, text=tr("Delete permanently…"), command=delete_for_good)
     delete_button.pack(side="left", padx=(6, 0))
-    Tooltip(delete_button, lambda: "" if table.selection() else tr("Select what to delete first"))
+    hint(delete_button, why=lambda: tr("Select what to delete first"))
     ttk.Button(actions, text=tr("Show in folder"), command=show).pack(side="left", padx=6)
 
     def close():
@@ -2136,7 +2138,7 @@ def manage_files():
                "show": ttk.Button(actions, text=tr("Show in folder"), command=show)}
     for action, button in buttons.items():
         button.pack(side="left", padx=(0, 6))
-        Tooltip(button, lambda action=action: reason(action))
+        hint(button, why=lambda action=action: reason(action))
     ttk.Button(actions, text=tr("Close"), command=close).pack(side="right")
     table.bind("<<TreeviewSelect>>", update)
     table.bind("<Delete>", lambda _: None if reason("trash") else discard())
@@ -2882,6 +2884,11 @@ class TaskList:
         self.retry_button=ttk.Button(actions,text=tr("Retry selected"),command=self.retry_selected)
         self.retry_button.pack(side="left",padx=6)
         self.clear_button=ttk.Button(actions,text=tr("Clear finished"),command=tasks.clear_finished)
+        hint(self.cancel_button,why=lambda:tr("Tick a task that is running or waiting first."))
+        hint(self.retry_button,why=lambda:tr("Tick a task that failed or was canceled first."))
+        hint(self.clear_button,why=lambda:tr("No task has finished or been canceled yet."))
+        for button in self.choice_buttons:
+            hint(button,why=waiting_reason)
         self.clear_button.pack(side="left")
         ttk.Button(actions,text=tr("Close"),command=self.close).pack(side="right")
         window.bind("<Escape>",lambda _:self.close())
@@ -3744,6 +3751,10 @@ def open_reader(volume):
     following=ttk.Button(bar,text=tr("Next"),command=lambda:turn(1))
     # In continuous reading this goes to the top of the last page, so a long page is read from its start.
     last_button=ttk.Button(bar,text=tr("Last"),command=lambda:show(volume.total-1))
+    for button in (first_button,previous):
+        hint(button,why=lambda:tr("This is the first page."))
+    for button in (following,last_button):
+        hint(button,why=lambda:tr("This is the last page."))
     for widget in (first_button,previous,page_entry,total_label,following,last_button):
         widget.pack(side="left",padx=3)
     page_hint=ttk.Label(bar,style="ReaderHint.TLabel")
@@ -3763,10 +3774,11 @@ def open_reader(volume):
     zoom_label=ttk.Label(tools_bar,style="Reader.TLabel",text="100%",width=6,anchor="center")
     zoom_label.pack(side="left")
     larger=ttk.Button(tools_bar,style="Reader.TButton",text="+",width=3,command=lambda:zoom_step(1))
+    hint(smaller,why=lambda:tr("The page cannot get smaller than this."))
+    hint(larger,why=lambda:tr("The page cannot get larger than this."))
     larger.pack(side="left")
     ttk.Button(tools_bar,style="Reader.TButton",text=tr("Fit to window"),command=lambda:set_zoom(1.0)).pack(side="left",padx=8)
     screen_button=ttk.Button(tools_bar,style="Reader.TButton",text=tr("Full screen"),command=toggle_fullscreen)
-    Tooltip(screen_button,tr("Shortcut: F11. Press Esc to leave full screen."))
     screen_button.pack(side="right")
     if volume.online:
         # What is read online is not in the library; from here it can be downloaded into it.
@@ -4153,7 +4165,7 @@ def show_tag_row():
     ttk.Label(tag_row,text=tr("Tags:"))
     for name,spelling in tag_filter.items():
         chip=ttk.Button(tag_row,text=tag_label(name,spelling)+" ×",style="Chip.TButton",command=lambda name=name:toggle_tag(name))
-        Tooltip(chip,tr("Remove this tag from the filter"))
+        hint(chip,tr("Remove this tag from the filter"))
     ttk.Button(tag_row,text=tr("Clear"),style="Chip.TButton",command=clear_tags)
     if not tag_row.winfo_manager():
         tag_row.pack(fill="x",pady=(6,0))
@@ -4209,6 +4221,7 @@ class TagPanel:
         entry=ttk.Entry(row,textvariable=self.find); entry.pack(side="left",fill="x",expand=True)
         actions=ttk.Frame(frame); actions.pack(side="bottom",fill="x",pady=(8,0))
         self.clear_button=ttk.Button(actions,text=tr("Clear"),command=clear_tags)
+        hint(self.clear_button,why=lambda:tr("No tag is chosen."))
         self.clear_button.pack(side="left")
         ttk.Button(actions,text=tr("Close"),command=self.close).pack(side="right")
         table=self.table=ttk.Treeview(frame,columns=("check","tag","count"),show="headings",selectmode="browse")
@@ -4797,6 +4810,7 @@ def log_in(then=None):
                 then()
         root.after(100,finish)
     submit_button=ttk.Button(buttons,text=tr("Log in"),command=submit)
+    hint(submit_button,why=lambda:tr("Logging in…"))
     submit_button.pack(side="right")
     ttk.Button(buttons,text=tr("Cancel"),command=window.destroy).pack(side="right",padx=(0,6))
     window.bind("<Return>",submit)
@@ -4943,16 +4957,16 @@ style.configure("Tab.TRadiobutton",font=tab_font,padding=(0,4,32,6),foreground=t
 style.map("Tab.TRadiobutton",font=[("selected",current_tab_font)],
           foreground=[("selected",theme.color("strong")),("active",theme.color("strong"))])
 search_mode=tk.StringVar(value="library")
+tab_buttons=[]
 for value,label in (("library",tr("My library")),("jm",tr("Explore JMComic"))):
-    ttk.Radiobutton(tabs,text=label,value=value,variable=search_mode,command=set_search_mode,
-                    style="Tab.TRadiobutton",cursor="hand2").pack(side="left")
+    tab_buttons.append(ttk.Radiobutton(tabs,text=label,value=value,variable=search_mode,command=set_search_mode,
+                                       style="Tab.TRadiobutton",cursor="hand2"))
+    tab_buttons[-1].pack(side="left")
 search_row=ttk.Frame(search); search_row.pack(fill="x")
 # What is on the right is packed first so the search box takes only the remaining width.
 multi_select=tk.BooleanVar(value=False)
 multi_button=ttk.Checkbutton(search_row,text=tr("Multi-select"),variable=multi_select,command=show_checkboxes)
 multi_button.pack(side="right",padx=(12,0))
-Tooltip(multi_button,tr("Tick several comics to act on them together. You can also hold {key} and click, "
-                        "or hold Shift and click to select a range.",key="Command" if WINDOWING=="aqua" else "Ctrl"))
 sort_choice=tk.StringVar()
 sort_box=ttk.Combobox(search_row,textvariable=sort_choice,values=[tr(label) for label in SORTS.values()],state="readonly",width=14)
 sort_box.pack(side="right")
@@ -4965,8 +4979,6 @@ view_box.bind("<<ComboboxSelected>>",choose_view)
 # Opens the library's tags; the ones chosen show in a row of their own under the search box.
 tags_button=ttk.Button(search_row,text=tr("Tags"),command=lambda:tag_panel.show())
 tags_button.pack(side="right",padx=(12,0))
-Tooltip(tags_button,lambda:tr("Show only the comics that have the tags you choose.") if search_mode.get()=="library" else
-        tr("Tags filter your library. JMComic results are not filtered."))
 style.configure("Chip.TButton",padding=(6,1),width=0)
 tag_row=ttk.Frame(search,height=1)
 tag_row.bind("<Configure>",flow_tags)
@@ -5315,6 +5327,8 @@ def open_updates():
     updates["restart"]=ttk.Button(buttons,text=tr("Restart and update"),command=restart_to_update)
     updates["restart"].pack(side="right")
     updates["check"]=ttk.Button(buttons,text=tr("Check again"),command=check_for_updates)
+    hint(updates["restart"],why=lambda:tr("No newer version has been downloaded yet."))
+    hint(updates["check"],why=lambda:tr("A check is running."))
     updates["check"].pack(side="right",padx=6)
     ttk.Button(buttons,text=tr("Releases page"),command=lambda:webbrowser.open(RELEASES_URL)).pack(side="left")
     window.bind("<Escape>",lambda _:window.destroy())
@@ -5354,7 +5368,103 @@ def follow_system(event):
 root.bind("<FocusIn>",follow_system,add="+")
 status_label.pack(side="left")
 task_label.pack(side="left",padx=(0,8))
-# Hover hints say why a button cannot be used right now, or how to use it.
+# Hints: resting the pointer on a button says what it does; while it is gray it also says why, and a click on it
+# says so in a dialog (see dialogs.Hint).
+def button_help(text):
+    """What a button does, by what it says: for the buttons whose text alone tells them apart."""
+    return {
+        tr("Test JMComic connection…"): tr("Check whether JMComic's catalog and its pictures can be reached from this computer."),
+        tr("Search JMComic"): tr("Search JMComic for what is in the box. A whole JM number looks up that one comic."),
+        tr("Edit details…"): tr("Change this comic's title, author, tags and other details yourself."),
+        tr("Verify details"): tr("Bring this comic's details up to date: from JMComic by its JM number, or from its saved screenshot when JMComic cannot be reached."),
+        tr("Manage files…"): tr("This comic's ZIPs, cover and screenshots: rename, move, replace or remove them."),
+        tr("Move to Recently Deleted"): tr("Take this out of the library. It can be put back from Library → Recently Deleted."),
+        tr("Download to library"): tr("Download this comic from JMComic and keep it in the library."),
+        tr("Download and add"): tr("Download this comic from JMComic and add it to the library."),
+        tr("Import ZIP…"): tr("Choose this comic's ZIP on this computer; it is copied into the library."),
+        tr("Read online"): tr("Read this comic from JMComic now, without downloading it. Nothing is added to the library."),
+        tr("Read"): tr("Open the reader on this comic."),
+        tr("Show in library"): tr("Go to this comic in your library."),
+        tr("Cancel this download"): tr("Stop this download. The pages it has fetched are removed."),
+        tr("Cancel this check"): tr("Stop checking this comic's details."),
+        tr("Try again"): tr("Start this again."),
+        tr("Test connection…"): tr("Check whether JMComic can be reached from this computer."),
+        tr("Log in and try again"): tr("Log in to JMComic, then start this again."),
+        tr("Export selected to Excel…"): tr("Write the selected comics to an Excel workbook, with their covers."),
+        tr("Move selected to Recently Deleted"): tr("Take the selected comics out of the library. They can be put back from Library → Recently Deleted."),
+        tr("Back to library"): tr("Leave JMComic and show your own comics again."),
+        tr("More results"): tr("Show the next page."),
+        tr("Check for updates"): tr("Look for a newer JMFolio. It downloads in the background and installs when JMFolio next starts."),
+        tr("Verify from screenshots only"): tr("Stop asking JMComic, and check the waiting comics from their saved screenshots."),
+        tr("Only unfinished and failed"): tr("Hide the tasks that finished or were canceled."),
+        tr("Cancel selected"): tr("Stop the ticked tasks that are running or waiting."),
+        tr("Retry selected"): tr("Start the ticked tasks that failed or were canceled again."),
+        tr("Clear finished"): tr("Take finished and canceled tasks off this list. Nothing in the library changes."),
+        tr("Close"): tr("Close this window."),
+        tr("Cancel"): tr("Close this window and change nothing."),
+        tr("Restore"): tr("Put the ticked items back where they were, with their details and reading position."),
+        tr("Delete permanently…"): tr("Delete the ticked items from the disk to free space. This cannot be undone."),
+        tr("Show in folder"): tr("Open the folder in the file manager."),
+        tr("Rename…"): tr("Give this edition a name, to choose it by when reading."),
+        tr("Move…"): tr("Move this file to another JM number."),
+        tr("Replace…"): tr("Put another picture or ZIP in its place. An edition keeps its name and reading position."),
+        tr("Select all"): tr("Tick every file that can be imported."),
+        tr("Select none"): tr("Untick every file."),
+        tr("Add files…"): tr("Add more files to this list."),
+        tr("Save changes"): tr("Save what you changed and close this window."),
+        tr("First"): tr("Go to the first page."),
+        tr("Previous"): tr("Go back one page."),
+        tr("Next"): tr("Go on one page."),
+        tr("Last"): tr("Go to the last page."),
+        tr("Single page"): tr("Show one page at a time."),
+        tr("Scroll"): tr("Show the pages one under another and scroll through them."),
+        "−": tr("Make the page smaller."),
+        "+": tr("Make the page larger."),
+        tr("Fit to window"): tr("Show the whole page in the window."),
+        tr("Full screen"): tr("Fill the screen with the reader. Shortcut: F11."),
+        tr("Exit full screen"): tr("Go back to a window. Shortcut: Esc or F11."),
+        tr("Downloading…"): tr("This comic is being downloaded into your library."),
+        tr("In library"): tr("This comic is in your library now."),
+        tr("Clear"): tr("Take out every chosen tag."),
+        tr("Log in"): tr("Send the account name and the password to JMComic."),
+        tr("Test connection"): tr("Run the test now."),
+        tr("Test this comic's connection"): tr("Run the test now, with this comic's pictures."),
+        tr("Restart and update"): tr("Close JMFolio, install the version that was downloaded and open it again."),
+        tr("Check again"): tr("Look for a newer version now."),
+        tr("Releases page"): tr("Open JMFolio's download page in the browser."),
+        tr("Check for updates when JMFolio starts"): tr("Look for a newer version a few seconds after each start."),
+        tr("Keep saved values"): tr("Leave the saved details as they are and drop what was recognized."),
+        tr("Later"): tr("Close this window and decide another time."),
+        tr("Apply selected"): tr("Save the ticked values in place of the saved ones."),
+        tr("Apply this value"): tr("Tick to save this value."),
+        tr("Use as cover"): tr("Make the marked part of the screenshot this comic's cover."),
+        tr("Replace cover"): tr("Make the marked part of the screenshot this comic's cover."),
+        tr("No cover"): tr("Leave the comic without a cover."),
+        tr("Keep current cover"): tr("Leave the cover as it is."),
+    }.get(text,"")
+
+def hint(widget,what=None,why=None):
+    """Give widget its hint, or change the one it has. Without what, the hint is found by what the button says."""
+    if what is None:
+        what=lambda:button_help(str(widget.cget("text")))
+    if getattr(widget,"hint",None) is None:
+        widget.hint=dialogs.Hint(widget,what,why)
+    else:
+        widget.hint.what,widget.hint.why=what,why if why is not None else widget.hint.why
+    return widget
+
+def explain(window):
+    """Give every button of window that has no hint yet the one that goes with what it says."""
+    for widget in window.winfo_children():
+        if isinstance(widget,(ttk.Button,ttk.Checkbutton,ttk.Radiobutton)) and getattr(widget,"hint",None) is None:
+            hint(widget,why=waiting_reason)
+        explain(widget)
+
+def waiting_reason():
+    """Why most buttons are gray when nothing else explains it: JMFolio is in the middle of something."""
+    return busy_reason() or (tr("JMFolio is finishing its downloads or opening another window. Try again in a moment.")
+                             if switch_pending or tasks.stopping else "")
+
 def busy_reason():
     if import_running:
         return tr("Importing. Try again when it finishes.")
@@ -5367,15 +5477,56 @@ def read_reason():
     reason=selection_reason()
     if reason or str(read_button["state"])!="disabled":
         return reason
-    return tr("This comic's file is no longer in the library folder.") if has_edition(current()) else tr("This comic is not saved on this computer yet.")
-Tooltip(import_button,lambda:busy_reason() or (tr("You can also drag files into the window.") if DROPS else ""))
-Tooltip(recognize_button,lambda:busy_reason() or tr("Copy a listing screenshot first. You can also press {shortcut} in the main window.",
-                                                    shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"))
-Tooltip(read_button,read_reason)
+    if has_edition(current()):
+        return (tr("This comic's file is no longer in the library folder.")+" "+
+                tr("Put the ZIP back, or import it again with Import ZIP…; the reading position is kept."))
+    return NOT_SAVED_HELP()
+def search_reason():
+    if jm_results["busy"]:
+        return tr("A search is running. Wait for it to finish.")
+    return "" if query.get().strip() else tr("Type a JM number or keywords in the box first.")
+def missing_reason():
+    """Why Download the missing ones is gray."""
+    keys=selected_keys()
+    if keys and not any(not readable().get(key) and tasks.state(key) not in ("waiting","running") for key in keys):
+        return tr("Every selected comic can already be read, or is downloading or waiting.")
+    return waiting_reason()
+hint(import_button,lambda:tr("Add ZIPs, an Excel catalog or listing screenshots to the library. The originals stay where they are.")+
+     (" "+tr("You can also drag files into the window.") if DROPS else ""),busy_reason)
+hint(recognize_button,lambda:tr("Read a comic's details from a listing screenshot. Copy the screenshot first; you can also press {shortcut} in the main window.",
+                                shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"),busy_reason)
+hint(login_button,lambda:tr("Log out. The comics only accounts may see are hidden again.") if JM.user else
+     tr("Log in for the comics only accounts may see. The login lasts until JMFolio closes, and nothing is saved."))
+hint(read_button,tr("Open the reader on this comic, at the page you stopped at."),read_reason)
 for button in selection_buttons[1:]:
-    Tooltip(button,selection_reason)
-Tooltip(language_box,busy_reason)
+    hint(button,why=selection_reason)
+hint(review_button,tr("Go through what was recognized from the screenshot where it differs from the saved details."),busy_reason)
+for button in download_choices+result_choices:
+    hint(button,why=waiting_reason)
+hint(multi_download,tr("Download every selected comic that has no file yet. Those that can be read or are downloading are skipped."),missing_reason)
+hint(multi_verify,tr("Bring the details of every selected comic up to date, one after another."),waiting_reason)
+hint(multi_export,why=busy_reason)
+hint(multi_trash,why=busy_reason)
+hint(search_button,why=search_reason)
+hint(tags_button,tr("Show only the comics that have the tags you choose."),
+     lambda:tr("Tags filter your library. JMComic results are not filtered."))
+hint(multi_button,tr("Tick several comics to act on them together: a click on a comic ticks or unticks it. Without it, hold {key} and click, "
+                     "or hold Shift and click to select a range.",key="Command" if WINDOWING=="aqua" else "Ctrl"),
+     lambda:tr("Results on JMComic are handled one at a time."))
+hint(view_box,tr("How the list looks: a table, a card to a row, or a grid of covers."))
+hint(sort_box,lambda:tr("The order of the results. JMComic does the sorting, so another order searches again.") if search_mode.get()=="jm" else
+     tr("The order of the list. Choosing the same order again turns it around."),
+     lambda:tr("A search is running. Wait for it to finish."))
+for button,words in zip(tab_buttons,(tr("Your own comics. Typing in the box filters them, and nothing goes online."),
+                                     tr("Rankings and searches on JMComic. This tab goes online."))):
+    hint(button,words)
+hint(language_box,tr("The language of the interface. The window opens again in it."),busy_reason)
+hint(theme_box,tr("Light or dark colors, or whichever the system uses."))
+hint(task_label,tr("Open the task list."))
 Tooltip(status_label,lambda:str(library))
+explain(root)
+# A window that opens later gets its hints when it comes on screen.
+root.bind_class("Toplevel","<Map>",lambda event:explain(event.widget) if isinstance(event.widget,tk.Toplevel) else None,add="+")
 accept_drops(root)
 set_view()
 query.trace_add("write",refresh); query.trace_add("write",update_search_button); refresh()
