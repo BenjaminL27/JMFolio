@@ -101,7 +101,7 @@ ZH = {
     # Main window
     "JM Library": "JM书库",
     "Import files…": "导入文件…",
-    "Recognize screenshot": "识别截图",
+    "Recognize clipboard screenshot": "识别剪贴板截图",
     "Library": "书库",
     "Switch library…": "切换书库…",
     "Export to Excel…": "导出到 Excel…",
@@ -331,9 +331,9 @@ ZH = {
         "预览后 ZIP 已更改。请关闭预览，重新添加这个文件。",
     "The workbook needs a JM number column and at least one row with a JM number": "工作簿需要有「车牌号」（或 JM号、JM number）列，并且至少有一行带车牌号",
     # Screenshots and OCR
-    "There is no picture on the clipboard. Copy a listing screenshot first, then click Recognize screenshot. "
+    "There is no picture on the clipboard. Copy a listing screenshot first, then click Recognize clipboard screenshot. "
     "You can also press {shortcut} in the main window.":
-        "剪贴板里没有图片。先复制一张作品页截图，再点「识别截图」，也可以在主窗口按 {shortcut}。",
+        "剪贴板里没有图片。先复制一张作品页截图，再点「识别剪贴板截图」，也可以在主窗口按 {shortcut}。",
     "JMFolio is importing. Try again when it finishes.": "JMFolio 正在导入，完成后再试。",
     "Pasting screenshots on Linux needs wl-clipboard (Wayland) or xclip (X11). "
     "Install one of them with your package manager.":
@@ -511,7 +511,7 @@ ZH = {
     "Only an edition's ZIP can be renamed": "只有版本的 ZIP 可以改名",
     "A cover stays with its comic. Use Replace… to change it.": "封面不能移到别的作品。要换封面请用「替换…」。",
     "The ZIP is missing. Import the same ZIP again to restore it.": "找不到这个 ZIP。重新导入同一个 ZIP 即可恢复。",
-    "To use another screenshot, copy it and click Recognize screenshot": "要换一张截图，请复制它后点「识别截图」",
+    "To use another screenshot, copy it and click Recognize clipboard screenshot": "要换一张截图，请复制它后点「识别剪贴板截图」",
     "This comic has no cover": "这部作品没有封面",
     "Rename edition": "版本改名",
     "New name for {name}:": "「{name}」的新名字：",

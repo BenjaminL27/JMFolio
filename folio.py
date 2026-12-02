@@ -989,15 +989,15 @@ def paste_screenshot(event=None):
             hint = tr("Pasting screenshots on Linux needs wl-clipboard (Wayland) or xclip (X11). "
                       "Install one of them with your package manager.")
             if event is None:
-                messagebox.showinfo(tr("Recognize screenshot"), hint, parent=root)
+                messagebox.showinfo(tr("Recognize clipboard screenshot"), hint, parent=root)
             else:
                 say(hint, "failed")
         elif event is None:
             # The button was clicked and nothing can happen: say so where it is seen. The shortcut stays
             # silent, since it may only have been meant to paste text.
-            messagebox.showinfo(tr("Recognize screenshot"),
+            messagebox.showinfo(tr("Recognize clipboard screenshot"),
                                 tr("There is no picture on the clipboard. Copy a listing screenshot first, then click "
-                                   "Recognize screenshot. You can also press {shortcut} in the main window.",
+                                   "Recognize clipboard screenshot. You can also press {shortcut} in the main window.",
                                    shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"), parent=root)
         return
     if import_running:
@@ -2034,7 +2034,7 @@ def manage_files():
         if action in ("rename", "move") and missing:
             return tr("The ZIP is missing. Import the same ZIP again to restore it.")
         if action == "replace" and kind == "screenshot":
-            return tr("To use another screenshot, copy it and click Recognize screenshot")
+            return tr("To use another screenshot, copy it and click Recognize clipboard screenshot")
         if action == "trash" and name == "none":
             return tr("This comic has no cover")
         return ""
@@ -5442,7 +5442,7 @@ if heading_icon is not None:
 heading=ttk.Label(header,text="JMFolio",font=heading_font)
 heading.pack(side="left")
 # Packed from the right, so the first button ends up rightmost.
-recognize_button=ttk.Button(header,text=tr("Recognize screenshot"),command=paste_screenshot)
+recognize_button=ttk.Button(header,text=tr("Recognize clipboard screenshot"),command=paste_screenshot)
 recognize_button.pack(side="right",padx=3)
 import_button=ttk.Button(header,text=tr("Import files…"),command=choose)
 import_button.pack(side="right",padx=3)
