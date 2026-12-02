@@ -169,6 +169,22 @@ ZH = {
     "Last read": "最近阅读",
     "Added on {date}": "添加于 {date}",
     "Details last changed on {date}": "信息修改于 {date}",
+    "My favorites": "我的收藏",
+    "Date favorited": "收藏时间",
+    "Filter your favorites by title, author or JM number": "在收藏里筛选：标题、作者或车牌号",
+    "Loading your favorites…": "正在载入你的收藏…",
+    "My favorites: {shown} of {total} loaded…": "我的收藏：已载入 {shown} / 共 {total}…",
+    "My favorites: {shown} of {total} loaded · {error}": "我的收藏：已载入 {shown} / 共 {total} · {error}",
+    "My favorites: {total} comics": "我的收藏：共 {total} 部",
+    "Load the rest": "继续载入",
+    "Go on loading the favorites that have not come yet.": "继续载入还没取到的收藏。",
+    "Ask JMComic for your favorites again.": "向 JM 重新取你的收藏。",
+    "This account has no favorites yet. Comics you mark as favorites on JMComic show here.":
+        "这个账号还没有收藏。在 JM 上收藏的作品会显示在这里。",
+    "The order of your favorites. JMComic does the sorting, so another order loads them again.":
+        "收藏的顺序。排序是 JM 做的，所以换一种就会重新载入。",
+    "The comics that the account you are logged in with has marked as favorites on JMComic. This tab goes online.":
+        "当前登录的账号在 JM 上收藏的作品。这一页会联网。",
     "Chapter {number}": "第 {number} 话",
     "Chapter:": "章节：",
     "{chapter} · {pages} pages": "{chapter} · {pages} 页",

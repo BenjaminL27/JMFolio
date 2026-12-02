@@ -1675,7 +1675,10 @@ def show_empty_state():
         empty_label.place_forget()
         return
     text=query.get().strip()
-    if search_mode.get()=="jm":
+    if search_mode.get()=="favorites":
+        message=(tr("Loading your favorites…") if jm_results["busy"] else jm_results["error"] or
+                 tr("This account has no favorites yet. Comics you mark as favorites on JMComic show here."))
+    elif search_mode.get()=="jm":
         if jm_results["busy"]:
             message=(tr("Loading {list}…",list=tr(BROWSE_LABELS[jm_results["browse"]])) if jm_results["browse"] else
                      tr("Searching JMComic for “{text}”…",text=jm_results["text"]))
@@ -2384,6 +2387,8 @@ def jm_message(error):
                 tr("JMComic has no comic with this JM number, or only logged-in accounts can see it."))
     if isinstance(error,jm_source.LoginFailed):
         return tr("The account name or password was not accepted.")
+    if isinstance(error,jm_source.LoggedOut):
+        return tr("Your JMComic login expired. Log in again.")
     if isinstance(error,jm_source.Cancelled):
         return tr("Canceled")
     if isinstance(error,jm_source.Incomplete):
@@ -4789,29 +4794,41 @@ def result_status(key):
 
 def set_search_mode():
     """Show the chosen tab. What is typed in the search box stays."""
-    jm=search_mode.get()=="jm"
-    # What the box searches is said inside it, in gray, until something is typed.
+    global jm_results
+    jm,favorites=search_mode.get()=="jm",search_mode.get()=="favorites"
+    online=jm or favorites
+    if online:
+        jm_results=favorite_results if favorites else explore_results
+    # What the box does is said inside it, in gray, until something is typed.
     dialogs.set_placeholder(search_box,query,tr("JM number or keywords · press Enter to search online") if jm else
+                            tr("Filter your favorites by title, author or JM number") if favorites else
                             tr("Title, author, tag or JM number · filters as you type"))
-    # One box sorts both lists: by the library's own orders, or by the ones JMComic offers.
-    sort_box.configure(values=[tr(label) for label in (JM_SORTS if jm else SORTS).values()])
+    # One box sorts every list: by the library's own orders, or by the ones JMComic offers for what is shown.
+    sort_box.configure(values=[tr(label) for label in (JM_SORTS if jm else FAVORITE_SORTS if favorites else SORTS).values()])
     if jm:
         sort_choice.set(tr(JM_SORTS[jm_sort]))
+    elif favorites:
+        sort_choice.set(tr(FAVORITE_SORTS[favorite_view["order"]]))
     update_search_button()
-    # JM results are handled one at a time.
-    tree.configure(selectmode="browse" if jm else "extended")
-    multi_button.configure(state="disabled" if jm else "normal")
+    # Comics of JMComic are handled one at a time.
+    tree.configure(selectmode="browse" if online else "extended")
+    multi_button.configure(state="disabled" if online else "normal")
     show_checkboxes()
     # Tags filter the library only; the chosen ones wait for the library tab.
-    if jm:
+    if online:
         tag_panel.close()
     show_tag_row()
+    # Above the list: Explore's lists, with its search button beside the box, or the row of the favorites.
+    for bar,shown in ((result_bar,jm),(favorite_bar,favorites)):
+        if shown:
+            bar.pack(side="top",fill="x",pady=(0,6),before=scroll)
+        else:
+            bar.pack_forget()
     if jm:
         search_button.pack(side="right",padx=(6,0),before=search_box)
-        result_bar.pack(side="top",fill="x",pady=(0,6),before=scroll)
     else:
         search_button.pack_forget()
-        result_bar.pack_forget()
+    if not online:
         forget_covers()
     # The other list starts at its top.
     cards.canvas.yview_moveto(0)
@@ -4819,6 +4836,8 @@ def set_search_mode():
     if jm and not (jm_results["text"] or jm_results["browse"] or jm_results["busy"]):
         # Nothing was searched for yet: one of JMComic's own lists fills the page.
         browse_jm()
+    elif favorites and not (jm_results["browse"] or jm_results["busy"]):
+        show_favorites()
     search_box.focus_set()
 
 def tag_label(name,spelling=""):
@@ -5016,7 +5035,7 @@ def update_search_button(*_):
     """Search JMComic can be clicked when there is something to search for and no search is running. While
     one runs its order cannot change."""
     search_button.configure(state="normal" if query.get().strip() and not jm_results["busy"] else "disabled")
-    sort_box.configure(state="disabled" if online_tab() and jm_results["busy"] else "readonly")
+    sort_box.configure(state="disabled" if search_mode.get()=="jm" and jm_results["busy"] else "readonly")
 
 # Until something is searched for, Explore JMComic shows one of the site's own lists, the newest uploads first.
 # The one looked at last is kept for this run, and so is what each list gave, so that going back to a list does
@@ -5047,6 +5066,58 @@ def browse_jm(kind=None,more=False,again=False):
     def keep():
         browse_kept[kind]={"items":list(jm_results["items"]),"total":jm_results["total"],"page":jm_results["page"]}
     load_results(work,page,keep)
+
+# My favorites lists the comics that the account which is logged in has marked on JMComic. The site gives
+# them a page at a time; the pages are fetched one after another, a moment apart, until all are there, so that
+# the whole list can be looked through and filtered. What was fetched is kept for this run, for each folder and
+# order, as Explore's lists are. run counts the times the list was started anew: a page that arrives for an
+# earlier start is dropped.
+FAVORITE_SORTS={"added":"Date favorited","updated":"Date updated"}
+FAVORITES_PAUSE=300
+favorite_kept={}
+favorite_view={"folder":"0","order":"added","folders":[],"run":0}
+
+def show_favorites(again=False):
+    """Fill My favorites with the folder and the order in use: from what was kept, or from the site, which
+    again asks anew. A list that was not complete when it was left goes on loading."""
+    results=favorite_results
+    favorite_view["run"]+=1
+    place=(favorite_view["folder"],favorite_view["order"])
+    kept=None if again else favorite_kept.get(place)
+    if kept:
+        results.update(text="",browse="favorites",items=list(kept["items"]),total=kept["total"],page=kept["page"],error="",
+                       login=False,busy=False)
+    else:
+        favorite_kept.pop(place,None)
+        results.update(text="",browse="favorites",items=[],total=0,page=0,error="",login=False,busy=False)
+    if len(results["items"])<results["total"] or not kept:
+        load_favorites(results,place)
+    elif results is jm_results and online_tab():
+        show_jm_results()
+
+def load_favorites(results,place):
+    """Fetch the next page of the favorites of place, a folder and an order, into results, and then the page
+    after it, until every favorite has come or a page fails."""
+    folder,order=place
+    page,run,session=results["page"]+1,favorite_view["run"],JM
+    before=len(results["items"])
+    got={}
+    results["error"]=""
+    def work():
+        items,total,got["folders"]=session.favorites(page,order,folder)
+        return items,total,{}
+    def wanted():
+        return run==favorite_view["run"]
+    def done():
+        favorite_view["folders"]=got["folders"]
+        favorite_kept[place]={"items":list(results["items"]),"total":results["total"],"page":results["page"]}
+        # More to come, and this page brought some: the next one follows by itself.
+        if before<len(results["items"])<results["total"]:
+            root.after(FAVORITES_PAUSE,lambda:load_favorites(results,place) if wanted() and in_use(results) and not results["busy"] else None)
+    def failed(error):
+        if isinstance(error,jm_source.LoggedOut):
+            login_expired(session)
+    load_results(work,page,done,results,failed,wanted)
 
 def more_results():
     """The next page of what the list shows: of a search, or of one of JMComic's lists."""
@@ -5081,14 +5152,14 @@ def run_jm_search(event=None,more=False,again=False):
     load_results(work,page)
     return "break"
 
-def load_results(work,page,done=None,results=None,failed=None):
+def load_results(work,page,done=None,results=None,failed=None,wanted=None):
     """Run work, which gives (results, total, details), in the background and add what it gives to results,
     the state of the tab on screen unless another is given. done() runs after results arrived, failed(error)
-    when they did not."""
+    when they did not. What arrives when wanted() says no is dropped: the list was started anew meanwhile."""
     results=jm_results if results is None else results
     session=JM
     results["busy"]=True
-    if results is jm_results:
+    if results is jm_results and online_tab():
         show_jm_results()
     future=jm_call(work)
     def finish():
@@ -5096,7 +5167,7 @@ def load_results(work,page,done=None,results=None,failed=None):
             root.after(100,finish)
             return
         jm_futures.discard(future)
-        if not in_use(results):
+        if not in_use(results) or (wanted is not None and not wanted()):
             return
         results["busy"]=False
         try:
@@ -5122,18 +5193,31 @@ def load_results(work,page,done=None,results=None,failed=None):
     root.after(100,finish)
 
 def show_jm_results():
+    """Bring the list of an online tab, and the row above it, up to what its state holds."""
     update_search_button()
+    items=jm_results["items"]
     # More results are added below the ones shown, which keep their place and selection.
-    rows=["jm:"+item["number"] for item in jm_results["items"]]
+    rows=["jm:"+item["number"] for item in items]
     shown_rows=list(tree.get_children())
     if shown_rows!=rows[:len(shown_rows)]:
+        chosen=tree.selection()
         tree.delete(*shown_rows)
         shown_rows=[]
-    for item in jm_results["items"][len(shown_rows):]:
+    else:
+        chosen=()
+    for item in items[len(shown_rows):]:
         tree.insert("","end",iid="jm:"+item["number"],values=("JM"+item["number"],item["title"],item["author"],""))
-    for item in jm_results["items"]:
+    for item in items:
         tree.set("jm:"+item["number"],"Status",result_status("JM"+item["number"]))
+    if chosen and all(tree.exists(row) for row in chosen):
+        # The list was filled again with the same comic in it.
+        tree.selection_set(chosen)
     jm_results["index"]={item["number"]:item for item in jm_results["items"]}
+    if jm_results is favorite_results:
+        show_favorite_bar()
+        show_empty_state()
+        detail()
+        return
     shown=len(jm_results["items"])
     # Which of JMComic's lists this is, if it is one; the buttons above the list say so too.
     listed=tr(BROWSE_LABELS[jm_results["browse"]]) if jm_results["browse"] else ""
@@ -5154,6 +5238,26 @@ def show_jm_results():
         more_button.pack_forget()
     show_empty_state()
     detail()
+
+def show_favorite_bar():
+    """The row above My favorites: how many there are, or how far loading them is."""
+    results=favorite_results
+    loaded,total=len(results["items"]),results["total"]
+    if results["busy"] and not loaded:
+        words=tr("Loading your favorites…")
+    elif results["error"]:
+        words=tr("My favorites: {shown} of {total} loaded · {error}",shown=loaded,total=total,error=results["error"]) if loaded else tr("My favorites")
+    elif results["busy"] or loaded<total:
+        words=tr("My favorites: {shown} of {total} loaded…",shown=loaded,total=total)
+    else:
+        words=tr("My favorites: {total} comics",total=loaded)
+    favorite_text.set(words)
+    # A page that failed stops the loading; the rest can be asked for again.
+    if results["error"] and loaded and not results["busy"]:
+        if not favorite_more.winfo_manager():
+            favorite_more.pack(side="right",padx=6)
+    else:
+        favorite_more.pack_forget()
 
 # The cover of a JM result is fetched when the result is selected, shown from memory and never written to
 # disk. The covers seen last stay, so going back to a result does not ask the site again.
@@ -5479,8 +5583,31 @@ def download_selected():
                   count=queued,readable=can_read,queued=already))
 
 def update_login_button():
+    """The login button says whether an account is logged in, and My favorites is a tab while one is. Without
+    an account the tab goes, and Explore JMComic takes its place if it was on screen."""
     login_button.configure(text=tr("Log out of JMComic ({name})",name=JM.user) if JM.user else tr("Log in to JMComic…"))
     root.after_idle(arrange_header)
+    if JM.user:
+        if not favorites_tab.winfo_manager():
+            favorites_tab.pack(side="left")
+    else:
+        favorites_tab.pack_forget()
+        if search_mode.get()=="favorites":
+            search_mode.set("jm")
+            set_search_mode()
+
+def login_expired(session):
+    """JMComic does not take session's login any more: forget it, as logging out does, and say so."""
+    if session is not JM:
+        return
+    try:
+        write_session(library,None)
+    except OSError as error:
+        messagebox.showerror(tr("Could not save the changes"),str(error),parent=root)
+    session.logout()
+    use_jm_session(jm_source.Source())
+    say(tr("Your JMComic login expired. Log in again."),"stopped")
+    try_new_component()
 
 def check_saved_login(session):
     if session is not JM or not session.user:
@@ -5500,29 +5627,27 @@ def check_saved_login(session):
             root.after(60000,lambda:check_saved_login(session))
             return
         if not valid:
-            try:
-                write_session(library,None)
-            except OSError as error:
-                messagebox.showerror(tr("Could not save the changes"),str(error),parent=root)
-            session.logout()
-            use_jm_session(jm_source.Source())
-            say(tr("Your JMComic login expired. Log in again."),"stopped")
-            try_new_component()
+            login_expired(session)
     root.after(150,finish)
 
 def use_jm_session(session):
     global JM,jm_results
     JM=session
     new_jm_results()
-    jm_results=explore_results
+    jm_results=favorite_results if search_mode.get()=="favorites" else explore_results
     # Another account may see other covers.
     forget_covers()
-    update_login_button()
-    # Another account may be shown other lists.
+    # Another account may be shown other lists, and has favorites and folders of its own.
     browse_kept.clear()
+    favorite_kept.clear()
+    favorite_view.update(folder="0",folders=[],run=favorite_view["run"]+1)
+    update_login_button()
     if search_mode.get()=="jm":
         show_jm_results()
         browse_jm()
+    elif search_mode.get()=="favorites":
+        show_jm_results()
+        show_favorites()
 
 def log_in(then=None):
     """Log in to JMComic for this session, or log out. The password is sent to JMComic only, and saved nowhere.
@@ -5989,12 +6114,15 @@ style.map("Tab.TRadiobutton",font=[("selected",current_tab_font)],
           foreground=[("selected",theme.color("strong")),("active",theme.color("strong"))])
 search_mode=tk.StringVar(value="library")
 tab_buttons=[]
-for value,label in (("library",tr("My library")),("jm",tr("Explore JMComic"))):
+for value,label in (("library",tr("My library")),("jm",tr("Explore JMComic")),("favorites",tr("My favorites"))):
     # The current tab is bold, which is wider: each tab has the room of its bold name, so that none is cut short.
     tab_buttons.append(ttk.Radiobutton(tabs,text=label,value=value,variable=search_mode,command=set_search_mode,
                                        style="Tab.TRadiobutton",cursor="hand2",
                                        width=-(-current_tab_font.measure(label)//max(tab_font.measure("0"),1))+1))
-    tab_buttons[-1].pack(side="left")
+    if value!="favorites":
+        tab_buttons[-1].pack(side="left")
+# Shown while an account is logged in (see update_login_button).
+favorites_tab=tab_buttons[-1]
 search_row=ttk.Frame(search); search_row.pack(fill="x",pady=(0,4))
 # What is on the right is packed first so the search box takes only the remaining width.
 multi_select=tk.BooleanVar(value=False)
@@ -6018,6 +6146,13 @@ tag_row.bind("<Configure>",flow_tags)
 def choose_sort(_=None):
     global jm_sort
     chosen=sort_choice.get()
+    if search_mode.get()=="favorites":
+        order=next((name for name,label in FAVORITE_SORTS.items() if tr(label)==chosen),favorite_view["order"])
+        if order!=favorite_view["order"]:
+            # JMComic sorts them: the same folder again, from its first page.
+            favorite_view["order"]=order
+            show_favorites()
+        return
     if search_mode.get()=="jm":
         order=next((name for name,label in JM_SORTS.items() if tr(label)==chosen),jm_sort)
         if order!=jm_sort:
@@ -6169,6 +6304,16 @@ refresh_button.pack(side="left",padx=(4,10))
 hint(refresh_button,tr("Ask JMComic for this list again."),
      lambda:tr("Only JMComic's own lists are refreshed. To search again, press Enter in the search box."))
 ttk.Label(result_bar,textvariable=result_text).pack(side="left")
+# Above the list in My favorites.
+favorite_bar=ttk.Frame(body)
+favorite_text=tk.StringVar()
+ttk.Button(favorite_bar,text=tr("Back to library"),command=lambda:go_to_library(None)).pack(side="right")
+favorite_more=ttk.Button(favorite_bar,text=tr("Load the rest"),command=lambda:load_favorites(favorite_results,(favorite_view["folder"],favorite_view["order"])))
+hint(favorite_more,tr("Go on loading the favorites that have not come yet."))
+favorite_refresh=ttk.Button(favorite_bar,text=tr("Refresh"),command=lambda:show_favorites(again=True))
+favorite_refresh.pack(side="left",padx=(0,10))
+hint(favorite_refresh,tr("Ask JMComic for your favorites again."))
+ttk.Label(favorite_bar,textvariable=favorite_text).pack(side="left")
 # The column of boxes that Multi-select shows is the last one, so the values of the others keep their places.
 tree=Catalog(body,columns=(*COLUMN_LABELS,"check"),displaycolumns=tuple(COLUMN_LABELS),show="headings",selectmode="extended")
 scroll=ttk.Scrollbar(body,command=tree.yview); scroll.pack(side="right",fill="y"); tree.configure(yscrollcommand=scroll.set)
@@ -6506,11 +6651,13 @@ hint(multi_button,tr("Tick several comics to act on them together: a click on a 
      lambda:tr("Results on JMComic are handled one at a time."))
 hint(view_box,tr("How the list looks: a table, a card to a row, or a grid of covers."))
 hint(sort_box,lambda:tr("The order of the results. JMComic does the sorting, so another order searches again.") if search_mode.get()=="jm" else
+     tr("The order of your favorites. JMComic does the sorting, so another order loads them again.") if search_mode.get()=="favorites" else
      tr("The order of the list. Choosing the same order again turns it around. Date updated is the comic's own date on "
         "JMComic: the day it was updated, or the day it was listed when that is not known."),
      lambda:tr("A search is running. Wait for it to finish."))
 for button,words in zip(tab_buttons,(tr("Your own comics. Typing in the box filters them, and nothing goes online."),
-                                     tr("Rankings and searches on JMComic. This tab goes online."))):
+                                     tr("Rankings and searches on JMComic. This tab goes online."),
+                                     tr("The comics that the account you are logged in with has marked as favorites on JMComic. This tab goes online."))):
     hint(button,words)
 hint(language_box,tr("The language of the interface. The window opens again in it."),busy_reason)
 hint(theme_box,tr("Light or dark colors, or whichever the system uses."))

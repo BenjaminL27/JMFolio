@@ -18,7 +18,7 @@ DYNAMIC = ("Read", "Edit details…", "Verify and update details", "Manage files
            "The comics viewed most on JMComic today.", "The comics viewed most on JMComic this week.",
            "The comics viewed most on JMComic this month.", "The comics added to JMComic last.",
            "{count} running", "{count} waiting", "{count} failed", "{count} finished", "{count} canceled",
-           "Succeeded", "Failed")
+           "Succeeded", "Failed", "Date favorited")
 
 
 def translated_texts():
