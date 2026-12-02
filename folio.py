@@ -5442,7 +5442,7 @@ query=tk.StringVar(); status=tk.StringVar(); details=tk.StringVar()
 search=ttk.Frame(root,padding=(14,0)); search.pack(fill="x")
 # Two tabs above the search box say where it searches. My library filters the catalog while you type and
 # never goes online; Explore JMComic searches on Enter or with the button. The current tab is bold and underlined.
-tabs=ttk.Frame(search); tabs.pack(fill="x",pady=(0,4))
+tabs=ttk.Frame(search); tabs.pack(fill="x",pady=(0,8))
 # Large enough to be seen as the two places to look in, not as a caption of the box.
 tab_font=tkfont.nametofont("TkDefaultFont").copy()
 tab_font.configure(size=tab_font.cget("size")+5)
@@ -5460,7 +5460,7 @@ for value,label in (("library",tr("My library")),("jm",tr("Explore JMComic"))):
                                        style="Tab.TRadiobutton",cursor="hand2",
                                        width=-(-current_tab_font.measure(label)//max(tab_font.measure("0"),1))+1))
     tab_buttons[-1].pack(side="left")
-search_row=ttk.Frame(search); search_row.pack(fill="x")
+search_row=ttk.Frame(search); search_row.pack(fill="x",pady=(0,4))
 # What is on the right is packed first so the search box takes only the remaining width.
 multi_select=tk.BooleanVar(value=False)
 multi_button=ttk.Checkbutton(search_row,text=tr("Multi-select"),variable=multi_select,command=show_checkboxes)
@@ -5495,7 +5495,9 @@ def choose_sort(_=None):
 sort_box.bind("<<ComboboxSelected>>",choose_sort)
 # Next to the box in the JMComic tab only.
 search_button=ttk.Button(search_row,text=tr("Search JMComic"),command=run_jm_search)
-search_box=ttk.Entry(search_row,textvariable=query)
+# The box is what this row is for: taller than a plain entry, with room above and below what is typed.
+style.configure("Search.TEntry",padding=(theme.px(8),theme.px(8)))
+search_box=ttk.Entry(search_row,textvariable=query,style="Search.TEntry")
 search_box.pack(side="left",fill="x",expand=True)
 dialogs.set_placeholder(search_box,query,tr("Title, author, tag or JM number · filters as you type"))
 search_box.bind("<Return>",run_jm_search)
