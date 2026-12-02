@@ -17,6 +17,14 @@ CATALOG = "catalog.sqlite"
 CHECK_PREFIX = "jmfolio-check-"
 # Library preferences, such as the interface language.
 SETTINGS = "settings.json"
+DEFAULT_IMAGE_THREADS = 12
+
+
+def image_threads(value):
+    """An integer suitable for a single download. Also accepts text from the editable combo box."""
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit() and len(value.strip()) <= 2:
+        value = int(value.strip())
+    return value if type(value) is int and 1 <= value <= 32 else None
 
 
 def system_temp():

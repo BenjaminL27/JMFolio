@@ -26,7 +26,7 @@ from dialogs import Tooltip, WrapLabel, ask_number, ask_text
 import i18n
 from i18n import LANGUAGES, field_for_header, field_name, set_language, system_language, tr, variants
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
-                           install_note, library_file, open_catalog, read_pointer, read_settings,
+                           DEFAULT_IMAGE_THREADS, image_threads, install_note, library_file, open_catalog, read_pointer, read_settings,
                            remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_settings)
 from library_files import (SCREENSHOT, TRASH, chapters_of, clear_deleted, comic_day, current_cover, day, delete_item, edition_label,
                            edition_path, free_path, move_to_comic, pack_pages, rename_edition, replace_edition, restore,
@@ -241,6 +241,7 @@ style = theme.start(root)
 theme.apply(root, theme.resolve("system", root))
 # library_lock stays referenced for the whole session; the lock ends with the process.
 library, library_lock, db, legacy = open_library()
+download_threads = image_threads(read_settings(library).get("image_threads")) or DEFAULT_IMAGE_THREADS
 # A language chosen in this library wins over the system language.
 set_language(read_settings(library).get("language") or system_language())
 root.title(window_title())
@@ -2340,6 +2341,8 @@ class Tasks:
         self.running={kind:None for kind in self.KINDS}
         # Threads that still run, also those of tasks that are over for the user.
         self.workers=set()
+        # Both kinds of task fetch complete ZIPs. One album owns the image threads at a time.
+        self.download_slot=threading.Lock()
         # Set while JMFolio waits for running tasks to stop before it closes or switches.
         self.stopping=False
         # Why waiting tasks do not start: the site cannot be reached or the disk is full. A retry continues.
@@ -2505,28 +2508,42 @@ class Tasks:
         self.ticking=True
         root.after(400,again)
 
+    def prepare_download(self,task,session,folder):
+        control=task["control"]
+        task["report"]={"step":"slot","pages":0,"total":0}
+        def report(update):
+            before=task["report"]
+            if before["step"]!=update["step"] or before["pages"]!=update["pages"]:
+                task["since"]=time.monotonic()
+            task["report"]=update
+        while not self.download_slot.acquire(timeout=0.1):
+            if control.is_cancelled:
+                raise jm_source.Cancelled()
+        try:
+            if control.is_cancelled:
+                raise jm_source.Cancelled()
+            details,pages=session.download(task["key"][2:],folder/"pages",control=control,progress=report,
+                                           image_threads=task["threads"])
+        finally:
+            self.download_slot.release()
+        if control.is_cancelled:
+            raise jm_source.Cancelled()
+        task["report"]={**task["report"],"step":"packing"}
+        archive=pack_pages(pages,folder/(task["key"]+".zip"))
+        return dict(details=details,zip=archive,prepared=prepare_import(archive),pages=len(pages))
+
     def run_download(self,task):
         key=task["key"]
         task.update(state="running",report={"step":"details","pages":0,"total":0},since=time.monotonic(),error=None,
-                    pages=0,left=None)
+                    pages=0,left=None,threads=download_threads)
         self.running["download"]=task
-        control=task["control"]=jm_source.new_control()
+        task["control"]=jm_source.new_control()
         session=JM
         result={}
-        def report(update):
-            # Called from download threads. The clock restarts when the details are read and when a page arrives.
-            before=task["report"]
-            if (before["step"]=="details")!=(update["step"]=="details") or before["pages"]!=update["pages"]:
-                task["since"]=time.monotonic()
-            task["report"]=update
         def work():
             try:
                 folder=result["folder"]=Path(tempfile.mkdtemp(prefix=f"jm-{key}-",dir=temp_dir))
-                details,pages=session.download(key[2:],folder/"pages",control=control,progress=report)
-                if not control.is_cancelled:
-                    task["report"]={**task["report"],"step":"packing"}
-                    archive=pack_pages(pages,folder/f"{key}.zip")
-                    result.update(details=details,zip=archive,prepared=prepare_import(archive),pages=len(pages))
+                result.update(self.prepare_download(task,session,folder))
             except Exception as error:
                 result["error"]=error
         worker=threading.Thread(target=work,daemon=True)
@@ -2781,6 +2798,8 @@ def task_status(task):
         if task["kind"]=="verify":
             return verify_status(task)
         report=task["report"]
+        if report["step"]=="slot":
+            return tr("Waiting for the image download…")
         if report["step"]=="details":
             return tr("Reading the comic's details…")
         if report["step"]=="packing":
@@ -5399,6 +5418,43 @@ def set_actions():
         review_button.pack_forget()
     update_download_panel()
 
+def download_settings():
+    window=dialogs.Window(root)
+    window.title(tr("Download settings…"))
+    window.transient(root)
+    window.resizable(False,False)
+    frame=ttk.Frame(window,padding=16)
+    frame.pack(fill="both",expand=True)
+    ttk.Label(frame,text=tr("Images to download at once")).grid(row=0,column=0,sticky="w",padx=(0,8))
+    box=ttk.Combobox(frame,values=(4,8,12,16),width=6)
+    box.set(str(download_threads))
+    box.grid(row=0,column=1,sticky="e")
+    help_text=tr("Choose a preset or enter a number from 1 to 32. It applies from the next comic.")
+    hint(box,help_text)
+    WrapLabel(frame,340,text=help_text,justify="left").grid(row=1,column=0,columnspan=2,sticky="w",pady=8)
+    buttons=ttk.Frame(frame)
+    buttons.grid(row=2,column=0,columnspan=2,sticky="e")
+    def save_limit(_=None):
+        global download_threads
+        value=image_threads(box.get())
+        if value is None:
+            messagebox.showinfo(window.title(),help_text,parent=window)
+            box.focus_set()
+            return
+        try:
+            write_settings(library,{**read_settings(library),"image_threads":value})
+        except OSError as error:
+            messagebox.showerror(tr("Could not save the changes"),str(error),parent=window)
+            return
+        download_threads=value
+        window.destroy()
+    ttk.Button(buttons,text=tr("Cancel"),command=window.destroy).pack(side="left",padx=(0,6))
+    ttk.Button(buttons,text=tr("OK"),command=save_limit).pack(side="left")
+    window.bind("<Return>",save_limit)
+    window.bind("<Escape>",lambda _:window.destroy())
+    window.grab_set()
+    box.focus_set()
+
 style.configure("Treeview",rowheight=theme.px(34))
 # Occasional library actions live in the Library menu; the toolbar keeps the two ways to add comics.
 menubar=tk.Menu(root)
@@ -5407,6 +5463,7 @@ library_menu.add_command(label=tr("Switch library…"),command=switch_library)
 library_menu.add_command(label=tr("Export to Excel…"),command=export)
 library_menu.add_command(label=tr("Recently Deleted…"),command=recently_deleted)
 library_menu.add_command(label=tr("Task list…"),command=lambda:task_list.show(front=True))
+library_menu.add_command(label=tr("Download settings…"),command=download_settings)
 library_menu.add_separator()
 library_menu.add_command(label=tr("Show in folder"),command=lambda:open_folder(library))
 MENU_SWITCH,MENU_EXPORT,MENU_TRASH=0,1,2

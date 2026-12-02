@@ -281,11 +281,11 @@ class Source:
         self._option = None
         self._reading_retries = 0
 
-    def _settings(self, folder):
+    def _settings(self, folder, image_threads=None):
         return {
             "dir_rule": {"base_dir": str(folder), "rule": "Bd / Pindex"},
             "download": {"cache": True, "image": {"decode": True, "suffix": None},
-                         "threading": {"image": self.image_threads, "photo": 1}},
+                         "threading": {"image": self.image_threads if image_threads is None else image_threads, "photo": 1}},
             # A library check needs the current page list, including on its second run in one session.
             "client": {"cache": False, "retry_times": TRIES - 1, "postman": {"meta_data": request_limits()}},
         }
@@ -420,7 +420,7 @@ class Source:
         except Exception as error:
             raise translate(error) from error
 
-    def download(self, number, folder, progress=None, control=None):
+    def download(self, number, folder, progress=None, control=None, *, image_threads=None):
         """Download the whole comic into folder. Returns (details, page files in reading order).
 
         progress(report) is called from download threads with a dict: "step" is "details" while the comic's
@@ -433,7 +433,7 @@ class Source:
         the OSError itself.
         """
         client = self.client()
-        option = jmcomic.JmOption.construct(self._settings(folder))
+        option = jmcomic.JmOption.construct(self._settings(folder, image_threads))
         control = control if control is not None else new_control()
         state = {"step": "details", "pages": 0, "total": 0, "chapter": 0, "chapters": 0}
         counted = {"pages": 0, "chapters": 0, "failure": None}

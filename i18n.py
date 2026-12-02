@@ -102,6 +102,11 @@ ZH = {
     "JM Library": "JM书库",
     "Import files…": "导入文件…",
     "Recognize clipboard screenshot": "识别剪贴板截图",
+    "Download settings…": "下载设置…",
+    "Images to download at once": "同时下载的图片数",
+    "Choose a preset or enter a number from 1 to 32. It applies from the next comic.":
+        "选择常用值或输入 1 到 32 的整数，从下一本开始生效。",
+    "Waiting for the image download…": "正在等待下载图片…",
     "Library": "书库",
     "Switch library…": "切换书库…",
     "Export to Excel…": "导出到 Excel…",
