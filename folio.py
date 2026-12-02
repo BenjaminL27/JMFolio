@@ -160,9 +160,14 @@ def open_library():
             legacy = None
             if first_start:
                 # One dialog says what a library is and where it goes; using its folder needs no second question.
+                # The main window is still empty and would lie over the dialog, so it waits out of sight.
+                shown = root.state() != "withdrawn"
+                root.withdraw()
                 folder = dialogs.choose_first_library(root, offered_library())
                 if folder is None:
                     raise SystemExit
+                if shown:
+                    root.deiconify()
                 chosen, confirmed = True, True
             else:
                 folder = choose_library_folder(hint)

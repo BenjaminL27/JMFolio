@@ -366,11 +366,19 @@ def choose_first_library(parent, default=None):
     dialog.update_idletasks()
     dialog.geometry(f"+{(dialog.winfo_screenwidth() - dialog.winfo_reqwidth()) // 2}"
                     f"+{(dialog.winfo_screenheight() - dialog.winfo_reqheight()) // 3}")
+    # It is the first thing JMFolio shows: in front of whatever else is on the screen, and with the keyboard.
+    dialog.lift()
+    try:
+        dialog.attributes("-topmost", True)
+        dialog.after(500, lambda: dialog.winfo_exists() and dialog.attributes("-topmost", False))
+    except tk.TclError:
+        pass
     try:
         dialog.wait_visibility()
         dialog.grab_set()
     except tk.TclError:
         pass
+    dialog.focus_force()
     use_button.focus_set()
     dialog.wait_window()
     return result[0] if result else None
