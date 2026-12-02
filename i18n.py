@@ -183,7 +183,15 @@ ZH = {
     "All favorites": "全部收藏",
     "Show one of the account's folders of favorites, or all favorites.": "只看账号的某一个收藏夹，或者全部收藏。",
     "Load the rest": "继续载入",
-    "Go on loading the favorites that have not come yet.": "继续载入还没取到的收藏。",
+    "Try the page that failed again. Scrolling down goes on from there.": "重新取刚才失败的那一页，之后往下滚动继续载入。",
+    "Load all": "载入全部",
+    "Stop loading": "停止载入",
+    "Stop after the page that is on its way.": "取完正在路上的这一页就停下。",
+    "Fetch every favorite that is not loaded yet, a page after another. With many favorites this asks JMComic many times.":
+        "把还没载入的收藏一页一页全部取来。收藏很多时，会向 JM 发很多次请求。",
+    "My favorites: {shown} of {total} loaded · scroll down for more": "我的收藏：已载入 {shown} / 共 {total} · 往下滚动载入更多",
+    "My favorites: {shown} shown · only the {loaded} of {total} that are loaded are filtered":
+        "我的收藏：显示 {shown} 部 · 只筛选了已载入的 {loaded} / 共 {total} 部",
     "Ask JMComic for your favorites again.": "向 JM 重新取你的收藏。",
     "This account has no favorites yet. Comics you mark as favorites on JMComic show here.":
         "这个账号还没有收藏。在 JM 上收藏的作品会显示在这里。",

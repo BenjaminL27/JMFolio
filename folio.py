@@ -4491,7 +4491,7 @@ def set_view(mode=None):
     chosen=tree.selection()
     if view_mode=="list":
         cards.canvas.pack_forget()
-        tree.configure(yscrollcommand=scroll.set)
+        tree.configure(yscrollcommand=list_scrolled)
         scroll.configure(command=tree.yview)
         if not tree.winfo_manager():
             tree.pack(fill="both",expand=True)
@@ -5075,36 +5075,39 @@ def browse_jm(kind=None,more=False,again=False):
     load_results(work,page,keep)
 
 # My favorites lists the comics that the account which is logged in has marked on JMComic. The site gives
-# them a page at a time; the pages are fetched one after another, a moment apart, until all are there, so that
-# the whole list can be looked through and filtered. What was fetched is kept for this run, for each folder and
-# order, as Explore's lists are. run counts the times the list was started anew: a page that arrives for an
-# earlier start is dropped.
+# them a page at a time, 20 comics. A page is fetched when the list on screen ends less than a screenful below
+# what is seen: when the tab opens, and then as the list is scrolled toward its end. So scrolling down goes
+# through every favorite, and the site is asked for no more than is looked at. Load all fetches the rest in one
+# go, a page after another and a moment apart, for looking through the whole list with the search box. What was
+# fetched is kept for this run, for each folder and order, as Explore's lists are. run counts the times the list
+# was started anew: a page that arrives for an earlier start is dropped. all is set while Load all is at work,
+# and check is the look at the end of the list that waits to be taken.
 FAVORITE_SORTS={"added":"Date favorited","updated":"Date updated"}
 FAVORITES_PAUSE=300
 favorite_kept={}
-favorite_view={"folder":"0","order":"added","folders":[],"run":0}
+favorite_view={"folder":"0","order":"added","folders":[],"run":0,"all":False,"check":None}
 
 def show_favorites(again=False):
-    """Fill My favorites with the folder and the order in use: from what was kept, or from the site, which
-    again asks anew. A list that was not complete when it was left goes on loading."""
+    """Fill My favorites with the folder and the order in use: from what was kept, or with the first page from
+    the site, which again asks for anew. The pages after it come as the list is scrolled."""
     results=favorite_results
     favorite_view["run"]+=1
+    favorite_view["all"]=False
     place=(favorite_view["folder"],favorite_view["order"])
     kept=None if again else favorite_kept.get(place)
     if kept:
         results.update(text="",browse="favorites",items=list(kept["items"]),total=kept["total"],page=kept["page"],error="",
                        login=False,busy=False)
+        if results is jm_results and online_tab():
+            show_jm_results()
+        near_the_end()
     else:
         favorite_kept.pop(place,None)
         results.update(text="",browse="favorites",items=[],total=0,page=0,error="",login=False,busy=False)
-    if len(results["items"])<results["total"] or not kept:
         load_favorites(results,place)
-    elif results is jm_results and online_tab():
-        show_jm_results()
 
 def load_favorites(results,place):
-    """Fetch the next page of the favorites of place, a folder and an order, into results, and then the page
-    after it, until every favorite has come or a page fails."""
+    """Fetch the next page of the favorites of place, a folder and an order, into results."""
     folder,order=place
     page,run,session=results["page"]+1,favorite_view["run"],JM
     before=len(results["items"])
@@ -5117,14 +5120,66 @@ def load_favorites(results,place):
         return run==favorite_view["run"]
     def done():
         favorite_view["folders"]=got["folders"]
+        if len(results["items"])==before:
+            # The site counts more than it gives: what has come is all there is.
+            results["total"]=before
         favorite_kept[place]={"items":list(results["items"]),"total":results["total"],"page":results["page"]}
-        # More to come, and this page brought some: the next one follows by itself.
-        if before<len(results["items"])<results["total"]:
-            root.after(FAVORITES_PAUSE,lambda:load_favorites(results,place) if wanted() and in_use(results) and not results["busy"] else None)
+        if len(results["items"])>=results["total"]:
+            favorite_view["all"]=False
+        elif favorite_view["all"]:
+            # Load all: the next page follows by itself, a moment later.
+            root.after(FAVORITES_PAUSE,lambda:load_favorites(results,place) if wanted() and in_use(results) and favorite_view["all"]
+                       and not results["busy"] else None)
+        else:
+            # The page may not have filled the window: then the next one is wanted at once.
+            near_the_end()
     def failed(error):
+        favorite_view["all"]=False
         if isinstance(error,jm_source.LoggedOut):
             login_expired(session)
     load_results(work,page,done,results,failed,wanted)
+
+def near_the_end():
+    """Look in a moment whether My favorites needs its next page: when the list was scrolled or changed its
+    length, and when a page has arrived."""
+    if favorite_view["check"] is None and search_mode.get()=="favorites":
+        favorite_view["check"]=root.after(150,more_favorites)
+
+def more_favorites():
+    """Fetch the next page of My favorites when the list ends less than a screenful below what is seen. Not
+    while the search box filters: the few comics it leaves would call for every page, which is what Load all
+    is for. Not after a page failed either: Load the rest tries it again."""
+    favorite_view["check"]=None
+    results=favorite_results
+    if (search_mode.get()!="favorites" or results is not jm_results or results["busy"] or results["error"] or favorite_view["all"]
+            or results["browse"]!="favorites" or len(results["items"])>=results["total"] or query.get().strip()):
+        return
+    first,last=list_area().yview()
+    if 1-last<last-first:
+        load_favorites(results,(favorite_view["folder"],favorite_view["order"]))
+
+def list_scrolled(first,last):
+    """The list on screen was scrolled or changed its length: the scroll bar follows, and My favorites may
+    need its next page."""
+    scroll.set(first,last)
+    near_the_end()
+
+def favorite_action():
+    """What the button at the right of the favorites' row does, by what it says: Load the rest tries the page
+    that failed again, Load all fetches every page that has not come, Stop loading ends that."""
+    results=favorite_results
+    if len(results["items"])>=results["total"]:
+        # Nothing is left to load: the button is not shown then.
+        return
+    if results["error"]:
+        if not results["busy"]:
+            load_favorites(results,(favorite_view["folder"],favorite_view["order"]))
+        return
+    favorite_view["all"]=not favorite_view["all"]
+    if favorite_view["all"] and not results["busy"]:
+        load_favorites(results,(favorite_view["folder"],favorite_view["order"]))
+    else:
+        show_jm_results()
 
 def choose_folder(_=None):
     """Show the folder chosen in the box above My favorites: the first entry is every favorite."""
@@ -5261,17 +5316,23 @@ def show_jm_results():
 
 def show_favorite_bar(shown):
     """The row above My favorites: the account's folders when it has any, and how many favorites there are,
-    how far loading them is, or how many of them the search box leaves, which is shown."""
+    how many of them are loaded, or how many the search box leaves, which is shown."""
     results=favorite_results
     loaded,total=len(results["items"]),results["total"]
+    more,filtering=loaded<total,bool(query.get().strip())
     if results["busy"] and not loaded:
         words=tr("Loading your favorites…")
     elif results["error"]:
         words=tr("My favorites: {shown} of {total} loaded · {error}",shown=loaded,total=total,error=results["error"]) if loaded else tr("My favorites")
-    elif results["busy"] or loaded<total:
-        words=tr("My favorites: {shown} of {total} loaded…",shown=loaded,total=total)
-    elif shown<loaded:
+    elif filtering and more:
+        # The box filters what is here: the favorites that have not come are not looked through.
+        words=tr("My favorites: {shown} shown · only the {loaded} of {total} that are loaded are filtered",shown=shown,loaded=loaded,total=total)
+    elif filtering:
         words=tr("My favorites: {shown} of {total} shown",shown=shown,total=loaded)
+    elif results["busy"] or (more and favorite_view["all"]):
+        words=tr("My favorites: {shown} of {total} loaded…",shown=loaded,total=total)
+    elif more:
+        words=tr("My favorites: {shown} of {total} loaded · scroll down for more",shown=loaded,total=total)
     else:
         words=tr("My favorites: {total} comics",total=loaded)
     favorite_text.set(words)
@@ -5289,8 +5350,11 @@ def show_favorite_bar(shown):
     else:
         folder_label.pack_forget()
         folder_box.pack_forget()
-    # A page that failed stops the loading; the rest can be asked for again.
-    if results["error"] and loaded and not results["busy"]:
+    # One button for what is not loaded yet: again after a page that failed, all of it, or no more of it.
+    label=(tr("Load the rest") if results["error"] and loaded and not results["busy"] else
+           tr("Stop loading") if more and favorite_view["all"] else tr("Load all") if more and loaded and not results["error"] else "")
+    if label:
+        favorite_more.configure(text=label)
         if not favorite_more.winfo_manager():
             favorite_more.pack(side="right",padx=6)
     else:
@@ -5677,7 +5741,7 @@ def use_jm_session(session):
     # Another account may be shown other lists, and has favorites and folders of its own.
     browse_kept.clear()
     favorite_kept.clear()
-    favorite_view.update(folder="0",folders=[],run=favorite_view["run"]+1)
+    favorite_view.update(folder="0",folders=[],run=favorite_view["run"]+1,all=False)
     update_login_button()
     if search_mode.get()=="jm":
         show_jm_results()
@@ -6345,8 +6409,11 @@ ttk.Label(result_bar,textvariable=result_text).pack(side="left")
 favorite_bar=ttk.Frame(body)
 favorite_text=tk.StringVar()
 ttk.Button(favorite_bar,text=tr("Back to library"),command=lambda:go_to_library(None)).pack(side="right")
-favorite_more=ttk.Button(favorite_bar,text=tr("Load the rest"),command=lambda:load_favorites(favorite_results,(favorite_view["folder"],favorite_view["order"])))
-hint(favorite_more,tr("Go on loading the favorites that have not come yet."))
+favorite_more=ttk.Button(favorite_bar,text=tr("Load all"),command=favorite_action)
+hint(favorite_more,lambda:{tr("Load the rest"):tr("Try the page that failed again. Scrolling down goes on from there."),
+                           tr("Stop loading"):tr("Stop after the page that is on its way."),
+                           tr("Load all"):tr("Fetch every favorite that is not loaded yet, a page after another. With many favorites "
+                                             "this asks JMComic many times.")}.get(str(favorite_more.cget("text")),""))
 # The account's folders, shown once it is known to have any (see show_favorite_bar).
 folder_label=ttk.Label(favorite_bar,text=tr("Folder:"))
 folder_box=ttk.Combobox(favorite_bar,state="readonly",width=18)
@@ -6358,7 +6425,7 @@ hint(favorite_refresh,tr("Ask JMComic for your favorites again."))
 ttk.Label(favorite_bar,textvariable=favorite_text).pack(side="left")
 # The column of boxes that Multi-select shows is the last one, so the values of the others keep their places.
 tree=Catalog(body,columns=(*COLUMN_LABELS,"check"),displaycolumns=tuple(COLUMN_LABELS),show="headings",selectmode="extended")
-scroll=ttk.Scrollbar(body,command=tree.yview); scroll.pack(side="right",fill="y"); tree.configure(yscrollcommand=scroll.set)
+scroll=ttk.Scrollbar(body,command=tree.yview); scroll.pack(side="right",fill="y"); tree.configure(yscrollcommand=list_scrolled)
 # The window's width goes to the title and the author; the JM number and the status keep theirs.
 for c,w,narrowest in zip(COLUMN_LABELS,(100,270,125,85),(90,120,60,76)):
     tree.heading(c,text=tr(COLUMN_LABELS[c]),command=lambda name=c:sort_catalog(name))
@@ -6399,7 +6466,7 @@ def select_all(_=None):
 tree.bind("<ButtonRelease-1>",copy_jm,add="+"); tree.bind("<<TreeviewSelect>>",detail,add="+")
 # The same rows as cards or as a grid of covers, in place of the table (see set_view).
 cards=CardView(body,tree,card_about,card_picture,open_selected,delete_selection,select_all,MOD)
-cards.scrolled=scroll.set
+cards.scrolled=list_scrolled
 tree.watcher=cards
 tree.bind("<Double-1>",lambda event:open_selected() if tree.identify_row(event.y) else None)
 tree.bind("<Return>",open_selected)
