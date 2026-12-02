@@ -4993,7 +4993,16 @@ else:
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
 # The name is set in Comic Sans MS where the system has it, as Windows and macOS do, else in the serif it had.
 heading_family="Comic Sans MS" if "Comic Sans MS" in tkfont.families() else "Georgia"
-heading=ttk.Label(header,text="JMFolio",font=(heading_family,26,"bold"))
+heading_font=tkfont.Font(family=heading_family,size=14,weight="bold")
+# The program's icon stands before its name, as tall as the name's line.
+try:
+    with Image.open(resource_dir()/"assets"/"JMFolio-128.png") as picture:
+        heading_icon=ImageTk.PhotoImage(picture.convert("RGBA").resize((heading_font.metrics("linespace"),)*2,Image.Resampling.LANCZOS))
+except OSError:
+    heading_icon=None
+if heading_icon is not None:
+    ttk.Label(header,image=heading_icon).pack(side="left",padx=(0,8))
+heading=ttk.Label(header,text="JMFolio",font=heading_font)
 heading.pack(side="left")
 # Packed from the right, so the first button ends up rightmost.
 recognize_button=ttk.Button(header,text=tr("Recognize screenshot"),command=paste_screenshot)

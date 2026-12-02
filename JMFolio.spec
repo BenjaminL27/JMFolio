@@ -14,7 +14,8 @@ from collect_licenses import collect  # noqa: E402
 
 # License texts of everything the package ships, taken from this build environment.
 LICENSES = collect(Path(workpath) / "licenses", VERSION)
-datas = [(str(ROOT / "tessdata"), "tessdata")]
+# The small icon is shown next to the program's name in the window, on every system.
+datas = [(str(ROOT / "tessdata"), "tessdata"), (str(ROOT / "assets" / "JMFolio-128.png"), "assets")]
 binaries = []
 windows_icon = None
 if sys.platform == "win32":

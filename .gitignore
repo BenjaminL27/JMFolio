@@ -25,6 +25,7 @@ discovery-cache.json
 *.xls
 *.png
 !/assets/JMFolio.png
+!/assets/JMFolio-128.png
 *.jpg
 *.jpeg
 *.webp
