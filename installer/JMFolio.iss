@@ -29,6 +29,8 @@ AppVersion={#AppVersion}
 AppVerName=JMFolio {#AppVersion}
 AppPublisher=JMFolio
 SetupIconFile=..\assets\JMFolio.ico
+; Refresh Explorer's icon cache when setup replaces an older JMFolio.exe at the same path.
+ChangesAssociations=yes
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription=JMFolio Setup
 DefaultDirName={autopf}\JMFolio
