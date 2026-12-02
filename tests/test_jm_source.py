@@ -218,6 +218,7 @@ class ReadingTests(unittest.TestCase):
         client = Client([3, 2])
         reading = source_with(client).open_comic("123")
         self.assertEqual((reading.details["number"], reading.details["title"], reading.chapters), ("123", "Title", 2))
+        self.assertEqual(reading.titles, ["Chapter 1", "Chapter 2"])
         self.assertEqual(client.calls, ["album"])
         self.assertEqual((reading.pages(0), reading.pages(0)), (3, 3))
         self.assertEqual(client.calls, ["album", ("chapter", 1)])

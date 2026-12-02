@@ -17,7 +17,7 @@ from i18n import LANGUAGES, field_for_header, field_name, set_language, system_l
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
                            install_note, library_file, open_catalog, read_pointer, read_settings,
                            remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_settings)
-from library_files import (SCREENSHOT, TRASH, clear_deleted, comic_day, current_cover, day, delete_item, edition_label,
+from library_files import (SCREENSHOT, TRASH, chapters_of, clear_deleted, comic_day, current_cover, day, delete_item, edition_label,
                            edition_path, free_path, move_to_comic, pack_pages, rename_edition, replace_edition, restore,
                            trash_comic, trash_file, trash_items)
 from listing_ocr import clean_title, comparable, verify_listing_metadata
@@ -3168,6 +3168,14 @@ def read(key=None):
         pos=online_positions.pop(key[2:])
     open_reader(LibraryVolume(key,fingerprint,path,names,pos))
 
+def chapter_name(number,label):
+    """How the reader names chapter number, counted from 1: by its own name, or by its number when it has none
+    or its name is a number. A name that does not show the number gets it in front."""
+    label=str(label or "").strip()
+    if not label or label.isdigit():
+        return tr("Chapter {number}",number=int(label) if label else number)
+    return label if number in map(int,re.findall(r"\d+",label)) else f"{number}. {label}"
+
 class LibraryVolume:
     """An edition in the library as the reader sees it: its pages come out of the ZIP."""
     online=False
@@ -3179,6 +3187,12 @@ class LibraryVolume:
         self.title=book(key).get("Clean title") or key
         self.total=len(names)
         self.start=self.saved=max(0,min(position or 0,self.total-1))
+        # The folders of the ZIP are its chapters: a download from JMComic has one for each.
+        self.sections=[(chapter_name(number,label),first,count) for number,(label,first,count) in enumerate(chapters_of(names),1)]
+
+    def chapters(self):
+        """The chapters as (name, index of the first page, number of pages); [] for a comic that has none."""
+        return self.sections
 
     def page(self,index,size,with_dimensions):
         """A future of page index, from 0, as a picture of at most size; with the page's own dimensions when asked."""
@@ -3228,6 +3242,8 @@ class OnlineVolume:
     the reader opens, the first one at least; the others are read in the background, each adding its
     pages to total, until complete."""
     online=True
+    # Chapters whose page lists are read at the same time.
+    COUNTERS=3
 
     def __init__(self,number,reading,lengths):
         self.number,self.reading=number,reading
@@ -3236,6 +3252,7 @@ class OnlineVolume:
         title=reading.details.get("title","")
         self.title=tr("{title} · reading online",title=clean_title(title) or title or self.key)
         self.lengths=list(lengths)
+        self.titles=list(getattr(reading,"titles",None) or [])
         self.total=sum(self.lengths)
         self.complete=len(self.lengths)>=reading.chapters
         # Why the chapters not counted yet could not be, when that is so.
@@ -3251,21 +3268,49 @@ class OnlineVolume:
         self.count()
 
     def count(self):
-        """Read the page lists of the chapters not counted yet, one after another, in the background."""
+        """Read the page lists of the chapters not counted yet in the background, from the first of them on and
+        a few at a time. A chapter's pages count once every chapter before it is counted, because the pages
+        are numbered through the whole comic."""
         if self.counting or self.shut or len(self.lengths)>=self.reading.chapters:
             return
         self.counting,self.problem=True,""
+        waiting=iter(range(len(self.lengths),self.reading.chapters))
+        found={}
+        running=[min(self.COUNTERS,self.reading.chapters-len(self.lengths))]
         def work():
             try:
-                while len(self.lengths)<self.reading.chapters and not self.shut:
-                    length=self.reading.pages(len(self.lengths))
+                while not self.shut and not self.problem:
                     with self.lock:
-                        self.lengths.append(length)
+                        chapter=next(waiting,None)
+                    if chapter is None:
+                        break
+                    length=self.reading.pages(chapter)
+                    with self.lock:
+                        found[chapter]=length
+                        while len(self.lengths) in found:
+                            self.lengths.append(found.pop(len(self.lengths)))
             except Exception as error:
                 self.problem=page_problem(error)
             finally:
-                self.counting=False
-        threading.Thread(target=work,daemon=True).start()
+                with self.lock:
+                    running[0]-=1
+                    if not running[0]:
+                        self.counting=False
+        for _ in range(running[0]):
+            threading.Thread(target=work,daemon=True).start()
+
+    def chapters(self):
+        """The chapters as (name, index of the first page, number of pages); [] for a comic that has only one.
+        The number of pages is None until the chapter is counted, and the first page is None until every
+        chapter before it is."""
+        with self.lock:
+            lengths=list(self.lengths)
+        found,first=[],0
+        for number in range(self.reading.chapters):
+            count=lengths[number] if number<len(lengths) else None
+            found.append((chapter_name(number+1,self.titles[number] if number<len(self.titles) else ""),first,count))
+            first=first+count if first is not None and count is not None else None
+        return found if len(found)>1 else []
 
     def poll(self):
         """For the reader, now and then: True when more pages have become known since it last asked."""
@@ -3424,6 +3469,12 @@ def open_reader(volume):
     palette.configure("Reader.TRadiobutton",background=theme.color("reader"),foreground=theme.color("reader_choice"),padding=3)
     palette.configure("Reader.TButton",padding=(9,4))
     bar=ttk.Frame(win,style="Reader.TFrame",padding=(12,7)); bar.pack(fill="x")
+    # A row of its own for a comic that has chapters: choose one, step through them, go to a page of one.
+    sections=volume.chapters()
+    divided=len(sections)>1
+    chapter_bar=ttk.Frame(win,style="Reader.TFrame",padding=(12,0,12,7))
+    if divided:
+        chapter_bar.pack(fill="x")
     tools_bar=ttk.Frame(win,style="Reader.TFrame",padding=(12,4,12,8)); tools_bar.pack(fill="x")
     win.minsize(min(650,root.winfo_screenwidth()-30),320)
     frame=ttk.Frame(win)
@@ -3446,12 +3497,24 @@ def open_reader(volume):
     dragged=False
     retried=False
     watch_job=None
+    # A chapter chosen while reading online whose first page is not known yet (see go_to_chapter).
+    awaited=None
 
-    def typing_page():
+    def typing(box):
         try:
-            return win.focus_get() is page_entry
+            return win.focus_get() is box
         except (KeyError,tk.TclError):
             return False
+
+    def typing_page():
+        return typing(page_entry)
+
+    def chapter_of(page):
+        """The chapter page is in as (its number from 0, its first page, its number of pages), or None."""
+        for number,(_,first,count) in enumerate(sections):
+            if first is not None and count is not None and first<=page<first+count:
+                return number,first,count
+        return None
 
     def update_controls():
         # Leave the page box alone while the user is typing a page number into it.
@@ -3462,6 +3525,77 @@ def open_reader(volume):
             button.configure(state="normal" if pos else "disabled")
         for button in (following,last_button):
             button.configure(state="normal" if pos+1<volume.total else "disabled")
+        if not divided:
+            return
+        here=chapter_of(pos)
+        if here is not None and awaited is None:
+            number,first,count=here
+            if chapter_box.current()!=number:
+                chapter_box.current(number)
+            if not typing(chapter_entry):
+                chapter_entry.delete(0,"end")
+                chapter_entry.insert(0,str(pos-first+1))
+            chapter_total.configure(text=f"/ {count}")
+        previous_chapter.configure(state="normal" if here is not None and here[0] else "disabled")
+        next_chapter.configure(state="normal" if here is not None and here[0]+1<len(sections) else "disabled")
+
+    def fill_chapters():
+        """The chapters in the box, each with its number of pages once that is known."""
+        nonlocal sections
+        sections=volume.chapters()
+        names=[name if count is None else tr("{chapter} · {pages} pages",chapter=name,pages=count) for name,_,count in sections]
+        if names!=getattr(chapter_box,"names",None):
+            # The box goes on showing the chapter it showed, under its new name.
+            chosen=chapter_box.current()
+            chapter_box.configure(values=names)
+            chapter_box.names=names
+            if chosen>=0:
+                chapter_box.current(chosen)
+
+    def go_to_chapter(number):
+        """Go to the first page of chapter number, counted from 0. Read online, the chapters before it have to
+        be counted first, because the pages are numbered through the whole comic: the reader says so and goes
+        there once they are."""
+        nonlocal awaited
+        number=max(0,min(number,len(sections)-1))
+        _,first,count=sections[number]
+        if first is None or count is None:
+            awaited=number
+            chapter_box.current(number)
+            counted=sum(1 for _,_,pages in sections if pages is not None)
+            chapter_hint.configure(text=tr("Counting the pages of the chapters before it: {done} of {needed}…",done=counted,needed=number+1))
+            return "break"
+        awaited=None
+        chapter_hint.configure(text="")
+        viewport.focus_set()
+        show(first)
+        return "break"
+
+    def step_chapter(amount):
+        here=chapter_of(pos)
+        return go_to_chapter(here[0]+amount) if here is not None else "break"
+
+    def go_to_chapter_page(_=None):
+        """Enter in the box of the page within the chapter."""
+        here=chapter_of(pos)
+        if here is None:
+            return "break"
+        _,first,count=here
+        text=chapter_entry.get().strip()
+        if not text.isdigit() or not 1<=int(text)<=count:
+            chapter_hint.configure(text=tr("Enter a page from 1 to {total}",total=count))
+            win.after(3000,lambda:chapter_hint.winfo_exists() and awaited is None and chapter_hint.configure(text=""))
+            chapter_entry.selection_range(0,"end")
+            return "break"
+        chapter_hint.configure(text="")
+        viewport.focus_set()
+        show(first+int(text)-1)
+        return "break"
+
+    def leave_chapter_box(_=None):
+        update_controls()
+        viewport.focus_set()
+        return "break"
 
     def continuous_position(page):
         nonlocal pos
@@ -3587,6 +3721,8 @@ def open_reader(volume):
     def pages_changed():
         """More pages of an online comic are known."""
         total_label.configure(text=total_text())
+        if divided:
+            fill_chapters()
         update_controls()
         continuous.set_page_count(volume.total)
 
@@ -3599,6 +3735,9 @@ def open_reader(volume):
         nonlocal watch_job
         if volume.poll():
             pages_changed()
+        if awaited is not None:
+            # Goes there when the chapters before it are counted, and says how far the counting is until then.
+            go_to_chapter(awaited)
         state=tasks.state(volume.key)
         if state in ("running","waiting"):
             download_button.configure(text=tr("Downloading…"),state="disabled")
@@ -3660,6 +3799,7 @@ def open_reader(volume):
     # Lets a restart close the reader the same way, saving the last position. The rest is for automated checks.
     win.close_reader=close
     win.show_page,win.page,win.continuous=show,lambda:pos,continuous
+    win.go_to_chapter,win.chapters=go_to_chapter,lambda:sections
     def turn(amount):
         number = max(0, min(pos + amount, volume.total - 1))
         if number != pos:
@@ -3806,6 +3946,35 @@ def open_reader(volume):
                     command=change_mode).pack(side="left",padx=(14,3))
     ttk.Radiobutton(bar,style="Reader.TRadiobutton",text=tr("Scroll"),variable=mode,value="continuous",
                     command=change_mode).pack(side="left",padx=3)
+    page_boxes=[page_entry]
+    if divided:
+        ttk.Label(chapter_bar,style="Reader.TLabel",text=tr("Chapter:")).pack(side="left",padx=(3,6))
+        chapter_box=ttk.Combobox(chapter_bar,state="readonly",width=34)
+        chapter_box.pack(side="left")
+        chapter_box.bind("<<ComboboxSelected>>",lambda _:go_to_chapter(chapter_box.current()))
+        # The wheel turns pages in this window; over the box it would step through the chapters as well.
+        chapter_box.bind("<MouseWheel>",lambda _:"break")
+        hint(chapter_box,tr("Go to the first page of a chapter."))
+        previous_chapter=ttk.Button(chapter_bar,style="Reader.TButton",text=tr("Previous chapter"),command=lambda:step_chapter(-1))
+        next_chapter=ttk.Button(chapter_bar,style="Reader.TButton",text=tr("Next chapter"),command=lambda:step_chapter(1))
+        previous_chapter.pack(side="left",padx=(8,3))
+        next_chapter.pack(side="left",padx=3)
+        hint(previous_chapter,why=lambda:tr("This is the first chapter."))
+        hint(next_chapter,why=lambda:tr("This is the last chapter."))
+        ttk.Label(chapter_bar,style="Reader.TLabel",text=tr("Page in this chapter:")).pack(side="left",padx=(14,6))
+        chapter_entry=ttk.Entry(chapter_bar,width=5,justify="center")
+        chapter_entry.pack(side="left")
+        chapter_total=ttk.Label(chapter_bar,style="Reader.TLabel")
+        chapter_total.pack(side="left",padx=3)
+        chapter_hint=ttk.Label(chapter_bar,style="ReaderHint.TLabel")
+        chapter_hint.pack(side="left",padx=6)
+        for key_event in ("<Return>","<KP_Enter>"):
+            chapter_entry.bind(key_event,go_to_chapter_page)
+        chapter_entry.bind("<Escape>",leave_chapter_box)
+        chapter_entry.bind("<FocusIn>",lambda _:chapter_entry.after_idle(lambda:chapter_entry.selection_range(0,"end")))
+        chapter_entry.bind("<FocusOut>",lambda _:update_controls())
+        page_boxes.append(chapter_entry)
+        fill_chapters()
     ttk.Label(tools_bar,style="Reader.TLabel",text=tr("Zoom")).pack(side="left",padx=(0,8))
     smaller=ttk.Button(tools_bar,style="Reader.TButton",text="−",width=3,command=lambda:zoom_step(-1))
     smaller.pack(side="left")
@@ -3841,8 +4010,8 @@ def open_reader(volume):
     viewport.bind("<ButtonPress-1>",start_pan)
     viewport.bind("<B1-Motion>",pan)
     def reader_key(action):
-        # Keys typed into the page box edit the number instead of turning pages.
-        return lambda event: None if event.widget is page_entry else action()
+        # Keys typed into a page box edit the number instead of turning pages.
+        return lambda event: None if event.widget in page_boxes else action()
     win.bind("<Right>",reader_key(lambda:turn(1)))
     win.bind("<Left>",reader_key(lambda:turn(-1)))
     win.bind("<Home>",reader_key(lambda:show(0)))
@@ -5066,6 +5235,8 @@ def button_help(text):
         tr("Previous"): tr("Go back one page."),
         tr("Next"): tr("Go on one page."),
         tr("Last"): tr("Go to the last page."),
+        tr("Previous chapter"): tr("Go to the start of the chapter before this one."),
+        tr("Next chapter"): tr("Go to the start of the next chapter."),
         tr("Single page"): tr("Show one page at a time."),
         tr("Scroll"): tr("Show the pages one under another and scroll through them."),
         "−": tr("Make the page smaller."),

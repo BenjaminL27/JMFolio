@@ -183,15 +183,19 @@ def describe(album):
 class Reading:
     """A comic that is read a page at a time, without downloading all of it.
 
-    details are the comic's details and chapters the number of its chapters. pages(chapter) reads that
-    chapter's page list, once, and gives its number of pages; fetch(chapter, page, folder) downloads one
-    page into folder and gives its file. Chapters and pages count from 0. Several threads may use it.
+    details are the comic's details, chapters the number of its chapters and titles their names as the
+    site gives them, "" for one without. pages(chapter) reads that chapter's page list, once, and gives
+    its number of pages; fetch(chapter, page, folder) downloads one page into folder and gives its file.
+    Chapters and pages count from 0. Several threads may use it.
     """
 
     def __init__(self, client, album):
         self._client, self._album = client, album
         self.details = describe(album)
         self.chapters = len(album)
+        self.titles = [str(entry[2] or "").strip() if len(entry) > 2 else ""
+                       for entry in getattr(album, "episode_list", None) or []][:self.chapters]
+        self.titles += [""] * (self.chapters - len(self.titles))
         self._photos = {}
         self._lock = threading.Lock()
         self._locks = {}

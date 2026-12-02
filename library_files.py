@@ -76,6 +76,26 @@ def comic_day(meta):
     return day(meta.get("Updated")) or day(meta.get("Listed"))
 
 
+def chapters_of(names):
+    """The chapters of an edition, from the folders its pages are in: [(folder, index of its first page,
+    number of pages)] in reading order. Pages that follow one another in one folder are a chapter; folder
+    is its name without what all the folders share, "" for pages in no folder. An edition whose pages are
+    all in one folder, or in none, is not divided and gives []."""
+    found = []
+    for index, name in enumerate(names):
+        folder = PurePosixPath(str(name).replace("\\", "/")).parent.parts
+        if found and found[-1][0] == folder:
+            found[-1][2] += 1
+        else:
+            found.append([folder, index, 1])
+    if len(found) < 2:
+        return []
+    shared = 0
+    while all(len(folder) > shared + 1 and folder[shared] == found[0][0][shared] for folder, _, _ in found):
+        shared += 1
+    return [("/".join(folder[shared:]), first, count) for folder, first, count in found]
+
+
 def file_name(stored):
     """The file name in a path saved in the catalog; earlier Windows versions saved backslashes."""
     return PurePosixPath(stored.replace("\\", "/")).name

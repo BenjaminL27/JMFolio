@@ -27,6 +27,22 @@ class ComicDateTests(unittest.TestCase):
         self.assertEqual(files.comic_day({"Clean title": "No dates"}), "")
 
 
+class ChapterTests(unittest.TestCase):
+    def test_folders_of_pages_are_chapters(self):
+        packed = ["00001/000001.png", "00001/000002.png", "00002/000001.png", "00003/000001.png", "00003/000002.png"]
+        self.assertEqual(files.chapters_of(packed), [("00001", 0, 2), ("00002", 2, 1), ("00003", 3, 2)])
+
+    def test_what_all_folders_share_is_left_out(self):
+        self.assertEqual(files.chapters_of(["Comic/Vol 1/a.jpg", "Comic\\Vol 1\\b.jpg", "Comic/Vol 2/a.jpg", "Comic/Extra/x/a.jpg"]),
+                         [("Vol 1", 0, 2), ("Vol 2", 2, 1), ("Extra/x", 3, 1)])
+        self.assertEqual(files.chapters_of(["cover.jpg", "one/a.jpg", "one/b.jpg"]), [("", 0, 1), ("one", 1, 2)])
+
+    def test_pages_in_one_folder_or_none_are_not_divided(self):
+        for names in ([], ["a.jpg", "b.jpg"], ["Comic/a.jpg", "Comic/b.jpg"]):
+            with self.subTest(names=names):
+                self.assertEqual(files.chapters_of(names), [])
+
+
 class Library:
     """A temporary library with a catalog."""
 
