@@ -6,8 +6,8 @@
 ; It writes nothing to the registry, so JMFolio is not listed under Settings > Apps; uninstalling is
 ; done by "unins000.exe" in the program folder, or by deleting the folder.
 ;
-; The uninstaller keeps the library. When the library is the Data folder inside the program folder,
-; it offers, unticked, to delete it too. Silent uninstalls keep it unless /DELETEDATA is given.
+; The uninstaller offers to delete the last library this copy opened, with its path shown and the
+; box unticked. A silent uninstall only honors /DELETEDATA for the default Data folder.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -62,14 +62,14 @@ english.UninstallIntro=JMFolio will be removed from this computer.
 chinesesimp.UninstallIntro=将从这台电脑卸载 JMFolio。
 english.DeleteLibrary=Also delete the library
 chinesesimp.DeleteLibrary=同时删除书库
-english.DeleteLibraryNote=The comics, covers, reading progress and settings in this folder are deleted and cannot be recovered:%n%1%nWithout the tick, the library stays where it is.
-chinesesimp.DeleteLibraryNote=这个文件夹里的漫画、封面、阅读进度和设置都会删除，无法恢复：%n%1%n不勾选时，书库原样留下。
+english.DeleteLibraryNote=Checking this box permanently deletes the entire folder below, including all files it contains.%n%1
+chinesesimp.DeleteLibraryNote=勾选后将永久删除下方的整个文件夹，包括里面的所有文件。%n%1
 english.UninstallButton=Uninstall
 chinesesimp.UninstallButton=卸载
 english.StillRunning=JMFolio is still running. Close it, then click OK to continue.
 chinesesimp.StillRunning=JMFolio 还在运行。请先关闭它，再点「确定」继续。
-english.LibraryKept=The library was not deleted, because a file in it is in use. It is still in:%n%n%1
-chinesesimp.LibraryKept=书库没有删除，因为里面有文件正在使用。它还在：%n%n%1
+english.LibraryKept=The library could not be completely removed. Check this folder:%n%n%1
+chinesesimp.LibraryKept=书库未能完整删除，请检查这个文件夹：%n%n%1
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -93,7 +93,7 @@ Name: "{autoprograms}\JMFolio"; Filename: "{app}\JMFolio.exe"; Tasks: startmenui
 Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\licenses"
 Type: files; Name: "{app}\JMFolio.exe"
-; Files JMFolio itself makes in its program folder. Libraries, wherever they are, stay.
+; Files JMFolio itself makes in its program folder. Optional library removal is handled in [Code].
 Type: files; Name: "{app}\.folio-library"
 Type: filesandordirs; Name: "{app}\.update"
 Type: filesandordirs; Name: "{app}\components"
@@ -104,21 +104,69 @@ Filename: "{app}\JMFolio.exe"; Description: "{cm:LaunchProgram,JMFolio}"; Flags:
 [Code]
 var
   DeleteData: Boolean;
+  LibraryDir: String;
 
-{ The library JMFolio offers to keep in its own folder on a first start. }
-function DataDir: String;
+function SqliteOpen(FileName: AnsiString; var Db: NativeInt; Flags: Integer; Vfs: NativeInt): Integer;
+  external 'sqlite3_open_v2@{sys}\winsqlite3.dll stdcall delayload uninstallonly';
+function SqliteExec(Db: NativeInt; Sql: AnsiString; Callback, Arg, ErrorText: NativeInt): Integer;
+  external 'sqlite3_exec@{sys}\winsqlite3.dll stdcall delayload uninstallonly';
+function SqliteClose(Db: NativeInt): Integer;
+  external 'sqlite3_close@{sys}\winsqlite3.dll stdcall delayload uninstallonly';
+
+function HasLibrary(const Dir: String): Boolean;
+var
+  Catalog: String;
+  Db: NativeInt;
 begin
-  Result := ExpandConstant('{app}\Data');
+  Result := False;
+  Catalog := AddBackslash(Dir) + 'catalog.sqlite';
+  if not FileExists(Catalog) then Exit;
+  Db := 0;
+  try
+    try
+      { Open read-only. These columns exist in every JMFolio catalog format. }
+      if SqliteOpen(Utf8Encode(Catalog), Db, 1, 0) = 0 then
+        Result := SqliteExec(Db, 'SELECT b.id, b.meta, b.cover, e.id, e.hash, e.path, e.pages, e.position ' +
+          'FROM books b, editions e LIMIT 0', 0, 0, 0) = 0;
+    finally
+      if Db <> 0 then SqliteClose(Db);
+    end;
+  except
+    Log('Could not identify the library: ' + GetExceptionMessage);
+  end;
 end;
 
-{ Only a library is ever offered for deleting: a Data folder with a catalog in it. Libraries kept in
-  other folders are not looked for, and nothing outside the program folder is deleted. }
-function HasLibrary: Boolean;
+{ library_store.write_pointer writes UTF-8: a relative path inside the program folder or an
+  absolute path elsewhere. Read it before [UninstallDelete] removes the pointer. }
+function FindLibrary: String;
+var
+  AppDir, PointerFile, Dir, Drive: String;
+  Lines: TArrayOfString;
 begin
-  Result := FileExists(DataDir + '\catalog.sqlite');
+  Result := '';
+  AppDir := ExpandConstant('{app}');
+  PointerFile := AddBackslash(AppDir) + '.folio-library';
+  Dir := 'Data';
+  if DirExists(PointerFile) then Exit;
+  if FileExists(PointerFile) then begin
+    if not LoadStringsFromFile(PointerFile, Lines) then Exit;
+    if GetArrayLength(Lines) <> 1 then Exit;
+    Dir := PathConvertSuperToNormal(PathNormalizeSlashes(Trim(Lines[0])));
+  end;
+  if (Dir = '') or PathHasInvalidCharacters(Dir, True) then Exit;
+  if PathIsRooted(Dir) then begin
+    Drive := ExtractFileDrive(Dir);
+    if (Drive = '') or (Copy(Dir, Length(Drive) + 1, 1) <> '\') then Exit;
+  end;
+  Dir := RemoveBackslashUnlessRoot(ExpandFileName(PathCombine(AppDir, Dir)));
+  { A drive/share root, a user profile or the program's own parent is not a dedicated library. }
+  if (Length(Dir) <= Length(ExtractFileDrive(Dir)) + 1) or
+     PathStartsWith(AddBackslash(GetEnv('USERPROFILE')), AddBackslash(Dir), True) or
+     PathStartsWith(AddBackslash(AppDir), AddBackslash(Dir), True) then Exit;
+  if HasLibrary(Dir) then Result := Dir;
 end;
 
-{ /DELETEDATA lets a silent uninstall delete the library; it is meant for tests. }
+{ /DELETEDATA lets a silent uninstall remove the default Data library. }
 function DeleteDataParameter: Boolean;
 var
   I: Integer;
@@ -182,7 +230,7 @@ var
   W, PathLines: Integer;
   Path: String;
 begin
-  Path := WrappedPath(DataDir, PathLines);
+  Path := WrappedPath(LibraryDir, PathLines);
   { Room for the sentences around the path, which take up to four lines. }
   Form := CreateCustomForm(460, 132 + 15 * (PathLines + 4), False, True);
   try
@@ -209,6 +257,7 @@ begin
     Note.Top := ScaleY(70);
     Note.AutoSize := False;
     Note.WordWrap := True;
+    Note.ShowAccelChar := False;
     Note.Width := Form.ClientWidth - ScaleX(46);
     Note.Height := ScaleY(15 * (PathLines + 4));
     Note.Caption := FmtMessage(CustomMessage('DeleteLibraryNote'), [Path]);
@@ -256,30 +305,33 @@ begin
       Exit;
     end;
   end;
-  if not HasLibrary then
+  LibraryDir := FindLibrary;
+  if LibraryDir = '' then
     Exit;
   if UninstallSilent then
-    DeleteData := DeleteDataParameter
+    DeleteData := PathSame(LibraryDir, ExpandConstant('{app}\Data')) and DeleteDataParameter
   else
     Result := AskAboutLibrary;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Doomed: String;
+  Doomed, Remaining: String;
 begin
   if (CurUninstallStep <> usPostUninstall) or not DeleteData then
     Exit;
-  { The library goes as a whole or not at all: the folder is renamed first, which fails while a file
-    in it is in use, and only then deleted. }
-  Doomed := DataDir + '.deleting';
-  DelTree(Doomed, True, True, True);
-  if RenameFile(DataDir, Doomed) then
-  begin
-    DelTree(Doomed, True, True, True);
-    { Nothing else is left in the program folder then. }
-    RemoveDir(ExpandConstant('{app}'));
-  end
-  else if not UninstallSilent then
-    MsgBox(FmtMessage(CustomMessage('LibraryKept'), [DataDir]), mbInformation, MB_OK);
+  Remaining := LibraryDir;
+  if HasLibrary(LibraryDir) and not InUse(AddBackslash(LibraryDir) + '.jmfolio-lock') then begin
+    { Rename only the folder shown to the user. A pre-existing sibling is never removed. }
+    Doomed := GenerateUniqueName(ExtractFileDir(LibraryDir), '.deleting');
+    if RenameFile(LibraryDir, Doomed) then begin
+      if DelTree(Doomed, True, True, True) then begin
+        RemoveDir(ExpandConstant('{app}'));
+        Exit;
+      end;
+      if not RenameFile(Doomed, LibraryDir) then Remaining := Doomed;
+    end;
+  end;
+  if not UninstallSilent then
+    MsgBox(FmtMessage(CustomMessage('LibraryKept'), [Remaining]), mbInformation, MB_OK);
 end;

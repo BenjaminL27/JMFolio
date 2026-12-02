@@ -17,7 +17,7 @@ JMFolio 是一个本地JMcomic书库：给电脑里的本本 ZIP 一个能搜索
 
 - **Linux 用户**可以在解压后的 `JMFolio` 文件夹中运行 `./JMFolio --install-launcher`，把带图标的启动项添加到应用菜单。移动程序文件夹后，在新位置再运行一次。要移除菜单入口，删除命令输出的 `JMFolio.desktop` 文件。
 - **Windows 安装程序**默认装在 `%LOCALAPPDATA%\Programs\JMFolio`，也可以选别的文件夹，不需要管理员权限。可以勾选创建桌面快捷方式和开始菜单快捷方式。除了勾选的快捷方式，只往所选文件夹里写，不写注册表，所以系统「应用」列表里看不到 JMFolio。不建议装进 Program Files：程序在那里不能把书库放在自己的文件夹里，也记不住书库、不能自动更新。
-- **卸载（Windows）**：先关闭 JMFolio，再运行程序文件夹里的 `unins000.exe`。书库默认保留。书库就在程序文件夹的 `Data` 里时，卸载程序会先问一句，里面有一个默认不勾选的「同时删除书库」，下面写着书库的完整路径；勾选后连书库一起删除，无法恢复。放在别处的书库，卸载程序不会碰。
+- **卸载（Windows）**：先关闭 JMFolio，再运行程序文件夹里的 `unins000.exe`。卸载器会显示上次在这份 JMFolio 中打开的书库路径，包括其他磁盘上的书库。「同时删除书库」默认不勾选。勾选并确认卸载后，显示的整个文件夹及其所有内容都会永久删除。找不到这个书库时，只卸载程序。
 - **macOS** 请拖整个 JMFolio 文件夹，不要只拖 `JMFolio.app`：书库位置的记录和更新都存在这个文件夹里。书库本身默认在「文稿」里的 `JMFolio` 文件夹，所以卸载时把「应用程序」里的 JMFolio 文件夹移到废纸篓，或者用新下载的文件夹替换它，都不影响书库。
 - 想免安装的话，Windows 和 macOS 也有 `.zip`：Windows 解压后运行 `JMFolio\JMFolio.exe`；macOS 把 `JMFolio.app` 放进一个你自己建的文件夹再打开。Linux 的 `.tar.gz` 也是解压即用。Windows 和 Linux 的免安装版，书库默认在解压出来的 `JMFolio` 文件夹的 `Data` 里：删除这个文件夹会连书库一起删掉。
 
@@ -123,7 +123,7 @@ Get the package for your system from the [releases page](https://github.com/expl
 
 - **To add JMFolio to the Linux applications menu**, run `./JMFolio --install-launcher` in the extracted `JMFolio` folder. Run it again if you move that folder. To remove the menu entry, delete the `JMFolio.desktop` file at the path the command prints.
 - **The Windows installer** suggests `%LOCALAPPDATA%\Programs\JMFolio`; you can choose another folder, and no administrator rights are needed. You can tick a desktop shortcut and a Start menu shortcut. Apart from the shortcuts you tick, it writes only to the chosen folder and nothing to the registry, so JMFolio is not listed under Settings > Apps. Avoid Program Files: there JMFolio cannot keep the library in its own folder, remember the library or update itself.
-- **Uninstalling on Windows**: close JMFolio, then run `unins000.exe` in the program folder. The library is kept. When the library is the `Data` folder in the program folder, the uninstaller asks first: its dialog has an option **Also delete the library**, unticked, with the library's whole path below it. Tick it to delete the library as well; that cannot be undone. A library kept anywhere else is never touched.
+- **Uninstalling on Windows**: close JMFolio, then run `unins000.exe` in the program folder. The uninstaller shows the full path of the library this copy last opened, including a library on another drive. **Also delete the library** is unchecked by default. Checking it and confirming the uninstall permanently deletes the displayed folder and everything in it. If the library cannot be found, only the program is removed.
 - **On macOS**, drag the whole JMFolio folder, not just `JMFolio.app`: JMFolio keeps the record of the library's location and its updates in that folder. The library itself is in the `JMFolio` folder in Documents by default, so moving the JMFolio folder in Applications to the Trash, or replacing it with a newer download, leaves the library alone.
 - To skip installing, Windows and macOS also have a `.zip`. On Windows, extract it and run `JMFolio\JMFolio.exe`; on macOS, put `JMFolio.app` in a folder of its own and open it. The Linux `.tar.gz` runs where it is extracted, too. In these Windows and Linux copies the library is by default in `Data` inside the extracted `JMFolio` folder: deleting that folder deletes the library with it.
 
