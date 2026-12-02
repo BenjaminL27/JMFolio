@@ -18,7 +18,7 @@ CHECK_PREFIX = "jmfolio-check-"
 # Library preferences, such as the interface language.
 SETTINGS = "settings.json"
 SESSION = ".jm-session.json"
-DEFAULT_IMAGE_THREADS = 12
+DEFAULT_IMAGE_THREADS = 16
 
 
 def image_threads(value):
