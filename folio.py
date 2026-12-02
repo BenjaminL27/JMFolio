@@ -4062,7 +4062,12 @@ def reopen(target, create, progress, failure_title, undo=None):
         messagebox.showerror(failure_title, f"{target}\n\n{error}", parent=root)
 
     try:
-        child = subprocess.Popen(arguments, stdout=subprocess.PIPE)
+        # The new window must not hang on this one's console. When JMFolio was started from a .cmd file, the
+        # terminal closes as this process ends, and it would take everything still attached to it along: the
+        # new window gets a console of its own, unseen, and writes nothing to this one's.
+        apart = ({"stdin": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "creationflags": subprocess.CREATE_NO_WINDOW}
+                 if os.name == "nt" else {})
+        child = subprocess.Popen(arguments, stdout=subprocess.PIPE, **apart)
     except OSError as error:
         fail(error)
         return
