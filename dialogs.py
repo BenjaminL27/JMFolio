@@ -123,6 +123,8 @@ class WrapLabel(ttk.Label):
     """
 
     def __init__(self, master, wraplength, text="", textvariable=None, **options):
+        # The width is given as at 100 %; it grows with the zoom, as the text does.
+        wraplength = theme.px(wraplength)
         super().__init__(master, wraplength=wraplength, **options)
         self.width, self.variable, self.trace = wraplength, textvariable, None
         named = str(self.cget("font") or ttk.Style(master).lookup(str(self.cget("style")) or "TLabel", "font") or "TkDefaultFont")
@@ -196,7 +198,7 @@ class Tooltip:
         if self.widget.tk.call("tk", "windowingsystem") == "aqua":
             # Keep the hint from taking focus away from the window on macOS.
             self.window.tk.call("::tk::unsupported::MacWindowStyle", "style", self.window._w, "help", "noActivates")
-        tk.Label(self.window, text=wrap(text, tkfont.nametofont("TkDefaultFont"), 360), justify="left", wraplength=360,
+        tk.Label(self.window, text=wrap(text, tkfont.nametofont("TkDefaultFont"), theme.px(360)), justify="left", wraplength=theme.px(360),
                  background=theme.color("tooltip"), foreground=theme.color("strong"),
                  relief="solid", borderwidth=1, padx=6, pady=3).pack()
         self.window.wm_geometry(f"+{self.widget.winfo_rootx() + 8}+{self.widget.winfo_rooty() + self.widget.winfo_height() + 4}")

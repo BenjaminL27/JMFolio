@@ -150,6 +150,10 @@ class CardView:
         self.mode = "cards"
         self.rows, self.place = (), {}
         self.anchor = None
+        # The places of the covers and the room for a card's status, at the zoom in use.
+        self.card_cover = (theme.px(CARD_COVER[0]), theme.px(CARD_COVER[1]))
+        self.tile_cover = (theme.px(TILE_COVER[0]), theme.px(TILE_COVER[1]))
+        self.status_width = theme.px(STATUS_WIDTH)
         # The key that adds one card to the selection: Control, and Command too on macOS.
         self.adding = 0x0004 | (0x0008 if master.tk.call("tk", "windowingsystem") == "aqua" else 0)
         self.job = None
@@ -250,9 +254,9 @@ class CardView:
     def sizes(self):
         """The heights the fonts need: (card height, tile width, tile height, title line, text line)."""
         title, line = self.bold.metrics("linespace"), self.font.metrics("linespace")
-        card = max(CARD_COVER[1], 2 * title + 2 * line + 10) + 2 * PAD
-        tile_wide = TILE_COVER[0] + 2 * PAD
-        tile_high = TILE_COVER[1] + 2 * PAD + 4 + 2 * line + 2 * line + 4
+        card = max(self.card_cover[1], 2 * title + 2 * line + 10) + 2 * PAD
+        tile_wide = self.tile_cover[0] + 2 * PAD
+        tile_high = self.tile_cover[1] + 2 * PAD + 4 + 2 * line + 2 * line + 4
         return card, tile_wide, tile_high, title, line
 
     def arrange(self):
@@ -357,12 +361,12 @@ class CardView:
         _, _, _, title_line, line = self.sizes()
         self.frame(x, y, wide, high, chosen)
         cover_high = high - 2 * PAD
-        box = (round(cover_high * CARD_COVER[0] / CARD_COVER[1]), cover_high)
+        box = (round(cover_high * self.card_cover[0] / self.card_cover[1]), cover_high)
         self.cover(row, x + PAD, y + PAD, box)
         if boxes:
             self.box(x + PAD + 2, y + PAD + 2, chosen)
         left = x + PAD + box[0] + 12
-        room = max(40, x + wide - left - STATUS_WIDTH)
+        room = max(40, x + wide - left - self.status_width)
         title, second, tags, _ = self.words(row, about, room)
         strong = theme.color("selectfg" if chosen and theme.dark() else "text")
         top = y + PAD + 2
@@ -370,14 +374,14 @@ class CardView:
         top += 2 * title_line + 4
         canvas.create_text(left, top, text=second, anchor="nw", font=self.font, fill=theme.color("accent"))
         canvas.create_text(left, top + line + 4, text=tags, anchor="nw", font=self.font, fill=theme.color("muted"))
-        canvas.create_text(x + wide - 10, y + PAD + 4, text=clip(about["status"], self.font, STATUS_WIDTH - 20), anchor="ne",
+        canvas.create_text(x + wide - 10, y + PAD + 4, text=clip(about["status"], self.font, self.status_width - 20), anchor="ne",
                            font=self.font, fill=theme.color("muted"))
 
     def tile(self, row, x, y, wide, high, chosen, boxes):
         canvas, about = self.canvas, self.describe(row)
         _, _, _, _, line = self.sizes()
         self.frame(x, y, wide, high, chosen)
-        self.cover(row, x + PAD, y + PAD, TILE_COVER)
+        self.cover(row, x + PAD, y + PAD, self.tile_cover)
         if boxes:
             self.box(x + PAD + 2, y + PAD + 2, chosen)
         room = wide - 2 * PAD
@@ -385,7 +389,7 @@ class CardView:
         kept = self.texts.get(row)
         if kept is None or kept[0] != signature:
             kept = self.texts[row] = (signature, two_lines(about["title"], self.font, room), clip(about["author"], self.font, room))
-        top = y + PAD + TILE_COVER[1] + 4
+        top = y + PAD + self.tile_cover[1] + 4
         canvas.create_text(x + PAD, top, text="\n".join(kept[1]), anchor="nw", font=self.font, fill=theme.color("text"))
         canvas.create_text(x + PAD, top + 2 * line, text=kept[2], anchor="nw", font=self.font, fill=theme.color("accent"))
         if not about["usual"]:

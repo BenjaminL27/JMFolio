@@ -37,8 +37,6 @@ from openpyxl.drawing.image import Image as ExcelImage
 root = tk.Tk()
 # Until a library is open, the interface follows the system language and the system's light or dark colors.
 set_language(system_language())
-style = theme.start(root)
-theme.apply(root, theme.resolve("system", root))
 WINDOWING = root.tk.call("tk", "windowingsystem")
 if WINDOWING == "win32":
     root.iconbitmap(default=str(resource_dir() / "assets" / "JMFolio.ico"))
@@ -199,6 +197,30 @@ def open_library():
                 messagebox.showerror(tr("Could not open library"), f"{folder}\n\n{error}", parent=root)
         hint, folder = folder, None
 
+# The zoom of the interface, chosen in the View menu and saved in the library.
+ZOOMS = (0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
+
+def saved_zoom():
+    """The zoom saved in the library that is about to open. Tk has to be told before anything is drawn, so
+    the library's settings are read ahead of opening it. A first start, and a library that is chosen in a
+    dialog instead, open at 100 %."""
+    folder, _ = requested_library()
+    if folder is None and POINTER is not None:
+        folder = read_pointer(POINTER)
+    try:
+        value = read_settings(folder).get("zoom") if folder is not None and is_library(folder) else None
+    except (OSError, ValueError):
+        value = None
+    return float(value) if value in ZOOMS else 1.0
+
+theme.zoom = saved_zoom()
+if theme.zoom != 1.0:
+    # Everything measured in points follows: the text and the theme's own spacing. Sizes written in pixels
+    # go through theme.px().
+    root.tk.call("tk", "scaling", float(root.tk.call("tk", "scaling")) * theme.zoom)
+# Until a library is open, the colors are the system's light or dark ones.
+style = theme.start(root)
+theme.apply(root, theme.resolve("system", root))
 # library_lock stays referenced for the whole session; the lock ends with the process.
 library, library_lock, db, legacy = open_library()
 # A language chosen in this library wins over the system language.
@@ -376,7 +398,7 @@ class Checkboxes:
         self.table, self.column = table, column
         self.marked = set()
         table.heading(column, text=UNCHECKED, command=self.toggle_all)
-        table.column(column, width=34, minwidth=34, stretch=False, anchor="center")
+        table.column(column, width=theme.px(34), minwidth=theme.px(34), stretch=False, anchor="center")
         table.bind("<ButtonPress-1>", self.pressed, add="+")
         table.bind("<<TreeviewSelect>>", self.sync, add="+")
 
@@ -741,8 +763,8 @@ def review_ocr():
 
     window = tk.Toplevel(root)
     window.title(tr("Review recognition · {key}", key=key))
-    window.geometry("720x480")
-    window.minsize(630, 420)
+    window.geometry(f"{theme.px(720)}x{theme.px(480)}")
+    window.minsize(theme.px(630), theme.px(420))
     window.transient(root)
     notebook = ttk.Notebook(window)
     notebook.pack(expand=True, fill="both", padx=12, pady=12)
@@ -1151,7 +1173,7 @@ class ImportPreview:
     def build(self):
         self.reset()
         window=self.window=tk.Toplevel(root)
-        window.title(tr("Import preview")); window.geometry("860x420"); window.minsize(640,300)
+        window.title(tr("Import preview")); window.geometry(f"{theme.px(860)}x{theme.px(420)}"); window.minsize(theme.px(640),theme.px(300))
         window.transient(root)
         window.protocol("WM_DELETE_WINDOW",self.close)
         # Packed from the bottom first, so a short window shrinks the list and keeps the buttons.
@@ -1687,8 +1709,8 @@ def recently_deleted():
     clear_deleted(library)
     window = tk.Toplevel(root)
     window.title(tr("Recently Deleted"))
-    window.geometry("720x400")
-    window.minsize(520, 280)
+    window.geometry(f"{theme.px(720)}x{theme.px(400)}")
+    window.minsize(theme.px(520), theme.px(280))
     window.transient(root)
     actions = ttk.Frame(window, padding=(12, 0, 12, 12))
     actions.pack(side="bottom", fill="x")
@@ -1896,8 +1918,8 @@ def manage_files():
         return
     window = tk.Toplevel(root)
     window.title(tr("Manage files · {key}", key=key))
-    window.geometry("800x440")
-    window.minsize(680, 320)
+    window.geometry(f"{theme.px(800)}x{theme.px(440)}")
+    window.minsize(theme.px(680), theme.px(320))
     window.transient(root)
     working = False
     # Packed from the bottom first, so a small window shrinks the list and keeps the buttons.
@@ -2828,11 +2850,11 @@ class TaskList:
     def build(self):
         window=self.window=tk.Toplevel(root)
         window.title(tr("Task list"))
-        window.minsize(600,340)
+        window.minsize(theme.px(600),theme.px(340))
         window.transient(root)
         # At the lower right of the main window, where it covers the list least.
         root.update_idletasks()
-        width,height=760,470
+        width,height=theme.px(760),theme.px(470)
         x=root.winfo_rootx()+max(0,root.winfo_width()-width-30)
         y=root.winfo_rooty()+max(0,root.winfo_height()-height-60)
         window.geometry(f"{width}x{height}+{max(0,x)}+{max(0,y)}")
@@ -3867,6 +3889,9 @@ def set_view(mode=None):
         if not cards.canvas.winfo_manager():
             cards.canvas.pack(fill="both",expand=True)
         cards.changed()
+    # The box next to Sort and the View menu both say which view it is.
+    view_choice.set(tr(VIEW_LABELS[view_mode]))
+    view_var.set(view_mode)
     root.update_idletasks()
     if chosen:
         tree.see(chosen[0])
@@ -3875,6 +3900,33 @@ def set_view(mode=None):
 def choose_view(_=None):
     view_box.selection_clear()
     set_view(next((mode for mode,label in VIEW_LABELS.items() if tr(label)==view_choice.get()),view_mode))
+
+def change_zoom():
+    """Save the zoom chosen in the View menu in the library, and open the window again at that size."""
+    zoom=float(zoom_var.get())
+    if zoom==theme.zoom:
+        return
+    if import_running or switch_pending:
+        zoom_var.set(str(theme.zoom))
+        messagebox.showinfo(tr("Import in progress"),tr("Wait for the current import to finish before changing the zoom."),parent=root)
+        return
+    def switch():
+        settings=read_settings(library)
+        try:
+            write_settings(library,{**settings,"zoom":zoom})
+        except OSError as error:
+            zoom_var.set(str(theme.zoom))
+            messagebox.showerror(tr("Could not change the zoom"),str(error),parent=root)
+            return
+        def undo():
+            zoom_var.set(str(theme.zoom))
+            try:
+                write_settings(library,settings)
+            except OSError:
+                pass
+        reopen(library,False,tr("Opening the window again at {zoom}…",zoom=f"{zoom:.0%}"),tr("Could not change the zoom"),undo)
+    if not finish_tasks(switch):
+        zoom_var.set(str(theme.zoom))
 
 def card_about(row):
     """What a card says about a row of the list, a library comic or a JM search result. A result has no
@@ -4210,8 +4262,8 @@ class TagPanel:
         # Below the button, kept on the screen.
         x=min(tags_button.winfo_rootx(),root.winfo_screenwidth()-340)
         y=min(tags_button.winfo_rooty()+tags_button.winfo_height()+6,root.winfo_screenheight()-520)
-        window.geometry(f"320x440+{max(x,0)}+{max(y,0)}")
-        window.minsize(260,280)
+        window.geometry(f"{theme.px(320)}x{theme.px(440)}+{max(x,0)}+{max(y,0)}")
+        window.minsize(theme.px(260),theme.px(280))
         frame=ttk.Frame(window,padding=12); frame.pack(fill="both",expand=True)
         WrapLabel(frame,290,text=tr("Click a tag to show only the comics that have it. With several tags chosen, a comic must have them all."),
                   justify="left").pack(anchor="w")
@@ -4226,9 +4278,9 @@ class TagPanel:
         ttk.Button(actions,text=tr("Close"),command=self.close).pack(side="right")
         table=self.table=ttk.Treeview(frame,columns=("check","tag","count"),show="headings",selectmode="browse")
         bar=ttk.Scrollbar(frame,command=table.yview); bar.pack(side="right",fill="y"); table.configure(yscrollcommand=bar.set)
-        table.column("check",width=34,minwidth=34,stretch=False,anchor="center")
-        table.column("tag",width=160,minwidth=80)
-        table.column("count",width=70,minwidth=50,stretch=False,anchor="e")
+        table.column("check",width=theme.px(34),minwidth=theme.px(34),stretch=False,anchor="center")
+        table.column("tag",width=theme.px(160),minwidth=theme.px(80))
+        table.column("count",width=theme.px(70),minwidth=theme.px(50),stretch=False,anchor="e")
         table.heading("tag",command=lambda:self.sort(True))
         table.heading("count",command=lambda:self.sort(False))
         table.pack(fill="both",expand=True)
@@ -4907,7 +4959,7 @@ def set_actions():
         review_button.pack_forget()
     update_download_panel()
 
-style.configure("Treeview",rowheight=34)
+style.configure("Treeview",rowheight=theme.px(34))
 # Occasional library actions live in the Library menu; the toolbar keeps the two ways to add comics.
 menubar=tk.Menu(root)
 library_menu=tk.Menu(menubar,tearoff=False)
@@ -4918,13 +4970,25 @@ library_menu.add_command(label=tr("Task list…"),command=lambda:task_list.show(
 library_menu.add_separator()
 library_menu.add_command(label=tr("Show in folder"),command=lambda:open_folder(library))
 MENU_SWITCH,MENU_EXPORT,MENU_TRASH=0,1,2
+# View: how the list looks, and the zoom of the whole interface, from half the usual size to twice.
+view_menu=tk.Menu(menubar,tearoff=False)
+view_var=tk.StringVar(value=view_mode)
+zoom_var=tk.StringVar(value=str(theme.zoom))
+for mode,label in VIEW_LABELS.items():
+    view_menu.add_radiobutton(label=tr(label),variable=view_var,value=mode,command=lambda:set_view(view_var.get()))
+view_menu.add_separator()
+view_menu.add_command(label=tr("Zoom (the window opens again)"),state="disabled")
+for zoom in ZOOMS:
+    view_menu.add_radiobutton(label=f"{zoom:.0%}",variable=zoom_var,value=str(zoom),command=change_zoom)
 if menus.OWN:
     # The system's menu bar cannot follow the appearance: a row of JMFolio's own stands in for it, with the same menus.
     menu_row=menus.MenuBar(root)
     menu_row.pack(fill="x")
     menu_row.add(tr("Library"),library_menu)
+    menu_row.add(tr("View"),view_menu)
 else:
     menubar.add_cascade(label=tr("Library"),menu=library_menu)
+    menubar.add_cascade(label=tr("View"),menu=view_menu)
     root.configure(menu=menubar)
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
 # The name is set in Comic Sans MS where the system has it, as Windows and macOS do, else in the serif it had.
@@ -5023,14 +5087,14 @@ review_button=ttk.Button(single_panel,command=review_ocr)
 # For a comic without a readable ZIP: Download to library and Import ZIP…; while it downloads, its progress.
 download_box=ttk.Frame(single_panel)
 download_text=tk.StringVar()
-download_label=WrapLabel(download_box,theme.px(SIDE_WIDTH-20),textvariable=download_text,justify="left")
+download_label=WrapLabel(download_box,SIDE_WIDTH-20,textvariable=download_text,justify="left")
 download_label.pack(anchor="w",pady=(0,2))
 download_actions=ttk.Frame(download_box); download_actions.pack(fill="x")
 download_choices=[ttk.Button(download_actions) for _ in range(5)]
 single_panel.pack(fill="x")
 multi_panel=ttk.Frame(side)
 multi_text=tk.StringVar()
-WrapLabel(multi_panel,theme.px(SIDE_WIDTH-20),textvariable=multi_text,justify="left").pack(anchor="w",pady=(0,8))
+WrapLabel(multi_panel,SIDE_WIDTH-20,textvariable=multi_text,justify="left").pack(anchor="w",pady=(0,8))
 # Each batch action takes the selection of the moment it is clicked.
 multi_download=ttk.Button(multi_panel,command=lambda:download_selected())
 multi_download.pack(fill="x",pady=2)
@@ -5044,7 +5108,7 @@ result_panel=ttk.Frame(side)
 result_actions=ttk.Frame(result_panel); result_actions.pack(fill="x")
 result_choices=[ttk.Button(result_actions) for _ in range(5)]
 result_state=tk.StringVar(); result_details=tk.StringVar()
-WrapLabel(result_panel,theme.px(SIDE_WIDTH-20),textvariable=result_state,justify="left").pack(anchor="w",pady=(6,0))
+WrapLabel(result_panel,SIDE_WIDTH-20,textvariable=result_state,justify="left").pack(anchor="w",pady=(6,0))
 # Read-only text: it can be selected and copied, and the wheel scrolls it. details and result_details keep
 # the same words for whoever reads them back.
 info_frame=ttk.Frame(side); info_frame.pack(fill="both",expand=True,pady=(10,0))
@@ -5127,7 +5191,7 @@ scroll=ttk.Scrollbar(body,command=tree.yview); scroll.pack(side="right",fill="y"
 # The window's width goes to the title and the author; the JM number and the status keep theirs.
 for c,w,narrowest in zip(COLUMN_LABELS,(100,270,125,85),(90,120,60,76)):
     tree.heading(c,text=tr(COLUMN_LABELS[c]),command=lambda name=c:sort_catalog(name))
-    tree.column(c,width=w,minwidth=narrowest,stretch=c in ("Title","Author"))
+    tree.column(c,width=theme.px(w),minwidth=theme.px(narrowest),stretch=c in ("Title","Author"))
 list_boxes=Checkboxes(tree)
 trade_column_widths(tree,fixed=("check",))
 def copy_jm(event):
