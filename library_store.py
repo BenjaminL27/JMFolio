@@ -44,6 +44,7 @@ LOCK = ".jmfolio-lock"
 TEMP = ".jmfolio-temp"
 # The library format this version writes, kept in SQLite's user_version. Earlier versions left it at 0.
 # Format 1 adds when a comic was added and last changed, and when each edition was last read.
+# Formats 2 and 3 add the JM edition's page list and the last list observed for personal editions.
 FORMAT = 3
 SCHEMA = """
 CREATE TABLE books(id TEXT PRIMARY KEY, meta TEXT NOT NULL DEFAULT '{}', cover TEXT, added TEXT, updated TEXT);
@@ -139,8 +140,9 @@ def write_settings(folder, settings):
 
 def write_private_json(folder, filename, data):
     folder = Path(folder)
+    staging = folder / TEMP
     with ExitStack() as cleanup:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, prefix=".jmfolio-",
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=staging if staging.is_dir() else folder, prefix=".jmfolio-",
                                          suffix=".json", delete=False) as out:
             pending = Path(out.name)
             cleanup.callback(pending.unlink, missing_ok=True)

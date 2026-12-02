@@ -25,11 +25,11 @@ import dialogs
 from dialogs import Tooltip, WrapLabel, ask_number, ask_text
 import i18n
 from i18n import LANGUAGES, field_for_header, field_name, set_language, system_language, tr, variants
-from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
-                           DEFAULT_IMAGE_THREADS, image_threads, install_note, library_file, open_catalog, read_pointer, read_session, read_settings, write_session,
-                           remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_settings)
+from library_store import (CATALOG, DEFAULT_IMAGE_THREADS, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog,
+                           image_threads, install_note, is_library, library_file, open_catalog, read_pointer, read_session,
+                           read_settings, remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_session, write_settings)
 from library_files import (SCREENSHOT, TRASH, chapters_of, clear_deleted, comic_day, current_cover, day, delete_item, edition_label,
-                           edition_path, free_path, move_to_comic, pack_pages, rename_edition, replace_edition, restore,
+                           edition_path, file_digest, free_path, move_to_comic, pack_pages, rename_edition, replace_edition, restore,
                            track_edition, trash_comic, trash_file, trash_items)
 from listing_ocr import clean_title, comparable, verify_listing_metadata
 import components
@@ -491,11 +491,6 @@ def copy_atomic(src,dest):
         with tmp,src.open("rb") as inp: shutil.copyfileobj(inp,tmp)
         os.replace(tmp.name,dest)
     finally: Path(tmp.name).unlink(missing_ok=True)
-def digest(p):
-    h=hashlib.sha256()
-    with p.open("rb") as f:
-        for chunk in iter(lambda:f.read(1048576),b""): h.update(chunk)
-    return h.hexdigest()
 # The status line at the bottom left says what JMFolio is doing or has just done, and its color says how that
 # went: green for what worked, red for what failed, yellow for what was canceled or left undone without
 # anything having gone wrong, and the usual color for everything else.
@@ -704,7 +699,7 @@ def prepare_import(path):
             picture=ImageOps.exif_transpose(original)
         return prepare_screenshot(picture)
     if extension==".zip":
-        return index_zip(path), digest(path)
+        return index_zip(path), file_digest(path)
     raise ValueError(tr("Choose a ZIP, XLSX, PNG, JPEG or WebP file"))
 
 def apply_screenshot(prepared, path=None, contents=None, confirmed=None):
@@ -740,7 +735,7 @@ def apply_screenshot(prepared, path=None, contents=None, confirmed=None):
                 return None
     crop = choose_crop(picture, bounds) if path else None
     extension = path.suffix.lower() if path else ".png"
-    fingerprint = digest(path) if path else hashlib.sha256(contents).hexdigest()
+    fingerprint = file_digest(path) if path else hashlib.sha256(contents).hexdigest()
     destination = directory(key) / ("listing-" + fingerprint[:16] + extension)
     if path:
         copy_atomic(path, destination)
@@ -1074,7 +1069,7 @@ def apply_import(path,prepared,confirmed=None,details=None,manifest=None):
             cover = None
         known = edition_path(db, library, key, fingerprint)
         destination = known or directory(key) / (fingerprint + ".zip")
-        if os.path.lexists(destination) and (not destination.is_file() or digest(destination) != fingerprint):
+        if os.path.lexists(destination) and (not destination.is_file() or file_digest(destination) != fingerprint):
             destination = free_path(destination.parent, destination.name)
         note = None
         with db:
@@ -2944,6 +2939,8 @@ def verify_status(task):
             return tr("{reason}, and {problem} · the details are as they were",reason=because,problem=error)
         if isinstance(error,VerifyProblem):
             return str(error)
+        if isinstance(error,jm_source.JmError):
+            return failure_reason(error)
         return tr("Could not verify the details: {error}",error=error)
     waiting=len(ocr_reviews.get(task["key"],(None,{}))[1])
     review=" · "+tr("{count} to review",count=waiting) if waiting else ""
@@ -3020,7 +3017,7 @@ def task_explanation(task):
     """Everything known about a task, for the area below the task list."""
     text=f"{task_operation(task)} · {task_item(task)}\n{task_detail(task)}"
     error=task.get("error")
-    if task["state"]=="failed" and task["kind"]=="download" and str(error or "") and str(error) not in text:
+    if task["state"]=="failed" and task["kind"] in ("download","verify") and str(error or "") and str(error) not in text:
         # What jmcomic or the system said, for whoever has to find out more.
         text+="\n"+tr("Details: {error}",error=f"{type(error).__name__}: {error}")
     if task["kind"]=="verify" and task["state"]=="done":
@@ -3044,7 +3041,7 @@ def task_choices(task):
     if state!="failed":
         return []
     # For a check, what matters is why JMComic gave nothing.
-    error=task["why"] if task["kind"]=="verify" else task["error"]
+    error=task.get("why") or task["error"]
     if isinstance(error,jm_source.NotFound) and not JM.user:
         # It may be a comic that only accounts can see.
         return [(tr("Log in and try again"),lambda:log_in(then=lambda:tasks.retry(task)))]

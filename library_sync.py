@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import zipfile
+import zlib
 
 from library_files import file_digest
 from library_store import library_file
@@ -48,7 +49,7 @@ def inspect_editions(editions, check):
                         while data.read(1 << 20):
                             check()
             healthy.add(edition.fingerprint)
-        except (FileNotFoundError, zipfile.BadZipFile, KeyError, EOFError):
+        except (FileNotFoundError, zipfile.BadZipFile, zlib.error, NotImplementedError, KeyError, EOFError):
             continue
     return healthy
 

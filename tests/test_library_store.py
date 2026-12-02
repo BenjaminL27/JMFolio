@@ -36,6 +36,12 @@ def interrupt_a_write(folder):
 
 
 class LibraryStoreTests(unittest.TestCase):
+    def test_download_limit_accepts_custom_integers_and_both_endpoints(self):
+        for value in [1, 13, 32, " 13 ", "1", "32"]:
+            self.assertEqual(library_store.image_threads(value), int(value))
+        for value in (0, 33, True, 1.5, "8.5", "-1", "1e1", "", None):
+            self.assertIsNone(library_store.image_threads(value))
+
     def test_login_stays_private_to_one_library_and_logout_clears_it(self):
         record = dict(username="reader", cookies={"AVS": "test-session"}, user_id="1")
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as other:

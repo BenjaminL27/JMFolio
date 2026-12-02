@@ -42,7 +42,7 @@ JMFolio 把漫画、封面、截图、阅读进度和设置都放在一个文件
 
 JMFolio 在程序文件夹里记下上次的书库（`.folio-library`），下次直接打开；在「书库 → 切换书库…」可以换到另一个书库。书库在程序文件夹里时，整个文件夹改名、移到别的盘或拷到另一台电脑后，打开的仍是里面的书库。同一个书库同时只能在一个窗口里打开。
 
-JMFolio 将漫画和设置保存在书库里，更新文件放在程序文件夹里，用完的临时文件会删掉。你可以按书库的位置决定保留哪些文件。
+JMFolio 将漫画和设置保存在书库里，更新文件放在程序文件夹里，用完的临时文件会删掉。下载并发数保存在书库的 `settings.json`。勾选「保持登录」时，会话保存在同一书库的 `.jm-session.json`，退出 JM 登录会删除这个文件。
 
 - 书库在程序文件夹的 `Data` 里时，**删除程序文件夹会连书库一起删掉**。想留着书库，先把 `Data` 文件夹移到别处，以后在第一次启动的对话框里点「更改…」选它，或用「切换书库…」打开它。
 - 书库在别处时（macOS 的默认位置就是），删掉程序文件夹只卸载程序，书库原样留下。
@@ -148,7 +148,7 @@ The dialog shows the whole path and the room left on its disk. **Use this locati
 
 JMFolio remembers the last library in `.folio-library` in its program folder and opens it the next time; **Library → Switch library…** opens another one. A library inside the program folder is still found after the whole folder is renamed, moved to another disk or copied to another computer. A library can be open in one JMFolio window at a time.
 
-JMFolio keeps your comics and settings in the library and stages updates in the program folder. It deletes its temporary files after use. You decide whether to keep or delete the library.
+JMFolio keeps your comics and settings in the library and stages software updates in the program folder. It deletes its temporary files after use. The download limit is in the library’s `settings.json`. Choosing **Keep me logged in** saves the session in the same library’s `.jm-session.json`, which is removed when you log out.
 
 - When the library is `Data` in the program folder, **deleting the program folder deletes the library with it**. To keep the library, move the `Data` folder somewhere else first; later, choose it with **Change…** at a first start, or open it with **Switch library…**.
 - When the library is elsewhere, as it is by default on macOS, deleting the program folder removes only the program.
