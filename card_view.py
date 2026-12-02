@@ -150,6 +150,8 @@ class CardView:
         self.mode = "cards"
         self.rows, self.place = (), {}
         self.anchor = None
+        # The key that adds one card to the selection: Control, and Command too on macOS.
+        self.adding = 0x0004 | (0x0008 if master.tk.call("tk", "windowingsystem") == "aqua" else 0)
         self.job = None
         self.cells = (1, 1, 1, 0)
         self.texts = {}
@@ -414,7 +416,7 @@ class CardView:
         table = self.table
         if self.single():
             table.selection_set(row)
-        elif on_box or event.state & 0x0004:
+        elif on_box or event.state & self.adding:
             # The box, or Control: this card alone changes.
             table.selection_toggle(row)
         elif event.state & 0x0001 and self.anchor in self.place:
