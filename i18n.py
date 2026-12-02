@@ -685,6 +685,7 @@ ZH = {
     "Views {count}": "观看 {count}",
     "On JMComic": "未入库",
     "In library": "已在书库",
+    "In library, no file": "已在书库，缺文件",
     "Show in library": "在书库中查看",
     "Download and add": "下载并添加",
     "Download to library": "下载到书库",

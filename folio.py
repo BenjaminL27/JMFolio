@@ -4784,15 +4784,20 @@ def in_library(key):
     return db.execute("SELECT 1 FROM books WHERE id=?",(key,)).fetchone() is not None
 
 def result_status(key):
-    """The status column of a JM search result."""
+    """The status column of a comic of JMComic, in Explore's results or in My favorites: where its download
+    is, or whether the library has it, and has its file."""
     state=tasks.state(key)
     if state=="running":
         return tr("Downloading…")
     if state=="waiting":
         return tr("Waiting to download")
-    if in_library(key):
+    listed=in_library(key)
+    if listed and readable().get(key):
         return tr("In library")
-    return tr("Download failed") if state=="failed" else tr("On JMComic")
+    if state=="failed":
+        return tr("Download failed")
+    # The library may have a comic's details alone: then it cannot be read from there yet.
+    return tr("In library, no file") if listed else tr("On JMComic")
 
 def set_search_mode():
     """Show the chosen tab. What is typed in the search box stays."""
