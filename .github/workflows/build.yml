@@ -149,7 +149,19 @@ jobs:
               ditto dist/JMFolio.app dmg/JMFolio/JMFolio.app
               ln -s /Applications dmg/Applications
               cp installer/dmg-readme.txt "dmg/安装说明 Install.txt"
-              hdiutil create -volname JMFolio -srcfolder dmg -ov -format UDZO "upload/$name.dmg"
+              for attempt in 1 2 3; do
+                create_status=0
+                create_log=$(LC_MESSAGES=C hdiutil create -volname JMFolio -srcfolder dmg \
+                  -ov -format UDZO "upload/$name.dmg" 2>&1) || create_status=$?
+                printf '%s\n' "$create_log"
+                if (( create_status == 0 )); then break; fi
+                if [[ "$create_log" != *"hdiutil: create failed - Resource busy"* ]] || (( attempt == 3 )); then
+                  exit "$create_status"
+                fi
+                delay=$((5 * attempt))
+                echo "::warning::DMG creation reported Resource busy. Retrying in $delay seconds."
+                sleep "$delay"
+              done
               dmg_mount="$RUNNER_TEMP/jmfolio-dmg"
               mkdir -p "$dmg_mount"
               hdiutil attach -readonly -nobrowse -mountpoint "$dmg_mount" "upload/$name.dmg"
