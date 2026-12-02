@@ -17,6 +17,15 @@ CATALOG = "catalog.sqlite"
 CHECK_PREFIX = "jmfolio-check-"
 # Library preferences, such as the interface language.
 SETTINGS = "settings.json"
+SESSION = ".jm-session.json"
+DEFAULT_IMAGE_THREADS = 16
+
+
+def image_threads(value):
+    """An integer suitable for a single download. Also accepts text from the editable combo box."""
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit() and len(value.strip()) <= 2:
+        value = int(value.strip())
+    return value if type(value) is int and 1 <= value <= 32 else None
 
 
 def system_temp():
@@ -35,12 +44,13 @@ LOCK = ".jmfolio-lock"
 TEMP = ".jmfolio-temp"
 # The library format this version writes, kept in SQLite's user_version. Earlier versions left it at 0.
 # Format 1 adds when a comic was added and last changed, and when each edition was last read.
-FORMAT = 1
+# Formats 2 and 3 add the JM edition's page list and the last list observed for personal editions.
+FORMAT = 3
 SCHEMA = """
 CREATE TABLE books(id TEXT PRIMARY KEY, meta TEXT NOT NULL DEFAULT '{}', cover TEXT, added TEXT, updated TEXT);
-CREATE TABLE editions(id TEXT, hash TEXT, path TEXT, pages TEXT, position INTEGER DEFAULT 0, read_at TEXT,
+CREATE TABLE editions(id TEXT, hash TEXT, path TEXT, pages TEXT, position INTEGER DEFAULT 0, read_at TEXT, jm_manifest TEXT, jm_observed TEXT,
                       PRIMARY KEY(id,hash));
-PRAGMA user_version=1;
+PRAGMA user_version=3;
 """
 
 
@@ -125,14 +135,46 @@ def read_settings(folder):
 
 def write_settings(folder, settings):
     """Replace the library's preferences in one step."""
+    write_private_json(folder, SETTINGS, settings)
+
+
+def write_private_json(folder, filename, data):
     folder = Path(folder)
+    staging = folder / TEMP
     with ExitStack() as cleanup:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, prefix=".settings-",
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=staging if staging.is_dir() else folder, prefix=".jmfolio-",
                                          suffix=".json", delete=False) as out:
             pending = Path(out.name)
             cleanup.callback(pending.unlink, missing_ok=True)
-            json.dump(settings, out, ensure_ascii=False, indent=2)
-        pending.replace(folder / SETTINGS)
+            json.dump(data, out, ensure_ascii=False, indent=2)
+        pending.replace(folder / filename)
+
+
+def session_record(data):
+    if not isinstance(data, dict) or not isinstance(data.get("username"), str) or not data["username"]:
+        return None
+    cookies = data.get("cookies")
+    if not isinstance(cookies, dict) or not cookies.get("AVS") or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in cookies.items()):
+        return None
+    return {"username": data["username"], "cookies": cookies, "user_id": str(data.get("user_id") or "")}
+
+
+def read_session(folder):
+    try:
+        return session_record(json.loads((Path(folder) / SESSION).read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return None
+
+
+def write_session(folder, data):
+    if data is None:
+        (Path(folder) / SESSION).unlink(missing_ok=True)
+    else:
+        record = session_record(data)
+        if record is None:
+            raise ValueError(tr("JMComic did not return a reusable login."))
+        write_private_json(folder, SESSION, record)
 
 
 def stored_path(folder, path):
@@ -249,7 +291,8 @@ def upgrade(db, folder):
     db.execute("BEGIN IMMEDIATE")
     try:
         if not current:
-            for table, column in (("books", "added"), ("books", "updated"), ("editions", "read_at")):
+            for table, column in (("books", "added"), ("books", "updated"), ("editions", "read_at"),
+                                  ("editions", "jm_manifest"), ("editions", "jm_observed")):
                 if column not in {row[1] for row in db.execute(f"PRAGMA main.table_info({table})")}:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
         rows = db.execute("SELECT id, added, updated FROM books ORDER BY rowid").fetchall()
@@ -299,6 +342,8 @@ def open_catalog(folder, create=False, *, initialize_temp=False):
                 rollback.callback(directory.rmdir)
         if initialize_temp:
             if not create:
+                from library_files import recover_replacements
+                recover_replacements(db, folder)
                 finish_interrupted_installs(db, folder)
             prepare_temp(folder)
         rollback.pop_all()

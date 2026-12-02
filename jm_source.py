@@ -10,8 +10,8 @@ the system proxy settings.
 """
 from datetime import datetime
 from pathlib import Path
-import re
 import threading
+from urllib.parse import urlsplit
 
 # Imported here, not when first used: each copy of this module, the built-in one or a component's,
 # stays with the jmcomic it was loaded with.
@@ -27,7 +27,7 @@ except ImportError as error:
 else:
     MISSING = ""
 
-INTERFACE = 2
+INTERFACE = 3
 # A request gives up when the site does not connect within this many seconds, or sends nothing for as long.
 NO_RESPONSE_LIMIT = 10
 # Tries of one request, the first one included.
@@ -144,10 +144,6 @@ def translate(error):
     return unreachable
 
 
-def natural(name):
-    return [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", name)]
-
-
 def day_of(stamp):
     """The local date of a time the site gives as seconds since 1970, as YYYY-MM-DD; "" for anything else."""
     try:
@@ -178,6 +174,16 @@ def describe(album):
         "likes": str(getattr(album, "likes", "") or "").strip(),
         "views": str(getattr(album, "views", "") or "").strip(),
     }
+
+
+def chapter_record(photo):
+    """The stable chapter ID and ordered page paths, without the image server or temporary query."""
+    names = [urlsplit(str(page)).path for page in photo.page_arr or ()]
+    if not names or not all(names):
+        problem = Incomplete("The chapter has no complete page list")
+        problem.step = "chapter"
+        raise problem
+    return [str(photo.photo_id), names]
 
 
 class Reading:
@@ -228,6 +234,19 @@ class Reading:
         except Exception as error:
             raise translate(error) from error
 
+    def manifest(self, control):
+        records = []
+        for chapter in range(self.chapters):
+            if control.is_cancelled:
+                raise Cancelled()
+            try:
+                records.append(chapter_record(self._photo(chapter)))
+            except Exception as error:
+                raise translate(error) from error
+        if not records:
+            raise Incomplete("The comic has no chapters")
+        return records
+
     def fetch(self, chapter, page, folder):
         """Download page of chapter into folder, unless it is there already. The file is named by chapter and
         page, so the files of a comic sort in reading order. A page that cannot be written to the disk raises
@@ -253,16 +272,19 @@ class Source:
     def __init__(self, image_threads=4):
         self.image_threads = image_threads
         self.user = None
+        self._auth = {}
         self._lock = threading.Lock()
         self._option = None
         self._reading_retries = 0
 
-    def _settings(self, folder):
+    def _settings(self, folder, image_threads=None):
         return {
+            "auth": self._auth.copy(),
             "dir_rule": {"base_dir": str(folder), "rule": "Bd / Pindex"},
             "download": {"cache": True, "image": {"decode": True, "suffix": None},
-                         "threading": {"image": self.image_threads, "photo": 1}},
-            "client": {"retry_times": TRIES - 1, "postman": {"meta_data": request_limits()}},
+                         "threading": {"image": self.image_threads if image_threads is None else image_threads, "photo": 1}},
+            # A library check needs the current page list, including on its second run in one session.
+            "client": {"cache": False, "retry_times": TRIES - 1, "postman": {"meta_data": request_limits()}},
         }
 
     def client(self, retry_from=None):
@@ -358,7 +380,32 @@ class Source:
         except Exception as error:
             raise Unreachable(f"{type(error).__name__}: {error}") from error
         self.user = username
+        self._auth = dict(username=username, cookies=dict(client.get_meta_data("cookies") or {}),
+                          user_id=str(getattr(client, "_user_id", "") or ""))
         return username
+
+    def session_data(self):
+        return dict(self._auth)
+
+    def restore_session(self, record):
+        """Install a library's saved credentials before the first request, including offline starts."""
+        with self._lock:
+            self._auth = dict(record)
+            self.user = record["username"]
+            self._option = None
+
+    def check_session(self):
+        """A read-only account request. Only JM's explicit unauthenticated reply expires a login."""
+        try:
+            client = self.client()
+            reply = client.req_api(client.API_FAVORITE, require_success=False, params={"page": 1, "folder_id": "0"})
+            if reply.http_code in (200, 401) and str(reply.json().get("code")) == "401":
+                return False
+            if reply.is_success and isinstance(reply.res_data, dict) and "list" in reply.res_data:
+                return True
+        except Exception:
+            pass
+        raise Unreachable("The saved login could not be checked.")
 
     def cover(self, number, small=True):
         """The cover picture of number as the site serves it, in bytes: the small one of search pages, or the
@@ -373,6 +420,7 @@ class Source:
         """Forget the login by starting a new session."""
         with self._lock:
             self._option = None
+            self._auth = {}
         self.user = None
 
     def test_catalog(self):
@@ -395,7 +443,7 @@ class Source:
         except Exception as error:
             raise translate(error) from error
 
-    def download(self, number, folder, progress=None, control=None):
+    def download(self, number, folder, progress=None, control=None, *, image_threads=None):
         """Download the whole comic into folder. Returns (details, page files in reading order).
 
         progress(report) is called from download threads with a dict: "step" is "details" while the comic's
@@ -408,10 +456,13 @@ class Source:
         the OSError itself.
         """
         client = self.client()
-        option = jmcomic.JmOption.construct(self._settings(folder))
+        reconnect = self.client
+        option = jmcomic.JmOption.construct(self._settings(folder, image_threads))
         control = control if control is not None else new_control()
         state = {"step": "details", "pages": 0, "total": 0, "chapter": 0, "chapters": 0}
         counted = {"pages": 0, "chapters": 0, "failure": None}
+        chapters = {}
+        downloaded = {}
         lock = threading.Lock()
 
         def report():
@@ -452,7 +503,13 @@ class Source:
                     raise
 
             def before_photo(self, photo):
+                if not photo.page_arr:
+                    # As in the online reader, an empty chapter can be a transient JM reply.
+                    replacement = reconnect(client).get_photo_detail(photo.photo_id, fetch_album=False)
+                    replacement.from_album = photo.from_album
+                    photo.__dict__.update(replacement.__dict__)
                 with lock:
+                    chapters[str(photo.photo_id)] = chapter_record(photo)
                     state["chapter"] += 1
                     counted["pages"] += len(photo)
                     counted["chapters"] += 1
@@ -475,6 +532,7 @@ class Source:
             def after_image(self, image, img_save_path):
                 super().after_image(image, img_save_path)
                 with lock:
+                    downloaded[str(image.from_photo.photo_id), image.index] = Path(img_save_path)
                     state["pages"] += 1
                     report()
 
@@ -505,9 +563,8 @@ class Source:
         album = result[0] if isinstance(result, tuple) else result
         pages, expected, complete = [], 0, True
         for photo in album:
-            folder_of_chapter = Path(option.decide_image_save_dir(photo, ensure_exists=False))
-            files = [p for p in folder_of_chapter.iterdir() if p.is_file()] if folder_of_chapter.is_dir() else []
-            files.sort(key=lambda p: natural(p.name))
+            files = [downloaded.get((str(photo.photo_id), page)) for page in range(1, len(photo) + 1)]
+            files = [path for path in files if path is not None and path.is_file()]
             expected += len(photo)
             complete = complete and len(files) == len(photo)
             pages.extend(files)
@@ -515,4 +572,4 @@ class Source:
             problem = Incomplete(f"{len(pages)} of {expected} pages", len(pages), expected)
             problem.step = "pages"
             raise problem
-        return describe(album), pages
+        return {**describe(album), "manifest": [chapters[str(photo.photo_id)] for photo in album]}, pages

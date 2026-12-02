@@ -101,7 +101,12 @@ ZH = {
     # Main window
     "JM Library": "JM书库",
     "Import files…": "导入文件…",
-    "Recognize screenshot": "识别截图",
+    "Recognize clipboard screenshot": "识别剪贴板截图",
+    "Download settings…": "下载设置…",
+    "Images to download at once": "同时下载的图片数",
+    "Choose a preset or enter a number from 1 to 32. It applies from the next comic.":
+        "选择常用值或输入 1 到 32 的整数，从下一本开始生效。",
+    "Waiting for the image download…": "正在等待下载图片…",
     "Library": "书库",
     "Switch library…": "切换书库…",
     "Export to Excel…": "导出到 Excel…",
@@ -180,7 +185,7 @@ ZH = {
     "Read": "阅读",
     "Continue · page {page}": "继续阅读 · 第 {page} 页",
     "Edit details…": "编辑信息…",
-    "Verify details": "校验信息",
+    "Verify and update details": "校验、更新信息",
     "Manage files…": "管理文件…",
     "Review recognition ({count})": "核对识别结果（{count}）",
     "Title": "标题",
@@ -331,9 +336,9 @@ ZH = {
         "预览后 ZIP 已更改。请关闭预览，重新添加这个文件。",
     "The workbook needs a JM number column and at least one row with a JM number": "工作簿需要有「车牌号」（或 JM号、JM number）列，并且至少有一行带车牌号",
     # Screenshots and OCR
-    "There is no picture on the clipboard. Copy a listing screenshot first, then click Recognize screenshot. "
+    "There is no picture on the clipboard. Copy a listing screenshot first, then click Recognize clipboard screenshot. "
     "You can also press {shortcut} in the main window.":
-        "剪贴板里没有图片。先复制一张作品页截图，再点「识别截图」，也可以在主窗口按 {shortcut}。",
+        "剪贴板里没有图片。先复制一张作品页截图，再点「识别剪贴板截图」，也可以在主窗口按 {shortcut}。",
     "JMFolio is importing. Try again when it finishes.": "JMFolio 正在导入，完成后再试。",
     "Pasting screenshots on Linux needs wl-clipboard (Wayland) or xclip (X11). "
     "Install one of them with your package manager.":
@@ -356,20 +361,43 @@ ZH = {
     "Adjust the rectangle by dragging over the full cover.": "拖动鼠标框住完整的封面，即可调整选框。",
     "Use as cover": "用作封面",
     "No cover": "不要封面",
-    # Verify details
-    "Verify the details of the {count} selected comics?\n\nTheir titles, authors, tags, covers and other details "
-    "are replaced with what JMComic has; a comic JMComic does not give is updated from its saved screenshot. "
-    "Notes and reading progress stay as they are.":
-        "校验所选 {count} 部作品的信息？\n\n它们的标题、作者、标签、封面等信息会替换成 JM 上的；JM 取不到的作品按保存的截图更新。"
-        "笔记和阅读进度不变。",
+    "Could not recover the ZIP replacement in {path}.": "无法恢复 {path} 中的 ZIP 替换操作。",
+    # Verify and update details
+    "Check library for updates": "检查书库更新",
+    "Check all {count} comics in this library?": "检查当前书库的全部 {count} 部作品？",
+    "Check the {count} selected comics?": "校验所选的 {count} 部作品？",
+    "JM details and matching ZIPs will be updated. Old ZIPs go to Recently Deleted. Notes and reading progress are kept.":
+        "将更新作品资料和匹配的 JM 版本。替换的 ZIP 会移入「最近删除」，笔记和阅读进度保留。",
+    "Checking library · {done} of {total} finished": "正在检查书库 · 已完成 {done}/{total} 部",
+    "Library check · {total} comics · {updated} updated · {current} current · {partial} to review · "
+    "{failed} failed · {cancelled} canceled":
+        "书库检查 · 共 {total} 部 · 已更新 {updated} · 已是最新 {current} · 待核对 {partial} · 失败 {failed} · 已取消 {cancelled}",
+    "A library check is already running. See the task list for its progress.": "正在检查书库，进度见任务列表。",
+    "Add a comic to this library first.": "请先向当前书库添加作品。",
+    "Check every comic in this library, including those hidden by filters. Progress is in the task list.":
+        "检查当前书库的全部作品，包括筛选隐藏的条目。进度见任务列表。",
     "Verifying the details of {count} comics · see the task list": "正在校验 {count} 部作品的信息，进度见任务列表",
     "Verifying the details of {key} · see the task list": "正在校验 {key} 的信息，进度见任务列表",
-    "Verify selected details ({count})": "校验所选信息（{count}）",
+    "Verify and update selected details ({count})": "校验、更新所选信息（{count}）",
     "Getting the details from JMComic…": "正在从 JM 获取信息…",
     "Recognizing the screenshot…": "正在识别截图…",
     "The details are as they were": "信息没有变化",
     "Updated from JMComic: {fields}": "按 JM 更新：{fields}",
-    "No changes · the details match JMComic": "没有变化，信息已和 JM 一致",
+    "The details match JMComic": "作品信息已和 JM 一致",
+    "ZIP not checked against JMComic": "ZIP 未完成在线核对",
+    "ZIP matches JMComic": "ZIP 已是最新",
+    "The JM page list has not changed since the last check": "JM 页面清单与上次一致",
+    "Kept imported editions and recorded the JM page list": "已保留导入版本，并记下 JM 页面清单供下次比对",
+    "Checking the local ZIP files…": "正在核对本地 ZIP…",
+    "Comparing chapters and pages…": "正在比对章节和页面…",
+    "Close the reader of {key}, then retry the check.": "请先关闭 {key} 的阅读窗口，再重试校验。",
+    "Repaired the JM edition": "已修复 JM 版本的 ZIP",
+    "Matched the local edition to JMComic": "本地版本已与 JM 匹配",
+    "Updated the JM edition": "已更新 JM 版本的 ZIP",
+    "Added a JM edition alongside the imported files": "已另存 JM 版本，原导入版本已保留",
+    "The library files changed during the check. Try again.": "校验期间书库文件发生了变化，请重试。",
+    "The downloaded ZIP did not pass its page check.": "下载的 ZIP 未通过页面校验。",
+    "Missing or damaged editions: {names}": "缺失或损坏的版本：{names}",
     "{reason} · updated from the screenshot: {fields}": "{reason}，按截图更新：{fields}",
     "{reason} · the screenshot gives nothing new": "{reason}，截图里没有新的信息",
     "{reason}, and {problem} · the details are as they were": "{reason}，{problem}，信息没有变化",
@@ -511,7 +539,7 @@ ZH = {
     "Only an edition's ZIP can be renamed": "只有版本的 ZIP 可以改名",
     "A cover stays with its comic. Use Replace… to change it.": "封面不能移到别的作品。要换封面请用「替换…」。",
     "The ZIP is missing. Import the same ZIP again to restore it.": "找不到这个 ZIP。重新导入同一个 ZIP 即可恢复。",
-    "To use another screenshot, copy it and click Recognize screenshot": "要换一张截图，请复制它后点「识别截图」",
+    "To use another screenshot, copy it and click Recognize clipboard screenshot": "要换一张截图，请复制它后点「识别剪贴板截图」",
     "This comic has no cover": "这部作品没有封面",
     "Rename edition": "版本改名",
     "New name for {name}:": "「{name}」的新名字：",
@@ -692,8 +720,13 @@ ZH = {
     "Log in": "登录",
     "Logging in…": "正在登录…",
     "Enter the account name and the password.": "请输入账号和密码。",
-    "The password is sent to JMComic only. JMFolio keeps the login until it closes and saves neither.":
-        "密码只发给 JM 验证。登录只保留到 JMFolio 关闭，账号和密码都不会保存。",
+    "Your password is sent only to JMComic. Only the session is saved when you keep the login.":
+        "密码只发给 JM 验证。勾选保持登录后，书库中只保存登录会话。",
+    "Keep me logged in": "保持登录",
+    "Keep the JM session in this library for the next time you open it.": "在当前书库保存 JM 会话，下次打开时自动恢复。",
+    "Logged in for this session only. {reason}": "此次登录仅在当前窗口有效。{reason}",
+    "JMComic did not return a reusable login.": "JM 未返回可保存的登录会话。",
+    "Your JMComic login expired. Log in again.": "JM 登录已失效，请重新登录。",
     "Logged in to JMComic as {name}": "已用 {name} 登录 JM",
     "Logged out of JMComic": "已退出 JM 登录",
     "The account name or password was not accepted.": "账号或密码不正确。",
@@ -745,8 +778,8 @@ ZH = {
         "把 ZIP、Excel 目录或作品页截图加入书库。原件留在原处。",
     "Read a comic's details from a listing screenshot. Copy the screenshot first; you can also press {shortcut} in the main window.":
         "从作品页截图里识别作品信息。先复制截图；也可以在主窗口按 {shortcut}。",
-    "Log in for the comics only accounts may see. The login lasts until JMFolio closes, and nothing is saved.":
-        "登录后可以看到只有账号才能看的作品。登录只保留到 JMFolio 关闭，不保存账号和密码。",
+    "Log in for account-only comics. You can keep your login in this library.":
+        "登录后可查看仅账号可见的作品。可在当前书库保持登录。",
     "Log out. The comics only accounts may see are hidden again.":
         "退出登录。只有账号才能看的作品会重新隐藏。",
     "Check whether JMComic's catalog and its pictures can be reached from this computer.":
@@ -776,8 +809,8 @@ ZH = {
         "把 ZIP 放回去，或用「导入 ZIP…」重新导入；阅读进度会保留。",
     "Change this comic's title, author, tags and other details yourself.":
         "手动修改这部作品的标题、作者、标签等信息。",
-    "Bring this comic's details up to date: from JMComic by its JM number, or from its saved screenshot when JMComic cannot be reached.":
-        "把这部作品的信息更新到最准确：先按车牌号向 JM 取，JM 取不到时用保存的截图。",
+    "Check this comic's details and local ZIPs against JMComic. Its saved screenshot can supply missing details.":
+        "按 JM 核对作品资料和本地 ZIP。JM 取不到时，可用保存的截图核对资料。",
     "This comic's ZIPs, cover and screenshots: rename, move, replace or remove them.":
         "这部作品的 ZIP、封面和截图：改名、移动、替换或移除。",
     "Take this out of the library. It can be put back from Library → Recently Deleted.":
@@ -806,8 +839,8 @@ ZH = {
         "先登录 JM 账号，然后重新开始这一项。",
     "Download every selected comic that has no file yet. Those that can be read or are downloading are skipped.":
         "下载选中的作品里还没有文件的那些。已经能读的和正在下载的会跳过。",
-    "Bring the details of every selected comic up to date, one after another.":
-        "逐部更新选中作品的信息。",
+    "Check the details and ZIPs of each selected comic, one after another.":
+        "逐部核对所选作品的资料和 ZIP。",
     "Write the selected comics to an Excel workbook, with their covers.":
         "把选中的作品导出到 Excel 工作簿，带封面。",
     "Leave JMComic and show your own comics again.":

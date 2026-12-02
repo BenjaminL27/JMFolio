@@ -1,5 +1,6 @@
 from datetime import datetime
 import json
+import hashlib
 import sqlite3
 import tempfile
 import unittest
@@ -119,6 +120,20 @@ class LibraryFileTests(unittest.TestCase):
         self.assertEqual((new.name, new.read_bytes()), ("第一卷.zip", A.encode()))
         self.assertFalse(old.exists())
         self.assertEqual(self.library.editions("JM1"), [(A, "Books/JM1/第一卷.zip", 2, None)])
+
+    def test_tracking_survives_restore_but_does_not_displace_a_newer_edition(self):
+        self.library.comic("JM1")
+        self.library.edition("JM1", A)
+        manifest = [["123", ["a.jpg"]]]
+        files.track_edition(self.db, "JM1", A, manifest)
+        item = files.trash_comic(self.db, self.folder, "JM1")
+        files.restore(self.db, self.folder, item)
+        self.assertEqual(json.loads(self.db.execute("SELECT jm_manifest FROM editions").fetchone()[0]), manifest)
+        item = files.trash_file(self.db, self.folder, "JM1", fingerprint=A)
+        self.library.edition("JM1", B)
+        files.track_edition(self.db, "JM1", B, manifest)
+        files.restore(self.db, self.folder, item)
+        self.assertEqual(self.db.execute("SELECT hash FROM editions WHERE jm_manifest IS NOT NULL").fetchall(), [(B,)])
 
     def test_renaming_refuses_a_name_another_file_has(self):
         self.library.comic("JM1")
@@ -295,6 +310,41 @@ class LibraryFileTests(unittest.TestCase):
             files.trash_file(self.db, self.folder, "JM1", fingerprint=A)
         self.assertTrue(path.is_file())
         self.assertEqual(len(self.library.editions("JM1")), 1)
+
+    def test_adopting_a_release_already_in_the_library_rolls_back_together(self):
+        self.library.comic("JM1")
+        path = self.library.edition("JM1", A, position=1, read_at="2026-11-03")
+        current = self.library.edition("JM1", B, name="current.zip")
+        first, updated = [["1", ["a", "b"]]], [["1", ["z", "a", "b"]]]
+        with self.db:
+            files.track_edition(self.db, "JM1", A, first)
+        successor = (B, updated, 2)
+        with patch.object(files, "touch", side_effect=sqlite3.OperationalError("disk full")), self.assertRaises(sqlite3.Error):
+            files.trash_file(self.db, self.folder, "JM1", fingerprint=A, successor=successor)
+        self.assertTrue(path.exists())
+        self.assertEqual(json.loads(files.edition_note(self.db, "JM1", A)["jm_manifest"]), first)
+        self.assertIsNone(files.edition_note(self.db, "JM1", B)["jm_manifest"])
+        item = files.trash_file(self.db, self.folder, "JM1", fingerprint=A, successor=successor)
+        promoted = files.edition_note(self.db, "JM1", B)
+        self.assertEqual((promoted["position"], promoted["read_at"], json.loads(promoted["jm_manifest"])),
+                         (2, "2026-11-03", updated))
+        self.assertTrue((item / path.name).exists() and current.exists())
+
+    def test_a_zip_swap_interrupted_before_the_commit_recovers_on_open(self):
+        home = self.library.comic("JM1")
+        old = self.library.edition("JM1", A, "renamed.zip", position=1)
+        new_hash = hashlib.sha256(b"new archive").hexdigest()
+        item = files.new_item(self.folder, "JM1")
+        files.write_note(item / files.FILE_NOTE, dict(id="JM1", kind="edition", name=old.name,
+                                                      edition=files.edition_note(self.db, "JM1", A)))
+        files.write_note(item / files.SWAP_NOTE, dict(key="JM1", old=old.name, new=old.name,
+                                                      hash=new_hash, had_file=True))
+        old.replace(item / old.name)
+        old.write_bytes(b"new archive")
+        open_catalog(self.folder, initialize_temp=True).close()
+        self.assertEqual((home / old.name).read_bytes(), A.encode())
+        self.assertEqual(self.library.editions("JM1")[0][2], 1)
+        self.assertFalse(item.exists())
         self.assertEqual(list((self.folder / files.TRASH).iterdir()), [])
 
     def test_a_failed_restore_leaves_the_item_in_recently_deleted(self):

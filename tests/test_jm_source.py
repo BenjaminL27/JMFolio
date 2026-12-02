@@ -129,6 +129,30 @@ class Album:
 
 
 class JmSourceTests(unittest.TestCase):
+    def test_restored_session_authenticates_new_clients_and_only_a_jm_401_expires_it(self):
+        config = jmcomic.JmModuleConfig
+        record = dict(username="reader", cookies={"AVS": "test-session"}, user_id="1")
+        with patch.object(config, "FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN", False):
+            source = jm_source.Source()
+            source.restore_session(record)
+            client = source.client()
+            self.assertEqual(client.get_meta_data("cookies"), record["cookies"])
+            with patch.object(client, "req_api") as request:
+                response = request.return_value
+                response.http_code, response.is_success, response.res_data = 200, True, {"list": []}
+                response.json.return_value = {"code": 200}
+                self.assertTrue(source.check_session())
+                response.http_code, response.is_success = 401, False
+                response.json.return_value = {"code": 401}
+                self.assertFalse(source.check_session())
+                request.side_effect = ConnectionError("offline")
+                with self.assertRaises(jm_source.Unreachable):
+                    source.check_session()
+                self.assertEqual(source.session_data(), record)
+            source.logout()
+            self.assertIsNone(source.user)
+            self.assertEqual(source.session_data(), {})
+
     def test_errors_become_kinds_jmfolio_can_explain(self):
         context = {}
         cases = ((jm_exception.MissingAlbumPhotoException("gone", context), jm_source.NotFound),
@@ -177,6 +201,15 @@ class JmSourceTests(unittest.TestCase):
     def test_the_interface_has_a_version(self):
         self.assertIsInstance(jm_source.INTERFACE, int)
         self.assertTrue(jm_source.version())
+
+    def test_check_and_download_describe_the_same_ordered_pages(self):
+        pin_jmcomic(self)
+        source = source_with(Client([2, 1]))
+        expected = [["9000", ["00001.webp", "00002.webp"]], ["9001", ["00001.webp"]]]
+        self.assertEqual(source.open_comic("123").manifest(jm_source.new_control()), expected)
+        with tempfile.TemporaryDirectory() as folder:
+            details, unused = source.download("123", folder)
+        self.assertEqual(details["manifest"], expected)
 
     def test_an_error_says_whether_the_site_did_not_answer(self):
         self.assertTrue(jm_source.translate(timed_out()).no_response)
@@ -419,6 +452,14 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual([(page.parent.name, page.name) for page in pages], [("1", "00001.webp"), ("1", "00002.webp"), ("2", "00001.webp")])
         self.assertEqual(self.reports[-1], {"step": "pages", "pages": 3, "total": 3, "chapter": 2, "chapters": 2})
         self.assertEqual(details["chapters"], 2)
+
+    def test_a_reordered_chapter_packs_in_site_order_at_every_concurrency(self):
+        class Reordered(Client):
+            def check_photo(self, photo):
+                super().check_photo(photo)
+                photo.page_arr = ["last.webp", "first.webp", "middle.webp"]
+        details, pages = self.download(Reordered([3]), threads=12)
+        self.assertEqual([page.name for page in pages], details["manifest"][0][1])
 
     def test_a_page_the_site_does_not_send_ends_the_download(self):
         client = Client([5], fail={(1, 3): timed_out()})

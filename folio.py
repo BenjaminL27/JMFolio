@@ -25,14 +25,15 @@ import dialogs
 from dialogs import Tooltip, WrapLabel, ask_number, ask_text
 import i18n
 from i18n import LANGUAGES, field_for_header, field_name, set_language, system_language, tr, variants
-from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
-                           install_note, library_file, open_catalog, read_pointer, read_settings,
-                           remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_settings)
+from library_store import (CATALOG, DEFAULT_IMAGE_THREADS, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog,
+                           image_threads, install_note, is_library, library_file, open_catalog, read_pointer, read_session,
+                           read_settings, remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_session, write_settings)
 from library_files import (SCREENSHOT, TRASH, chapters_of, clear_deleted, comic_day, current_cover, day, delete_item, edition_label,
-                           edition_path, free_path, move_to_comic, pack_pages, rename_edition, replace_edition, restore,
-                           trash_comic, trash_file, trash_items)
+                           edition_path, file_digest, free_path, move_to_comic, pack_pages, rename_edition, replace_edition, restore,
+                           track_edition, trash_comic, trash_file, trash_items)
 from listing_ocr import clean_title, comparable, verify_listing_metadata
 import components
+import library_sync
 import menus
 import theme
 import updater
@@ -241,6 +242,11 @@ style = theme.start(root)
 theme.apply(root, theme.resolve("system", root))
 # library_lock stays referenced for the whole session; the lock ends with the process.
 library, library_lock, db, legacy = open_library()
+download_threads = image_threads(read_settings(library).get("image_threads")) or DEFAULT_IMAGE_THREADS
+saved_login = read_session(library)
+if saved_login:
+    JM.restore_session(saved_login)
+del saved_login
 # A language chosen in this library wins over the system language.
 set_language(read_settings(library).get("language") or system_language())
 root.title(window_title())
@@ -485,21 +491,21 @@ def copy_atomic(src,dest):
         with tmp,src.open("rb") as inp: shutil.copyfileobj(inp,tmp)
         os.replace(tmp.name,dest)
     finally: Path(tmp.name).unlink(missing_ok=True)
-def digest(p):
-    h=hashlib.sha256()
-    with p.open("rb") as f:
-        for chunk in iter(lambda:f.read(1048576),b""): h.update(chunk)
-    return h.hexdigest()
 # The status line at the bottom left says what JMFolio is doing or has just done, and its color says how that
 # went: green for what worked, red for what failed, yellow for what was canceled or left undone without
 # anything having gone wrong, and the usual color for everything else.
 STATUS_COLORS={"ok":"success","failed":"error","stopped":"warning"}
 status_kind=""
-def say(text,kind=""):
+status_popup=True
+def say(text,kind="",*,notice=True):
     """Show a status with an optional outcome color. Direct writes to status use the usual text color."""
-    global status_kind
+    global status_kind,status_popup
     status_kind=kind
-    status.set(text)
+    status_popup=notice
+    try:
+        status.set(text)
+    finally:
+        status_popup=True
 def book(key):
     row=db.execute("SELECT meta FROM books WHERE id=?",(key,)).fetchone()
     return json.loads(row[0]) if row else {}
@@ -693,7 +699,7 @@ def prepare_import(path):
             picture=ImageOps.exif_transpose(original)
         return prepare_screenshot(picture)
     if extension==".zip":
-        return index_zip(path), digest(path)
+        return index_zip(path), file_digest(path)
     raise ValueError(tr("Choose a ZIP, XLSX, PNG, JPEG or WebP file"))
 
 def apply_screenshot(prepared, path=None, contents=None, confirmed=None):
@@ -729,7 +735,7 @@ def apply_screenshot(prepared, path=None, contents=None, confirmed=None):
                 return None
     crop = choose_crop(picture, bounds) if path else None
     extension = path.suffix.lower() if path else ".png"
-    fingerprint = digest(path) if path else hashlib.sha256(contents).hexdigest()
+    fingerprint = file_digest(path) if path else hashlib.sha256(contents).hexdigest()
     destination = directory(key) / ("listing-" + fingerprint[:16] + extension)
     if path:
         copy_atomic(path, destination)
@@ -955,18 +961,21 @@ def apply_listing(key, screenshot, listing):
     return changes
 
 
-def verify_selected():
-    """Verify details: bring the selected comics' details up to what JMComic has, or else to their screenshots."""
-    keys = selected_keys()
+def verify_selected(whole=False):
+    """Verify and update details: bring the selected comics' details up to what JMComic has, or else to their screenshots."""
+    keys = [row[0] for row in db.execute("SELECT id FROM books ORDER BY rowid")] if whole else selected_keys()
     if not keys or switch_pending or root.grab_current() is not None:
         return
-    if len(keys) > 1 and not messagebox.askyesno(
-            tr("Verify details"),
-            tr("Verify the details of the {count} selected comics?\n\nTheir titles, authors, tags, covers and other details "
-               "are replaced with what JMComic has; a comic JMComic does not give is updated from its saved screenshot. "
-               "Notes and reading progress stay as they are.", count=len(keys)), parent=root, default="no"):
+    if whole or len(keys)>1:
+        title=tr("Check library for updates") if whole else tr("Verify and update details")
+        question=(tr("Check all {count} comics in this library?",count=len(keys)) if whole else
+                  tr("Check the {count} selected comics?",count=len(keys)))
+        explanation=tr("JM details and matching ZIPs will be updated. Old ZIPs go to Recently Deleted. Notes and reading progress are kept.")
+        if not messagebox.askyesno(title,question+"\n\n"+explanation,parent=root,default="no"):
+            return
+    queued = tasks.verify(keys,whole=whole)
+    if whole:
         return
-    queued = tasks.verify(keys)
     say(tr("Verifying the details of {count} comics · see the task list", count=queued) if queued != 1 else
                tr("Verifying the details of {key} · see the task list", key=keys[0]))
 
@@ -989,15 +998,15 @@ def paste_screenshot(event=None):
             hint = tr("Pasting screenshots on Linux needs wl-clipboard (Wayland) or xclip (X11). "
                       "Install one of them with your package manager.")
             if event is None:
-                messagebox.showinfo(tr("Recognize screenshot"), hint, parent=root)
+                messagebox.showinfo(tr("Recognize clipboard screenshot"), hint, parent=root)
             else:
                 say(hint, "failed")
         elif event is None:
             # The button was clicked and nothing can happen: say so where it is seen. The shortcut stays
             # silent, since it may only have been meant to paste text.
-            messagebox.showinfo(tr("Recognize screenshot"),
+            messagebox.showinfo(tr("Recognize clipboard screenshot"),
                                 tr("There is no picture on the clipboard. Copy a listing screenshot first, then click "
-                                   "Recognize screenshot. You can also press {shortcut} in the main window.",
+                                   "Recognize clipboard screenshot. You can also press {shortcut} in the main window.",
                                    shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"), parent=root)
         return
     if import_running:
@@ -1019,7 +1028,7 @@ def import_catalog_cover(key, illustration):
                 return
         replace_cover_image(key, image, previous)
 
-def apply_import(path,prepared,confirmed=None,details=None):
+def apply_import(path,prepared,confirmed=None,details=None,manifest=None):
     """Write a prepared file into the library. confirmed is a JM number settled in the import preview.
     details are catalog fields from JMComic: they fill the comic's empty fields in the same transaction."""
     extension=path.suffix.lower()
@@ -1044,7 +1053,12 @@ def apply_import(path,prepared,confirmed=None,details=None):
         key=canon(entry)
         if not key:
             raise ValueError(tr("A JM number is digits only, such as 350234 or JM350234."))
-    pages, fingerprint, staged = stage_zip(path)
+    # Downloaded archives were just packed and indexed in our private task folder.
+    if manifest is not None:
+        pages, fingerprint = prepared
+        staged = path
+    else:
+        pages, fingerprint, staged = stage_zip(path)
     installed = None
     try:
         if (pages, fingerprint) != prepared:
@@ -1055,7 +1069,7 @@ def apply_import(path,prepared,confirmed=None,details=None):
             cover = None
         known = edition_path(db, library, key, fingerprint)
         destination = known or directory(key) / (fingerprint + ".zip")
-        if os.path.lexists(destination) and (not destination.is_file() or digest(destination) != fingerprint):
+        if os.path.lexists(destination) and (not destination.is_file() or file_digest(destination) != fingerprint):
             destination = free_path(destination.parent, destination.name)
         note = None
         with db:
@@ -1068,6 +1082,8 @@ def apply_import(path,prepared,confirmed=None,details=None):
                 installed = destination
             db.execute("INSERT INTO editions(id,hash,path,pages) VALUES(?,?,?,?) ON CONFLICT(id,hash) DO UPDATE SET path=excluded.path,pages=excluded.pages",
                        (key, fingerprint, stored_path(library, destination), json.dumps(pages)))
+            if manifest:
+                track_edition(db, key, fingerprint, manifest)
             if known is None or installed is not None:
                 touch(key)
             if cover and not db.execute("SELECT cover FROM books WHERE id=?", (key,)).fetchone()[0]:
@@ -1494,7 +1510,7 @@ def current():
 def selected_keys():
     """The selected library comics; JM search results are not among them."""
     return [item for item in tree.selection() if not item.startswith("jm:")]
-def refresh(*_):
+def refresh(*_,announce=True):
     if search_mode.get()=="jm":
         # In JM mode the list shows search results, which change only when the search runs.
         show_jm_results()
@@ -1523,8 +1539,9 @@ def refresh(*_):
     sort_catalog()
     shown=len(tree.get_children())
     # A list that leaves comics out says how many of the library's it shows.
-    say(tr("Library “{name}” · {count} comics",name=library.name,count=shown) if shown==total else
-               tr("Library “{name}” · {shown} of {total} comics",name=library.name,shown=shown,total=total))
+    if announce:
+        say(tr("Library “{name}” · {count} comics",name=library.name,count=shown) if shown==total else
+                   tr("Library “{name}” · {shown} of {total} comics",name=library.name,shown=shown,total=total))
     detail()
     show_empty_state()
     tag_panel.fill()
@@ -2034,7 +2051,7 @@ def manage_files():
         if action in ("rename", "move") and missing:
             return tr("The ZIP is missing. Import the same ZIP again to restore it.")
         if action == "replace" and kind == "screenshot":
-            return tr("To use another screenshot, copy it and click Recognize screenshot")
+            return tr("To use another screenshot, copy it and click Recognize clipboard screenshot")
         if action == "trash" and name == "none":
             return tr("This comic has no cover")
         return ""
@@ -2338,12 +2355,15 @@ class Tasks:
         self.running={kind:None for kind in self.KINDS}
         # Threads that still run, also those of tasks that are over for the user.
         self.workers=set()
+        # Both kinds of task fetch complete ZIPs. One album owns the image threads at a time.
+        self.download_slot=threading.Lock()
         # Set while JMFolio waits for running tasks to stop before it closes or switches.
         self.stopping=False
         # Why waiting tasks do not start: the site cannot be reached or the disk is full. A retry continues.
         self.paused=""
         self.summary={"added":[],"failed":[],"cancelled":[]}
         self.ticking=False
+        self.library_checks=None
 
     def new(self,kind,key):
         old=self.newest.get((kind,key))
@@ -2447,24 +2467,56 @@ class Tasks:
             task_list.show(first)
         return queued
 
-    def verify(self,keys):
+    def verify(self,keys,*,whole=False):
         """Queue checks of the details of keys; comics whose check waits or runs are skipped. Returns how many
         were queued."""
         if self.stopping:
             return 0
+        if whole:
+            if self.library_checks is not None:
+                return 0
+            self.library_checks={}
         first=None
         queued=0
         for key in keys:
             if self.state(key,"verify") in ("waiting","running"):
+                if whole:
+                    self.library_checks[key]=self.of(key,"verify")
+                    self.library_checks[key]["quiet"]=True
+                    first=first or self.library_checks[key]
                 continue
             task=self.new("verify",key)
+            task["quiet"]=whole or (self.library_checks is not None and key in self.library_checks)
+            if task["quiet"]:
+                self.library_checks[key]=task
             first=first or task
             queued+=1
         self.start_next()
+        if whole:
+            self.library_progress()
         show_tasks()
         if first is not None:
             task_list.show(first)
         return queued
+
+    def library_progress(self):
+        if self.library_checks is None:
+            return
+        batch=list(self.library_checks.values())
+        finished=[t for t in batch if t["state"] in RESULTS]
+        if len(finished)<len(batch):
+            say(tr("Checking library · {done} of {total} finished",done=len(finished),total=len(batch)),notice=False)
+            return
+        failed=sum(t["state"]=="failed" for t in batch)
+        cancelled=sum(t["state"]=="cancelled" for t in batch)
+        done=[t for t in batch if t["state"]=="done"]
+        partial=sum(t["source"]!="jm" or bool(t.get("warnings")) for t in done)
+        updated=sum(bool(t["changes"] or t.get("archive_changed")) for t in done if t["source"]=="jm" and not t.get("warnings"))
+        say(tr("Library check · {total} comics · {updated} updated · {current} current · {partial} to review · "
+               "{failed} failed · {cancelled} canceled",total=len(batch),updated=updated,current=len(done)-partial-updated,
+               partial=partial,failed=failed,cancelled=cancelled),"failed" if failed else "stopped" if cancelled or partial else "ok",
+            notice=False)
+        self.library_checks=None
 
     def screenshots_only(self):
         """While the site cannot be reached: let the waiting checks go on with the saved screenshots alone."""
@@ -2503,28 +2555,45 @@ class Tasks:
         self.ticking=True
         root.after(400,again)
 
+    def prepare_download(self,task,session,folder):
+        control=task["control"]
+        task["report"]={"step":"slot","pages":0,"total":0}
+        def report(update):
+            before=task["report"]
+            if before["step"]!=update["step"] or before["pages"]!=update["pages"]:
+                task["since"]=time.monotonic()
+            task["report"]=update
+        while not self.download_slot.acquire(timeout=0.1):
+            if control.is_cancelled:
+                raise jm_source.Cancelled()
+        try:
+            if control.is_cancelled:
+                raise jm_source.Cancelled()
+            details,pages=session.download(task["key"][2:],folder/"pages",control=control,progress=report,
+                                           image_threads=task["threads"])
+        finally:
+            self.download_slot.release()
+        if control.is_cancelled:
+            raise jm_source.Cancelled()
+        task["report"]={**task["report"],"step":"packing"}
+        archive=pack_pages(pages,folder/(task["key"]+".zip"))
+        with zipfile.ZipFile(archive) as packed:
+            if len(packed.infolist())!=len(pages) or packed.testzip() is not None:
+                raise VerifyProblem(tr("The downloaded ZIP did not pass its page check."))
+        return dict(details=details,zip=archive,prepared=prepare_import(archive),pages=len(pages))
+
     def run_download(self,task):
         key=task["key"]
         task.update(state="running",report={"step":"details","pages":0,"total":0},since=time.monotonic(),error=None,
-                    pages=0,left=None)
+                    pages=0,left=None,threads=download_threads)
         self.running["download"]=task
-        control=task["control"]=jm_source.new_control()
+        task["control"]=jm_source.new_control()
         session=JM
         result={}
-        def report(update):
-            # Called from download threads. The clock restarts when the details are read and when a page arrives.
-            before=task["report"]
-            if (before["step"]=="details")!=(update["step"]=="details") or before["pages"]!=update["pages"]:
-                task["since"]=time.monotonic()
-            task["report"]=update
         def work():
             try:
                 folder=result["folder"]=Path(tempfile.mkdtemp(prefix=f"jm-{key}-",dir=temp_dir))
-                details,pages=session.download(key[2:],folder/"pages",control=control,progress=report)
-                if not control.is_cancelled:
-                    task["report"]={**task["report"],"step":"packing"}
-                    archive=pack_pages(pages,folder/f"{key}.zip")
-                    result.update(details=details,zip=archive,prepared=prepare_import(archive),pages=len(pages))
+                result.update(self.prepare_download(task,session,folder))
             except Exception as error:
                 result["error"]=error
         worker=threading.Thread(target=work,daemon=True)
@@ -2551,7 +2620,8 @@ class Tasks:
             # The comic is saved with its details only now, after every page arrived. JMComic's details of one
             # comic do not say when it was updated; the list it was chosen from did.
             details={**result["details"],"updated":result["details"].get("updated") or task["updated"]}
-            apply_import(result["zip"],result["prepared"],confirmed=key,details=catalog_fields(details,result["pages"]))
+            apply_import(result["zip"],result["prepared"],confirmed=key,details=catalog_fields(details,result["pages"]),
+                         manifest=details["manifest"])
             task["state"]="done"
             self.summary["added"].append(key)
         except jm_source.Cancelled:
@@ -2582,16 +2652,30 @@ class Tasks:
     def run_verify(self,task):
         key=task["key"]
         task.update(state="running",report={"step":"screenshot" if task["screenshots only"] else "jm"},error=None,
-                    source=None,changes=[],why=None)
+                    source=None,changes=[],why=None,archive="",warnings=[],threads=download_threads,since=time.monotonic())
+        editions=library_sync.editions_for(db,library,key)
+        tracked=next((edition for edition in editions if edition.manifest),None)
         self.running["verify"]=task
         control=task["control"]=jm_source.new_control()
         session=JM
         result={}
+        def check():
+            if control.is_cancelled:
+                raise jm_source.Cancelled()
         def work():
             try:
+                if editions:
+                    task["report"]={"step":"local"}
+                    result["states"]=[library_sync.file_state(edition.path) for edition in editions]
+                    result["healthy"]=library_sync.inspect_editions(editions,check)
+                    task["warnings"]=[edition.path.name for edition in editions
+                                      if edition.fingerprint not in result["healthy"] and edition!=tracked]
+                    task["archive"]=tr("ZIP not checked against JMComic")
                 if not task["screenshots only"]:
+                    task["report"]={"step":"jm"}
                     try:
-                        result["details"]=session.lookup(key[2:])
+                        reading=session.open_comic(key[2:]) if editions else None
+                        result["details"]=reading.details if reading else session.lookup(key[2:])
                     except jm_source.JmError as error:
                         # Without JMComic's details the saved screenshot is read again.
                         result["why"]=error
@@ -2601,6 +2685,29 @@ class Tasks:
                         except jm_source.JmError:
                             # The details are worth having without the picture.
                             pass
+                        if reading:
+                            check()
+                            task["report"]={"step":"manifest"}
+                            manifest=reading.manifest(control)
+                            result["details"]["pages"]=sum(len(names) for _,names in manifest)
+                            if tracked and tracked.manifest==manifest and tracked.fingerprint in result["healthy"]:
+                                result["archive_status"]=tr("ZIP matches JMComic")
+                            elif not tracked and len(result["healthy"])==len(editions) and all(e.observed==manifest for e in editions):
+                                result["archive_status"]=tr("The JM page list has not changed since the last check")
+                            else:
+                                folder=result["folder"]=Path(tempfile.mkdtemp(prefix=f"check-{key}-",dir=temp_dir))
+                                archive=result["download"]=self.prepare_download(task,session,folder)
+                                check()
+                                names,fingerprint=archive["prepared"]
+                                task["report"]={"step":"local"}
+                                result["match"]=library_sync.matching_edition(editions,result["healthy"],archive["zip"],
+                                                                             names,fingerprint,check)
+                                if not tracked and not result["match"]:
+                                    old,extended=library_sync.earlier_edition(editions,result["healthy"],archive["zip"],names,check)
+                                    result["previous"]=old
+                                    changed=any(e.observed and e.observed!=archive["details"]["manifest"] for e in editions)
+                                    result["baseline_only"]=not (extended or changed or len(result["healthy"])<len(editions))
+                                result["details"]=dict(archive["details"],pages=archive["pages"])
                         return
                 if control.is_cancelled:
                     return
@@ -2620,10 +2727,59 @@ class Tasks:
                 root.after(200,watch)
                 return
             self.workers.discard(worker)
-            self.finish_verify(task,result)
+            self.finish_verify(task,result,editions,tracked)
         root.after(200,watch)
 
-    def finish_verify(self,task,result):
+    def install_verified(self,task,result,tracked):
+        key=task["key"]
+        archive=result["download"]
+        names,fingerprint=archive["prepared"]
+        manifest=archive["details"]["manifest"]
+        match=result["match"]
+        if result.get("baseline_only"):
+            # A translation or personal edit is not evidence that the site released an update.
+            with db:
+                db.execute("UPDATE editions SET jm_observed=? WHERE id=?", (json.dumps(manifest),key))
+            return tr("Kept imported editions and recorded the JM page list"),False
+        tracked=tracked or result.get("previous")
+        if tracked and match and tracked!=match and match.fingerprint!=fingerprint:
+            # This second ZIP was repacked. Update the managed file and leave the other edition intact.
+            match=None
+        affected=set()
+        if tracked and tracked!=match:
+            affected.add(tracked.fingerprint)
+        if match and match.fingerprint not in result["healthy"]:
+            affected.add(match.fingerprint)
+        if any((key,h) in readers for h in affected):
+            raise VerifyProblem(tr("Close the reader of {key}, then retry the check.",key=key))
+        if match:
+            if match.fingerprint not in result["healthy"]:
+                replace_edition(db,library,key,match.fingerprint,archive["zip"],fingerprint,names,repair=True)
+                task["warnings"]=[name for name in task["warnings"] if name!=match.path.name]
+                outcome=tr("Repaired the JM edition")
+            else:
+                outcome=tr("Matched the local edition to JMComic")
+            if tracked and tracked!=match:
+                old=db.execute("SELECT position FROM editions WHERE id=? AND hash=?",(key,tracked.fingerprint)).fetchone()[0]
+                position=library_sync.reading_position(tracked.manifest,manifest,old or 0)
+                trash_file(db,library,key,fingerprint=tracked.fingerprint,
+                           successor=(match.fingerprint,manifest,min(position,len(names)-1)))
+                outcome=tr("Updated the JM edition")
+            else:
+                with db:
+                    track_edition(db,key,match.fingerprint,manifest)
+            changed=(tracked is not None and tracked!=match) or match.fingerprint not in result["healthy"]
+            return outcome,changed
+        if tracked:
+            saved=db.execute("SELECT position FROM editions WHERE id=? AND hash=?",(key,tracked.fingerprint)).fetchone()[0]
+            position=library_sync.reading_position(tracked.manifest,manifest,saved or 0)
+            replace_edition(db,library,key,tracked.fingerprint,archive["zip"],fingerprint,names,
+                            manifest=manifest,position=position)
+            return tr("Updated the JM edition"), True
+        apply_import(archive["zip"],archive["prepared"],confirmed=key,manifest=manifest)
+        return tr("Added a JM edition alongside the imported files"), True
+
+    def finish_verify(self,task,result,editions,tracked):
         """In the main thread, once the check's thread is over: save what it found, or say why nothing changed."""
         key=task["key"]
         if self.running["verify"] is task:
@@ -2637,6 +2793,14 @@ class Tasks:
             if "error" in result:
                 raise result["error"]
             if "details" in result:
+                if editions:
+                    if (library_sync.editions_for(db,library,key)!=editions or
+                            result["states"]!=[library_sync.file_state(edition.path) for edition in editions]):
+                        raise VerifyProblem(tr("The library files changed during the check. Try again."))
+                    if "download" in result:
+                        task["archive"],task["archive_changed"]=self.install_verified(task,result,tracked)
+                    else:
+                        task["archive"]=result["archive_status"]
                 task.update(source="jm",changes=apply_jm_details(key,result["details"],result.get("cover")))
             else:
                 task.update(source="screenshot",changes=apply_listing(key,result["screenshot"],result["listing"]))
@@ -2645,10 +2809,17 @@ class Tasks:
             task["state"]="cancelled"
         except Exception as error:
             task.update(state="failed",error=error)
+            if isinstance(error,(jm_source.Unreachable,OSError)) or getattr(error,"no_response",False):
+                self.paused=failure_reason(error)
+        finally:
+            if "folder" in result:
+                shutil.rmtree(result["folder"],ignore_errors=True)
         if why is not None and (isinstance(why,jm_source.Unreachable) or why.no_response) and not self.paused:
             # The next ones would wait for the same time-out: they stay waiting until the user decides.
             self.paused=verify_reason(why)
-        refresh()
+        refresh(announce=not task.get("quiet"))
+        if self.library_checks is not None and self.library_checks.get(key) is task:
+            self.library_progress()
         try_new_component()
         self.start_next()
         show_tasks()
@@ -2670,7 +2841,10 @@ class Tasks:
     def cancel(self,task):
         if task["state"]=="waiting":
             task["state"]="cancelled"
-            self.summary["cancelled"].append(task["key"])
+            if task["kind"]=="download":
+                self.summary["cancelled"].append(task["key"])
+            elif self.library_checks is not None and self.library_checks.get(task["key"]) is task:
+                self.library_progress()
         elif task["state"]=="running":
             task["state"]="cancelling"
             task["control"].cancel()
@@ -2693,7 +2867,7 @@ class Tasks:
     def cancel_all(self):
         self.cancel_waiting()
         for task in list(self.rows.values()):
-            if task["state"]=="running":
+            if task["state"] in ("waiting","running"):
                 self.cancel(task)
 
     def retry_failed(self):
@@ -2747,7 +2921,15 @@ def verify_status(task):
     """What a check of details is doing, or what came of it: task_status puts the word for how it ended in front."""
     state,why=task["state"],task["why"]
     if state=="running":
-        return tr("Recognizing the screenshot…") if task["report"]["step"]=="screenshot" else tr("Getting the details from JMComic…")
+        report=task["report"]
+        step=report["step"]
+        if step=="screenshot":
+            return tr("Recognizing the screenshot…")
+        if step=="local":
+            return tr("Checking the local ZIP files…")
+        if step=="manifest":
+            return tr("Comparing chapters and pages…")
+        return tr("Getting the details from JMComic…") if step=="jm" else download_status(task,report)
     if state=="cancelled":
         return tr("The details are as they were")
     because=verify_reason(why) if why is not None else tr("Screenshots only")
@@ -2757,41 +2939,37 @@ def verify_status(task):
             return tr("{reason}, and {problem} · the details are as they were",reason=because,problem=error)
         if isinstance(error,VerifyProblem):
             return str(error)
+        if isinstance(error,jm_source.JmError):
+            return failure_reason(error)
         return tr("Could not verify the details: {error}",error=error)
     waiting=len(ocr_reviews.get(task["key"],(None,{}))[1])
     review=" · "+tr("{count} to review",count=waiting) if waiting else ""
     if task["source"]=="jm":
-        return tr("Updated from JMComic: {fields}",fields=changed_fields(task)) if task["changes"] else tr("No changes · the details match JMComic")
+        return tr("Updated from JMComic: {fields}",fields=changed_fields(task)) if task["changes"] else tr("The details match JMComic")
     if task["changes"]:
         return tr("{reason} · updated from the screenshot: {fields}",reason=because,fields=changed_fields(task))+review
     return tr("{reason} · the screenshot gives nothing new",reason=because)+review
 
-def task_status(task):
+def task_status(task,positions=None):
     """What a task is doing or how it ended, in one line. A task that is over starts with the word for how it
     ended: Succeeded, Canceled or Failed (see RESULTS). The same words go wherever the task is shown."""
     state=task["state"]
     if state=="waiting":
-        return tr("Waiting, number {position} in line",position=[each["id"] for each in tasks.waiting(task["kind"])].index(task["id"])+1)
+        position=(positions[task["id"]] if positions is not None else tasks.waiting(task["kind"]).index(task)+1)
+        return tr("Waiting, number {position} in line",position=position)
     if state=="cancelling":
         return tr("Canceling…")
     if state=="running":
-        if task["kind"]=="verify":
-            return verify_status(task)
-        report=task["report"]
-        if report["step"]=="details":
-            return tr("Reading the comic's details…")
-        if report["step"]=="packing":
-            return tr("Packing the pages…")
-        if not report["pages"]:
-            return tr("Waiting for page 1 ({seconds} s)",seconds=int(time.monotonic()-task["since"]))
-        if report["total"]:
-            return tr("Downloaded {pages} of {total} pages",pages=report["pages"],total=report["total"])
-        return tr("Downloaded {pages} pages",pages=report["pages"])
+        return verify_status(task) if task["kind"]=="verify" else download_status(task)
     # Over. What follows the word says what that means for the comic or the file.
     if task["kind"]=="problem":
         words="" if state=="done" else tr("{problem}: {reason}",problem=task["problem"],reason=task["error"])
     elif task["kind"]=="verify":
         words=verify_status(task)
+        if task.get("archive") and state!="cancelled":
+            words+=" · "+task["archive"]
+        if task.get("warnings"):
+            words+=" · "+tr("Missing or damaged editions: {names}",names=", ".join(task["warnings"]))
     elif state=="done":
         words=tr("Added to the library")
     elif state=="failed":
@@ -2805,6 +2983,20 @@ def task_status(task):
     word=tr(RESULTS[state][0])
     return f"{word} · {words}" if words else word
 
+def download_status(task,report=None):
+    report=report or task["report"]
+    if report["step"]=="slot":
+        return tr("Waiting for the image download…")
+    if report["step"]=="details":
+        return tr("Reading the comic's details…")
+    if report["step"]=="packing":
+        return tr("Packing the pages…")
+    if not report["pages"]:
+        return tr("Waiting for page 1 ({seconds} s)",seconds=int(time.monotonic()-task["since"]))
+    if report["total"]:
+        return tr("Downloaded {pages} of {total} pages",pages=report["pages"],total=report["total"])
+    return tr("Downloaded {pages} pages",pages=report["pages"])
+
 def task_detail(task):
     """task_status with what it means for the comic, for the details beside the list."""
     text=task_status(task)
@@ -2813,7 +3005,7 @@ def task_detail(task):
     return text
 
 def task_operation(task):
-    return task["operation"] if task["kind"]=="problem" else tr("Verify details") if task["kind"]=="verify" else tr("Download")
+    return task["operation"] if task["kind"]=="problem" else tr("Verify and update details") if task["kind"]=="verify" else tr("Download")
 
 def task_item(task):
     """The comic or file of a task, for the list."""
@@ -2825,7 +3017,7 @@ def task_explanation(task):
     """Everything known about a task, for the area below the task list."""
     text=f"{task_operation(task)} · {task_item(task)}\n{task_detail(task)}"
     error=task.get("error")
-    if task["state"]=="failed" and task["kind"]=="download" and str(error or "") and str(error) not in text:
+    if task["state"]=="failed" and task["kind"] in ("download","verify") and str(error or "") and str(error) not in text:
         # What jmcomic or the system said, for whoever has to find out more.
         text+="\n"+tr("Details: {error}",error=f"{type(error).__name__}: {error}")
     if task["kind"]=="verify" and task["state"]=="done":
@@ -2849,7 +3041,7 @@ def task_choices(task):
     if state!="failed":
         return []
     # For a check, what matters is why JMComic gave nothing.
-    error=task["why"] if task["kind"]=="verify" else task["error"]
+    error=task.get("why") or task["error"]
     if isinstance(error,jm_source.NotFound) and not JM.user:
         # It may be a comic that only accounts can see.
         return [(tr("Log in and try again"),lambda:log_in(then=lambda:tasks.retry(task)))]
@@ -2883,6 +3075,7 @@ def show_tasks():
     parts=[tr(text,count=counts[state]) for state,text in (("running","{count} running"),("waiting","{count} waiting"),
                                                            ("failed","{count} failed")) if counts[state]]
     task_summary.set(tr("Tasks: {summary}",summary=tr(", ").join(parts)) if parts else "")
+    library_check_button.configure(state="disabled" if library_check_reason() else "normal")
     for task in tasks.rows.values():
         key=task["key"]
         if key is None:
@@ -3045,12 +3238,13 @@ class TaskList:
             return
         table=self.table
         wanted=self.listed()
+        positions={t["id"]:i for kind in tasks.KINDS for i,t in enumerate(tasks.waiting(kind),1)}
         rows=[self.row(task) for task in wanted]
         for row in set(table.get_children())-set(rows):
             table.delete(row)
         added=False
         for row,task in zip(rows,wanted):
-            values=(task_operation(task),task_item(task),task_status(task))
+            values=(task_operation(task),task_item(task),task_status(task,positions))
             # A task that is over has the color of how it ended; a ticked row has the colors of the selection.
             mark=(RESULTS[task["state"]][1],) if task["state"] in RESULTS else ()
             if not table.exists(row):
@@ -3076,11 +3270,12 @@ class TaskList:
         self.counts.set(" · ".join(tr(text,count=counts[state]) for state,text in (
             ("running","{count} running"),("waiting","{count} waiting"),("failed","{count} failed"),
             ("done","{count} finished"),("cancelled","{count} canceled")) if counts[state]))
-        running=tasks.running["download"]
+        running=next((t for t in tasks.running.values() if t and t["state"]=="running" and
+                      t["report"]["step"] in ("details","chapter","pages","packing")),None)
         if running is not None and running["state"]=="running":
             report=running["report"]
             self.running.set(f"{running['key']} · {task_status(running)}")
-            self.bar.configure(maximum=max(report["total"],1),value=report["pages"] if report["total"] else 0)
+            self.bar.configure(maximum=max(report.get("total",0),1),value=report.get("pages",0))
             if not self.progress.winfo_manager():
                 self.progress.pack(side="bottom",fill="x",before=self.frame)
         else:
@@ -5097,7 +5292,7 @@ def show_multi_detail(keys):
                       readable=can_read,missing=missing,queued=queued))
     multi_download.configure(text=tr("Download the missing ones ({count})",count=missing),
                              state="normal" if missing and not (switch_pending or tasks.stopping) else "disabled")
-    multi_verify.configure(text=tr("Verify selected details ({count})",count=len(keys)),
+    multi_verify.configure(text=tr("Verify and update selected details ({count})",count=len(keys)),
                            state="disabled" if switch_pending or tasks.stopping else "normal")
     for button in (multi_export,multi_trash):
         button.configure(state="disabled" if import_running or switch_pending else "normal")
@@ -5116,6 +5311,35 @@ def download_selected():
 
 def update_login_button():
     login_button.configure(text=tr("Log out of JMComic ({name})",name=JM.user) if JM.user else tr("Log in to JMComic…"))
+    root.after_idle(arrange_header)
+
+def check_saved_login(session):
+    if session is not JM or not session.user:
+        return
+    future=jm_call(session.check_session)
+    def finish():
+        if not future.done():
+            root.after(150,finish)
+            return
+        jm_futures.discard(future)
+        if session is not JM:
+            return
+        try:
+            valid=future.result()
+        except jm_source.JmError:
+            # An offline launch keeps the session and retries without blocking the local library.
+            root.after(60000,lambda:check_saved_login(session))
+            return
+        if not valid:
+            try:
+                write_session(library,None)
+            except OSError as error:
+                messagebox.showerror(tr("Could not save the changes"),str(error),parent=root)
+            session.logout()
+            use_jm_session(jm_source.Source())
+            say(tr("Your JMComic login expired. Log in again."),"stopped")
+            try_new_component()
+    root.after(150,finish)
 
 def use_jm_session(session):
     global JM,jm_results
@@ -5137,6 +5361,11 @@ def log_in(then=None):
         then()
         return
     if JM.user:
+        try:
+            write_session(library,None)
+        except OSError as error:
+            messagebox.showerror(tr("Could not save the changes"),str(error),parent=root)
+            return
         JM.logout()
         use_jm_session(jm_source.Source())
         say(tr("Logged out of JMComic"),"ok")
@@ -5155,10 +5384,14 @@ def log_in(then=None):
     ttk.Label(frame,text=tr("Password")).grid(row=1,column=0,sticky="w",pady=4,padx=(0,8))
     password=ttk.Entry(frame,width=32,show="•")
     password.grid(row=1,column=1,pady=4)
-    note=tk.StringVar(master=window,value=tr("The password is sent to JMComic only. JMFolio keeps the login until it closes and saves neither."))
-    WrapLabel(frame,340,textvariable=note,justify="left").grid(row=2,column=0,columnspan=2,sticky="w",pady=8)
+    remember=tk.BooleanVar(master=window,value=True)
+    keep=ttk.Checkbutton(frame,text=tr("Keep me logged in"),variable=remember)
+    keep.grid(row=2,column=0,columnspan=2,sticky="w")
+    hint(keep,tr("Keep the JM session in this library for the next time you open it."))
+    note=tk.StringVar(master=window,value=tr("Your password is sent only to JMComic. Only the session is saved when you keep the login."))
+    WrapLabel(frame,340,textvariable=note,justify="left").grid(row=3,column=0,columnspan=2,sticky="w",pady=8)
     buttons=ttk.Frame(frame)
-    buttons.grid(row=3,column=0,columnspan=2,sticky="e")
+    buttons.grid(row=4,column=0,columnspan=2,sticky="e")
     def submit(_=None):
         if submit_button.instate(["disabled"]):
             return
@@ -5189,6 +5422,10 @@ def log_in(then=None):
                 note.set(jm_message(error))
                 submit_button.configure(state="normal")
                 return
+            try:
+                write_session(library,candidate.session_data() if remember.get() else None)
+            except (OSError,ValueError) as error:
+                messagebox.showwarning(tr("Keep me logged in"),tr("Logged in for this session only. {reason}",reason=error),parent=window)
             window.destroy()
             repeat_search=search_mode.get()=="jm" and query.get().strip()==jm_results["text"]
             use_jm_session(candidate)
@@ -5275,7 +5512,7 @@ def button_help(text):
         tr("Test JMComic connection…"): tr("Check whether JMComic's catalog and its pictures can be reached from this computer."),
         tr("Search JMComic"): tr("Search JMComic for what is in the box. A whole JM number looks up that one comic."),
         tr("Edit details…"): tr("Change this comic's title, author, tags and other details yourself."),
-        tr("Verify details"): tr("Bring this comic's details up to date: from JMComic by its JM number, or from its saved screenshot when JMComic cannot be reached."),
+        tr("Verify and update details"): tr("Check this comic's details and local ZIPs against JMComic. Its saved screenshot can supply missing details."),
         tr("Manage files…"): tr("This comic's ZIPs, cover and screenshots: rename, move, replace or remove them."),
         tr("Move to Recently Deleted"): tr("Take this out of the library. It can be put back from Library → Recently Deleted."),
         tr("Download to library"): tr("Download this comic from JMComic and keep it in the library."),
@@ -5375,6 +5612,7 @@ def set_actions():
     language_box.configure(state="disabled" if busy else "readonly")
     for button in import_buttons:
         button.configure(state="disabled" if busy else "normal")
+    library_check_button.configure(state="disabled" if library_check_reason() else "normal")
     selected=current()
     for button in selection_buttons:
         button.configure(state="normal" if selected and not busy else "disabled")
@@ -5396,6 +5634,43 @@ def set_actions():
         review_button.pack_forget()
     update_download_panel()
 
+def download_settings():
+    window=dialogs.Window(root)
+    window.title(tr("Download settings…"))
+    window.transient(root)
+    window.resizable(False,False)
+    frame=ttk.Frame(window,padding=16)
+    frame.pack(fill="both",expand=True)
+    ttk.Label(frame,text=tr("Images to download at once")).grid(row=0,column=0,sticky="w",padx=(0,8))
+    box=ttk.Combobox(frame,values=(4,8,12,16),width=6)
+    box.set(str(download_threads))
+    box.grid(row=0,column=1,sticky="e")
+    help_text=tr("Choose a preset or enter a number from 1 to 32. It applies from the next comic.")
+    hint(box,help_text)
+    WrapLabel(frame,340,text=help_text,justify="left").grid(row=1,column=0,columnspan=2,sticky="w",pady=8)
+    buttons=ttk.Frame(frame)
+    buttons.grid(row=2,column=0,columnspan=2,sticky="e")
+    def save_limit(_=None):
+        global download_threads
+        value=image_threads(box.get())
+        if value is None:
+            messagebox.showinfo(window.title(),help_text,parent=window)
+            box.focus_set()
+            return
+        try:
+            write_settings(library,{**read_settings(library),"image_threads":value})
+        except OSError as error:
+            messagebox.showerror(tr("Could not save the changes"),str(error),parent=window)
+            return
+        download_threads=value
+        window.destroy()
+    ttk.Button(buttons,text=tr("Cancel"),command=window.destroy).pack(side="left",padx=(0,6))
+    ttk.Button(buttons,text=tr("OK"),command=save_limit).pack(side="left")
+    window.bind("<Return>",save_limit)
+    window.bind("<Escape>",lambda _:window.destroy())
+    window.grab_set()
+    box.focus_set()
+
 style.configure("Treeview",rowheight=theme.px(34))
 # Occasional library actions live in the Library menu; the toolbar keeps the two ways to add comics.
 menubar=tk.Menu(root)
@@ -5404,6 +5679,7 @@ library_menu.add_command(label=tr("Switch library…"),command=switch_library)
 library_menu.add_command(label=tr("Export to Excel…"),command=export)
 library_menu.add_command(label=tr("Recently Deleted…"),command=recently_deleted)
 library_menu.add_command(label=tr("Task list…"),command=lambda:task_list.show(front=True))
+library_menu.add_command(label=tr("Download settings…"),command=download_settings)
 library_menu.add_separator()
 library_menu.add_command(label=tr("Show in folder"),command=lambda:open_folder(library))
 MENU_SWITCH,MENU_EXPORT,MENU_TRASH=0,1,2
@@ -5428,6 +5704,9 @@ else:
     menubar.add_cascade(label=tr("View"),menu=view_menu)
     root.configure(menu=menubar)
 header=ttk.Frame(root,padding=14); header.pack(fill="x")
+header.columnconfigure(0,weight=1)
+brand=ttk.Frame(header)
+brand.grid(row=0,column=0,sticky="w")
 # The name is set in Comic Sans MS where the system has it, as Windows and macOS do, else in the serif it had.
 heading_family="Comic Sans MS" if "Comic Sans MS" in tkfont.families() else "Georgia"
 heading_font=tkfont.Font(family=heading_family,size=14,weight="bold")
@@ -5438,20 +5717,49 @@ try:
 except OSError:
     heading_icon=None
 if heading_icon is not None:
-    ttk.Label(header,image=heading_icon).pack(side="left",padx=(0,8))
-heading=ttk.Label(header,text="JMFolio",font=heading_font)
+    ttk.Label(brand,image=heading_icon).pack(side="left",padx=(0,8))
+heading=ttk.Label(brand,text="JMFolio",font=heading_font)
 heading.pack(side="left")
-# Packed from the right, so the first button ends up rightmost.
-recognize_button=ttk.Button(header,text=tr("Recognize screenshot"),command=paste_screenshot)
-recognize_button.pack(side="right",padx=3)
-import_button=ttk.Button(header,text=tr("Import files…"),command=choose)
-import_button.pack(side="right",padx=3)
+file_actions=ttk.Frame(header)
+file_actions.grid(row=0,column=2,sticky="e")
+library_check_button=ttk.Button(file_actions,text=tr("Check library for updates"),command=lambda:verify_selected(whole=True))
+import_button=ttk.Button(file_actions,text=tr("Import files…"),command=choose)
+recognize_button=ttk.Button(file_actions,text=tr("Recognize clipboard screenshot"),command=paste_screenshot)
+library_check_button.grid(row=0,column=0,padx=3)
+import_button.grid(row=0,column=1,padx=3)
+recognize_button.grid(row=0,column=2,padx=3)
 import_buttons=[import_button,recognize_button]
-# JMComic's login, for this session, and the test of the connection to it, left of the two ways to add comics.
-connection_button=ttk.Button(header,text=tr("Test JMComic connection…"),command=test_connection)
-connection_button.pack(side="right",padx=(3,14))
-login_button=ttk.Button(header,text=tr("Log in to JMComic…"),command=log_in)
-login_button.pack(side="right",padx=3)
+account_actions=ttk.Frame(header)
+account_actions.grid(row=0,column=1,sticky="e")
+login_button=ttk.Button(account_actions,text=tr("Log in to JMComic…"),command=log_in)
+connection_button=ttk.Button(account_actions,text=tr("Test JMComic connection…"),command=test_connection)
+login_button.grid(row=0,column=0,padx=3)
+connection_button.grid(row=0,column=1,padx=(3,14))
+
+def arrange_header(_=None):
+    """Keep the toolbar actions reachable in a narrow window or with larger interface text."""
+    width=header.winfo_width()-28
+    if width<=0:
+        return
+    brand_width=brand.winfo_reqwidth()
+    files=sum(b.winfo_reqwidth()+6 for b in (library_check_button,import_button,recognize_button))
+    accounts=login_button.winfo_reqwidth()+connection_button.winfo_reqwidth()+23
+    if files<=width:
+        recognize_button.grid(row=0,column=2,columnspan=1,sticky="e")
+    else:
+        recognize_button.grid(row=1,column=0,columnspan=2,sticky="e")
+    if brand_width+files+accounts<=width:
+        account_actions.grid(row=0,column=1,columnspan=1)
+        file_actions.grid(row=0,column=2,columnspan=1)
+    elif brand_width+files<=width:
+        file_actions.grid(row=0,column=1,columnspan=2)
+        account_actions.grid(row=1,column=0,columnspan=3)
+    else:
+        separate=brand_width+accounts>width
+        account_actions.grid(row=int(separate),column=0 if separate else 1,columnspan=3 if separate else 2)
+        file_actions.grid(row=2 if separate else 1,column=0,columnspan=3)
+
+header.bind("<Configure>",arrange_header)
 query=tk.StringVar(); status=tk.StringVar(); details=tk.StringVar()
 search=ttk.Frame(root,padding=(14,0)); search.pack(fill="x")
 # Two tabs above the search box say where it searches. My library filters the catalog while you type and
@@ -5528,7 +5836,7 @@ side=ttk.Frame(body,width=theme.px(SIDE_WIDTH),padding=8); side.pack(side="right
 # and below them the cover and the details, which scroll when they do not fit.
 single_panel=ttk.Frame(side)
 selection_buttons=[]
-for action,func in [("Read",read),("Edit details…",edit),("Verify details",verify_selected),("Manage files…",manage_files),("Move to Recently Deleted",delete_entry)]:
+for action,func in [("Read",read),("Edit details…",edit),("Verify and update details",verify_selected),("Manage files…",manage_files),("Move to Recently Deleted",delete_entry)]:
     button=ttk.Button(single_panel,text=tr(action),command=func)
     button.pack(fill="x",pady=2)
     selection_buttons.append(button)
@@ -5709,7 +6017,7 @@ footer=ttk.Frame(root,padding=(6,10)); footer.pack(side="bottom",fill="x",before
 status_font=tkfont.nametofont("TkDefaultFont").copy()
 status_font.configure(size=round(status_font.cget("size")*1.5))
 status_label=ttk.Label(footer,textvariable=status,padding=8,font=status_font)
-status_notice=WrapLabel(root,360,textvariable=status,font=status_font,anchor="center",justify="center",takefocus=False,
+status_notice=WrapLabel(root,360,font=status_font,anchor="center",justify="center",takefocus=False,
                         background=theme.color("tooltip"),relief="solid",borderwidth=1,padding=(theme.px(20),theme.px(10)))
 status_notice_timer=None
 
@@ -5723,12 +6031,14 @@ def show_status(*_):
     foreground=theme.color(STATUS_COLORS[status_kind]) if status_kind else ""
     status_kind=""
     status_label.configure(foreground=foreground)
+    if not status_popup:
+        return
     if status_notice_timer is not None:
         root.after_cancel(status_notice_timer)
     if not status.get():
         hide_status_notice()
         return
-    status_notice.configure(foreground=foreground)
+    status_notice.configure(foreground=foreground,text=status.get())
     status_notice.place(relx=0.5,rely=0.5,anchor="center")
     status_notice.lift()
     status_notice_timer=root.after(2000,hide_status_notice)
@@ -5947,12 +6257,24 @@ def missing_reason():
     if keys and not any(not readable().get(key) and tasks.state(key) not in ("waiting","running") for key in keys):
         return tr("Every selected comic can already be read, or is downloading or waiting.")
     return waiting_reason()
+
+def library_check_reason():
+    if import_running or switch_pending or tasks.stopping:
+        return busy_reason() or waiting_reason()
+    if tasks.library_checks is not None:
+        return tr("A library check is already running. See the task list for its progress.")
+    if not db.execute("SELECT 1 FROM books LIMIT 1").fetchone():
+        return tr("Add a comic to this library first.")
+    return ""
+
+hint(library_check_button,tr("Check every comic in this library, including those hidden by filters. Progress is in the task list."),
+     library_check_reason)
 hint(import_button,lambda:tr("Add ZIPs, an Excel catalog or listing screenshots to the library. The originals stay where they are.")+
      (" "+tr("You can also drag files into the window.") if DROPS else ""),busy_reason)
 hint(recognize_button,lambda:tr("Read a comic's details from a listing screenshot. Copy the screenshot first; you can also press {shortcut} in the main window.",
                                 shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"),busy_reason)
 hint(login_button,lambda:tr("Log out. The comics only accounts may see are hidden again.") if JM.user else
-     tr("Log in for the comics only accounts may see. The login lasts until JMFolio closes, and nothing is saved."))
+     tr("Log in for account-only comics. You can keep your login in this library."))
 hint(read_button,tr("Open the reader on this comic, at the page you stopped at."),read_reason)
 for button in selection_buttons[1:]:
     hint(button,why=selection_reason)
@@ -5960,7 +6282,7 @@ hint(review_button,tr("Go through what was recognized from the screenshot where 
 for button in download_choices+result_choices:
     hint(button,why=waiting_reason)
 hint(multi_download,tr("Download every selected comic that has no file yet. Those that can be read or are downloading are skipped."),missing_reason)
-hint(multi_verify,tr("Bring the details of every selected comic up to date, one after another."),waiting_reason)
+hint(multi_verify,tr("Check the details and ZIPs of each selected comic, one after another."),waiting_reason)
 hint(multi_export,why=busy_reason)
 hint(multi_trash,why=busy_reason)
 hint(search_button,why=search_reason)
@@ -5991,6 +6313,9 @@ root.bind_class("Toplevel","<Map>",lambda event:explain(event.widget) if isinsta
 accept_drops(root)
 set_view()
 query.trace_add("write",refresh); query.trace_add("write",update_search_button); refresh()
+update_login_button()
+if JM.user and not (SELF_TEST or SELF_TEST_CHILD):
+    root.after_idle(lambda session=JM:check_saved_login(session))
 if AFTER_UPDATE:
     say(tr("Updated to JMFolio {version}",version=VERSION),"ok")
 # A quiet check a few seconds after start, unless it is turned off in the update window.

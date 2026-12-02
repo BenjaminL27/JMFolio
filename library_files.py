@@ -11,6 +11,7 @@ Deleting an item for good renames its folder first, so an item is either complet
 """
 from datetime import datetime
 import filecmp
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -20,7 +21,7 @@ import tempfile
 import zipfile
 
 from i18n import tr
-from library_store import library_file, stored_path, timestamp
+from library_store import LibraryError, library_file, stored_path, timestamp
 
 BOOKS = "Books"
 TRASH = "Recently Deleted"
@@ -148,6 +149,12 @@ def edition_path(db, folder, key, fingerprint):
     return library_file(folder, row[0]) if row else None
 
 
+def track_edition(db, key, fingerprint, manifest):
+    """Remember which edition follows JM, in the same transaction that registers its ZIP."""
+    db.execute("UPDATE editions SET jm_manifest=NULL WHERE id=? AND jm_manifest IS NOT NULL AND hash<>?", (key, fingerprint))
+    db.execute("UPDATE editions SET jm_manifest=?, jm_observed=NULL WHERE id=? AND hash=?", (json.dumps(manifest), key, fingerprint))
+
+
 def edition_file(db, folder, key, fingerprint, present=True):
     path = edition_path(db, folder, key, fingerprint)
     if path is None:
@@ -219,7 +226,7 @@ def move_to_comic(db, folder, key, target, *, fingerprint=None, screenshot=None)
         with db:
             add_comic(db, target)
             if fingerprint is not None:
-                db.execute("UPDATE editions SET id=?, path=? WHERE id=? AND hash=?",
+                db.execute("UPDATE editions SET id=?, path=?, jm_manifest=NULL, jm_observed=NULL WHERE id=? AND hash=?",
                            (target, stored_path(folder, destination), key, fingerprint))
             touch(db, key)
             touch(db, target)
@@ -260,12 +267,13 @@ def trash_comic(db, folder, key):
     row = db.execute("SELECT meta,cover,added,updated FROM books WHERE id=?", (key,)).fetchone()
     if row is None:
         raise ValueError(tr("{key} is no longer in the library.", key=key))
-    editions = db.execute("SELECT hash,path,pages,position,read_at FROM editions WHERE id=? ORDER BY rowid",
+    editions = db.execute("SELECT hash,path,pages,position,read_at,jm_manifest,jm_observed FROM editions WHERE id=? ORDER BY rowid",
                           (key,)).fetchall()
     note = {"id": key, "metadata": json.loads(row[0]), "cover": row[1], "added": row[2], "updated": row[3],
             "deleted": timestamp(),
-            "editions": [dict(hash=fingerprint, path=path, pages=json.loads(pages), position=position, read_at=read_at)
-                         for fingerprint, path, pages, position, read_at in editions]}
+            "editions": [dict(hash=fingerprint, path=path, pages=json.loads(pages), position=position, read_at=read_at,
+                              jm_manifest=manifest, jm_observed=observed)
+                         for fingerprint, path, pages, position, read_at, manifest, observed in editions]}
     source = comic_folder(folder, key)
     item = new_item(folder, key)
     moved = False
@@ -289,7 +297,14 @@ def trash_comic(db, folder, key):
     return item
 
 
-def trash_file(db, folder, key, *, fingerprint=None, screenshot=None, cover=False):
+def edition_note(db, key, fingerprint):
+    pages, position, read_at, manifest, observed = db.execute(
+        "SELECT pages,position,read_at,jm_manifest,jm_observed FROM editions WHERE id=? AND hash=?", (key, fingerprint)).fetchone()
+    return dict(hash=fingerprint, pages=json.loads(pages), position=position, read_at=read_at, jm_manifest=manifest,
+                jm_observed=observed)
+
+
+def trash_file(db, folder, key, *, fingerprint=None, screenshot=None, cover=False, successor=None):
     """Move one edition, the cover or a screenshot to Recently Deleted. Returns the item.
 
     An edition whose ZIP is missing leaves just its note, so its reading position can still come back.
@@ -300,10 +315,7 @@ def trash_file(db, folder, key, *, fingerprint=None, screenshot=None, cover=Fals
     note = {"id": key, "title": json.loads(row[0]).get("Clean title", ""), "deleted": timestamp()}
     if fingerprint is not None:
         source = edition_file(db, folder, key, fingerprint, present=False)
-        pages, position, read_at = db.execute("SELECT pages,position,read_at FROM editions WHERE id=? AND hash=?",
-                                              (key, fingerprint)).fetchone()
-        note.update(kind="edition", name=source.name,
-                    edition={"hash": fingerprint, "pages": json.loads(pages), "position": position, "read_at": read_at})
+        note.update(kind="edition", name=source.name, edition=edition_note(db, key, fingerprint))
     elif cover:
         source = current_cover(db, folder, key)
         if source is None:
@@ -324,6 +336,14 @@ def trash_file(db, folder, key, *, fingerprint=None, screenshot=None, cover=Fals
         with db:
             if fingerprint is not None:
                 db.execute("DELETE FROM editions WHERE id=? AND hash=?", (key, fingerprint))
+                if successor is not None:
+                    # The new JM release is already another edition. Promote it together with the removal.
+                    new_hash, manifest, position = successor
+                    track_edition(db, key, new_hash, manifest)
+                    read_at = note["edition"]["read_at"]
+                    if read_at:
+                        db.execute("UPDATE editions SET position=?,read_at=? WHERE id=? AND hash=? AND COALESCE(read_at,'')<?",
+                                   (position, read_at, key, new_hash, read_at))
             elif cover:
                 db.execute("UPDATE books SET cover=NULL WHERE id=?", (key,))
             touch(db, key)
@@ -338,38 +358,108 @@ def trash_file(db, folder, key, *, fingerprint=None, screenshot=None, cover=Fals
     return item
 
 
-def replace_edition(db, folder, key, fingerprint, staged, new_fingerprint, pages):
-    """Swap an edition's ZIP for staged, a copy of the new ZIP in the library's temp folder.
+SWAP_NOTE = "replacing.json"
 
-    The new ZIP takes the old one's name if that was renamed, and its reading position. The old ZIP
-    goes to Recently Deleted. Returns the new path.
-    """
-    row = db.execute("SELECT path,position,read_at FROM editions WHERE id=? AND hash=?", (key, fingerprint)).fetchone()
-    if row is None:
-        raise ValueError(tr("This edition is no longer in the library."))
-    if new_fingerprint == fingerprint:
-        raise ValueError(tr("This is the ZIP the edition already has."))
-    if db.execute("SELECT 1 FROM editions WHERE id=? AND hash=?", (key, new_fingerprint)).fetchone():
-        raise ValueError(tr("{key} already has this ZIP as another edition.", key=key))
-    old = file_name(row[0])
-    item = trash_file(db, folder, key, fingerprint=fingerprint)
-    try:
-        home = comic_folder(folder, key)
-        home.mkdir(parents=True, exist_ok=True)
-        destination = free_path(home, f"{new_fingerprint}.zip" if old == f"{fingerprint}.zip" else old)
-        os.replace(staged, destination)
+
+def file_digest(path, check=None):
+    hasher = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1 << 20), b""):
+            if check:
+                check()
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def recover_replacements(db, folder):
+    """Finish or undo an interrupted ZIP swap before the library discards its staging files."""
+    for marker in (Path(folder) / TRASH).glob("*/" + SWAP_NOTE):
+        item = marker.parent
+        if not (item / FILE_NOTE).is_file():
+            continue
         try:
-            with db:
-                db.execute("INSERT INTO editions(id,hash,path,pages,position,read_at) VALUES(?,?,?,?,?,?)",
-                           (key, new_fingerprint, stored_path(folder, destination), json.dumps(pages),
-                            min(row[1] or 0, max(len(pages) - 1, 0)), row[2]))
-                touch(db, key)
-        except sqlite3.Error:
-            destination.unlink(missing_ok=True)
-            raise
-    except (OSError, sqlite3.Error):
-        restore(db, folder, item)
+            swap = json.loads(marker.read_text(encoding="utf-8"))
+            key = swap["key"]
+            valid = (KEY.fullmatch(key) and item.name.startswith(key + "-") and
+                     all(plain_name(swap[k]) and swap[k].lower().endswith(".zip") for k in ("old", "new")) and
+                     re.fullmatch(r"[0-9a-f]{64}", swap["hash"]) and isinstance(swap["had_file"], bool))
+        except (ValueError, KeyError, TypeError):
+            valid = False
+        if not valid:
+            raise LibraryError(tr("Could not recover the ZIP replacement in {path}.", path=item))
+        # A marker can only refer to this comic's local ZIP files.
+        home = comic_folder(folder, key)
+        old, new, backup = home / swap["old"], home / swap["new"], item / swap["old"]
+        registered = edition_path(db, folder, key, swap["hash"])
+        installed = new.is_file() and file_digest(new) == swap["hash"]
+        if registered == new and installed:
+            marker.unlink()
+            if not swap["had_file"]:
+                discard_item(item, FILE_NOTE)
+            continue
+        if installed and (backup.is_file() or not swap["had_file"]):
+            new.unlink()
+        if backup.is_file():
+            if old.exists():
+                raise OSError(tr("Could not recover the ZIP replacement in {path}.", path=item))
+            backup.replace(old)
+        marker.unlink()
+        discard_item(item, FILE_NOTE)
+
+
+def replace_edition(db, folder, key, fingerprint, staged, new_fingerprint, pages, *, manifest=None, position=None, repair=False):
+    """Install a complete ZIP, keeping the edition's name, reading time and recoverable original."""
+    source = edition_file(db, folder, key, fingerprint, present=False)
+    edition = edition_note(db, key, fingerprint)
+    if new_fingerprint == fingerprint and manifest is None and not repair:
+        raise ValueError(tr("This is the ZIP the edition already has."))
+    if new_fingerprint != fingerprint and edition_path(db, folder, key, new_fingerprint):
+        raise ValueError(tr("{key} already has this ZIP as another edition.", key=key))
+    home = comic_folder(folder, key)
+    home.mkdir(parents=True, exist_ok=True)
+    if source.parent != home:
+        raise ValueError(tr("Could not recover the ZIP replacement in {path}.", path=source))
+    destination = source
+    if source.name == fingerprint + ".zip" and new_fingerprint != fingerprint:
+        destination = free_path(home, new_fingerprint + ".zip")
+    item = new_item(folder, key)
+    backup = item / source.name
+    marker = item / SWAP_NOTE
+    installed = False
+    try:
+        title = json.loads(db.execute("SELECT meta FROM books WHERE id=?", (key,)).fetchone()[0]).get("Clean title", "")
+        write_note(item / FILE_NOTE, dict(id=key, title=title, deleted=timestamp(), kind="edition", name=source.name,
+                                          edition=edition))
+        pending = item / (SWAP_NOTE + ".tmp")
+        write_note(pending, dict(key=key, old=source.name, new=destination.name, hash=new_fingerprint,
+                                 had_file=source.is_file()))
+        pending.replace(marker)
+        if source.is_file():
+            source.replace(backup)
+        os.replace(staged, destination)
+        installed = True
+        page = edition["position"] if position is None else position
+        saved_manifest = json.dumps(manifest) if manifest else None
+        observed = None
+        if repair:
+            saved_manifest, observed = edition["jm_manifest"], edition["jm_observed"]
+        with db:
+            db.execute("UPDATE editions SET hash=?,path=?,pages=?,position=?,jm_manifest=?,jm_observed=? WHERE id=? AND hash=?",
+                       (new_fingerprint, stored_path(folder, destination), json.dumps(pages), max(0, min(page or 0, len(pages)-1)),
+                        saved_manifest, observed, key, fingerprint))
+            touch(db, key)
+    except BaseException:
+        if installed:
+            destination.unlink()
+        if backup.is_file():
+            backup.replace(source)
+        marker.unlink(missing_ok=True)
+        (item / (SWAP_NOTE + ".tmp")).unlink(missing_ok=True)
+        discard_item(item, FILE_NOTE)
         raise
+    marker.unlink()
+    if not backup.exists():
+        discard_item(item, FILE_NOTE)
     return destination
 
 
@@ -521,6 +611,9 @@ def remove_copies(paths):
 def put_back_edition(db, folder, key, edition, source, moves, spare, stored=None):
     """Restore one edition of key from source, which may be missing. stored keeps a path outside the item."""
     fingerprint = edition["hash"]
+    manifest = edition.get("jm_manifest")
+    if db.execute("SELECT 1 FROM editions WHERE id=? AND jm_manifest IS NOT NULL", (key,)).fetchone():
+        manifest = None
     current = db.execute("SELECT path, read_at FROM editions WHERE id=? AND hash=?", (key, fingerprint)).fetchone()
     if current:
         destination = library_file(folder, current[0])
@@ -535,14 +628,16 @@ def put_back_edition(db, folder, key, edition, source, moves, spare, stored=None
         if later(edition.get("read_at"), current[1]):
             db.execute("UPDATE editions SET position=?, read_at=? WHERE id=? AND hash=?",
                        (edition.get("position") or 0, edition["read_at"], key, fingerprint))
+        if manifest:
+            db.execute("UPDATE editions SET jm_manifest=? WHERE id=? AND hash=?", (manifest, key, fingerprint))
         return
     if stored is None:
         home = comic_folder(folder, key)
         destination = move(source, free_path(home, source.name), moves) if source.is_file() else home / source.name
         stored = stored_path(folder, destination)
-    db.execute("INSERT INTO editions(id,hash,path,pages,position,read_at) VALUES(?,?,?,?,?,?)",
+    db.execute("INSERT INTO editions(id,hash,path,pages,position,read_at,jm_manifest,jm_observed) VALUES(?,?,?,?,?,?,?,?)",
                (key, fingerprint, stored, json.dumps(edition.get("pages") or []), edition.get("position") or 0,
-                edition.get("read_at")))
+                edition.get("read_at"), manifest, edition.get("jm_observed")))
 
 
 def restore(db, folder, item):
