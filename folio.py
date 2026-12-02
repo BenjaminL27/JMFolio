@@ -4796,8 +4796,8 @@ def result_status(key):
         return tr("In library")
     if state=="failed":
         return tr("Download failed")
-    # The library may have a comic's details alone: then it cannot be read from there yet.
-    return tr("In library, no file") if listed else tr("On JMComic")
+    # The library may have a comic's details alone: it says No file there too, and the comic cannot be read from it yet.
+    return tr("No file") if listed else tr("On JMComic")
 
 def set_search_mode():
     """Show the chosen tab. What is typed in the search box stays."""
