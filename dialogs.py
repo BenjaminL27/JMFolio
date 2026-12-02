@@ -4,6 +4,7 @@ tkinter's simpledialog always labels its buttons in English.
 """
 import re
 import shutil
+import sys
 import tkinter as tk
 import unicodedata
 from pathlib import Path
@@ -114,6 +115,90 @@ def set_placeholder(entry, variable, text):
         variable.trace_add("write", show)
         show()
     label.configure(text=text)
+
+
+def screen_at(widget, x, y):
+    """The room windows have on the screen that the point x, y is on, or the one nearest to it, as (left, top,
+    right, bottom). With several screens the first one is not the only one, and those to its left or above
+    it have negative coordinates. Windows says which screen it is and leaves out the taskbar; elsewhere the
+    whole desktop is the room."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class Info(ctypes.Structure):
+                _fields_ = [("size", wintypes.DWORD), ("screen", wintypes.RECT), ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+
+            # A library object of its own, so that the types said here hold for nobody else's calls.
+            user = ctypes.WinDLL("user32")
+            user.MonitorFromPoint.restype = wintypes.HMONITOR
+            user.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+            user.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(Info)]
+            info = Info(size=ctypes.sizeof(Info))
+            # 2 is MONITOR_DEFAULTTONEAREST.
+            if user.GetMonitorInfoW(user.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2), ctypes.byref(info)):
+                return info.work.left, info.work.top, info.work.right, info.work.bottom
+        except (AttributeError, OSError, TypeError, ValueError):
+            pass
+    left, top = widget.winfo_vrootx(), widget.winfo_vrooty()
+    return left, top, left + widget.winfo_vrootwidth(), top + widget.winfo_vrootheight()
+
+
+def on_screen(widget, x, y, width, height):
+    """x, y moved as little as it takes for a window of width by height there to be on one screen, the one
+    most of it would be on."""
+    left, top, right, bottom = screen_at(widget, x + width // 2, y + height // 2)
+    return max(left, min(x, right - width)), max(top, min(y, bottom - height))
+
+
+def middle_of(window, width, height, over=None):
+    """Where the frame of window goes for a window of width by height to be in the middle of over's window,
+    as (x, y) on the screen. Without over, or while it is not on screen, it is the middle of the first
+    screen, a little above. The place is kept on the screen."""
+    if over is not None and over.winfo_viewable():
+        over = over.winfo_toplevel()
+        x = over.winfo_x() + (over.winfo_width() - width) // 2
+        y = over.winfo_y() + (over.winfo_height() - height) // 2
+    else:
+        x = (window.winfo_screenwidth() - width) // 2
+        y = (window.winfo_screenheight() - height) // 3
+    return on_screen(window, x, y, width, height)
+
+
+class Window(tk.Toplevel):
+    """A window of JMFolio's own beside the main one. Unless its code gives it a place, it opens in the middle
+    of the window it belongs to, which is the main window as a rule, and not where the system puts a new
+    window: in the corner of the screen."""
+
+    def __init__(self, master=None, *arguments, **options):
+        super().__init__(master, *arguments, **options)
+        self.asked_size = None
+        # Tk shows a new window when the program next has nothing to do, after everything else that waits for
+        # that moment. This does, so the window has its place before it is seen.
+        self.after_idle(self.settle)
+
+    def wm_geometry(self, newGeometry=None):
+        size = re.match(r"=?(\d+)x(\d+)", str(newGeometry or ""))
+        if size:
+            # Until the window is on screen, Tk does not say which size it was asked to have.
+            self.asked_size = int(size.group(1)), int(size.group(2))
+        return super().wm_geometry(newGeometry)
+
+    geometry = wm_geometry
+
+    def settle(self):
+        """Go to the middle of the master's window, unless the window was given a place, is hidden, or is on
+        screen already."""
+        try:
+            if self.wm_positionfrom() or self.winfo_ismapped() or self.wm_state() != "normal" or self.wm_overrideredirect():
+                return
+            self.update_idletasks()
+            width, height = self.asked_size or (self.winfo_reqwidth(), self.winfo_reqheight())
+            super().wm_geometry("+%d+%d" % middle_of(self, width, height, self.master))
+        except tk.TclError:
+            # Closed meanwhile.
+            pass
 
 
 class WrapLabel(ttk.Label):
@@ -489,16 +574,9 @@ def _ask(parent, title, prompt, initial, convert):
         dialog.bind(key, accept)
     dialog.bind("<Escape>", lambda _: dialog.destroy())
     dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
-    # Center over the parent window, or on the screen when the parent is hidden.
+    # In the middle of the parent's window, or of the screen when the parent is hidden.
     dialog.update_idletasks()
-    width, height = dialog.winfo_reqwidth(), dialog.winfo_reqheight()
-    if parent.winfo_viewable():
-        x = parent.winfo_rootx() + (parent.winfo_width() - width) // 2
-        y = parent.winfo_rooty() + (parent.winfo_height() - height) // 3
-    else:
-        x = (dialog.winfo_screenwidth() - width) // 2
-        y = (dialog.winfo_screenheight() - height) // 3
-    dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
+    dialog.geometry("+%d+%d" % middle_of(dialog, dialog.winfo_reqwidth(), dialog.winfo_reqheight(), parent))
     dialog.deiconify()
     try:
         dialog.wait_visibility()

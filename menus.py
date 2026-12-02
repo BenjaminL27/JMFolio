@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import font as tkfont, ttk
 
 import theme
+from dialogs import screen_at
 
 # Whether JMFolio draws the menus.
 OWN = sys.platform == "win32"
@@ -77,10 +78,11 @@ class Popup:
         body.bind("<Leave>", lambda _: self.mark(None))
         window.update_idletasks()
         wide, high = max(window.winfo_reqwidth(), 160), window.winfo_reqheight()
-        # Below the place asked for and to its right; above it or moved left where the screen ends.
-        x = max(0, min(x, window.winfo_screenwidth() - wide))
-        if y + high > window.winfo_screenheight():
-            y = max(0, y - high)
+        # Below the place asked for and to its right; above it or moved left where the screen it is on ends.
+        left, top, right, bottom = screen_at(window, x, y)
+        x = max(left, min(x, right - wide))
+        if y + high > bottom:
+            y = max(top, y - high)
         window.wm_geometry(f"{wide}x{high}+{x}+{y}")
         body.pack_configure(fill="both", expand=True)
         for keys, action in (("<Escape>", self.close), ("<Up>", lambda: self.step(-1)), ("<Down>", lambda: self.step(1)),

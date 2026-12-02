@@ -572,7 +572,7 @@ def cover_bounds(image):
             min(width,round((right+1)*scale)),min(height,round(bottom*scale)))
 
 def choose_crop(pic, bounds, *, replacing=None):
-    dialog=tk.Toplevel(root)
+    dialog=dialogs.Window(root)
     dialog.title(tr("Replace the cover for {key}?", key=replacing) if replacing else tr("Choose the cover"))
     preview=pic.copy()
     preview.thumbnail((min(1050,root.winfo_screenwidth()-90),min(680,root.winfo_screenheight()-170)))
@@ -777,7 +777,7 @@ def review_ocr():
         messagebox.showerror(tr("Screenshot unavailable"), str(error), parent=root)
         return
 
-    window = tk.Toplevel(root)
+    window = dialogs.Window(root)
     window.title(tr("Review recognition · {key}", key=key))
     window.geometry(f"{theme.px(720)}x{theme.px(480)}")
     window.minsize(theme.px(630), theme.px(420))
@@ -1189,7 +1189,7 @@ class ImportPreview:
 
     def build(self):
         self.reset()
-        window=self.window=tk.Toplevel(root)
+        window=self.window=dialogs.Window(root)
         window.title(tr("Import preview")); window.geometry(f"{theme.px(860)}x{theme.px(420)}"); window.minsize(theme.px(640),theme.px(300))
         window.transient(root)
         window.protocol("WM_DELETE_WINDOW",self.close)
@@ -1625,7 +1625,7 @@ def local_date(stamp):
 def edit():
     key=current()
     if not key: return
-    m=book(key); window=tk.Toplevel(root); window.title(tr("Edit details · {key}",key=key)); fields={}
+    m=book(key); window=dialogs.Window(root); window.title(tr("Edit details · {key}",key=key)); fields={}
     for i,k in enumerate(x for x in HEAD if x not in ("Cover","JM number")):
         ttk.Label(window,text=field_name(k)).grid(row=i,column=0,sticky="w",padx=10,pady=3)
         value=m.get(k,"")
@@ -1731,7 +1731,7 @@ def recently_deleted():
         return
     # What an earlier permanent delete could not remove goes now.
     clear_deleted(library)
-    window = tk.Toplevel(root)
+    window = dialogs.Window(root)
     window.title(tr("Recently Deleted"))
     window.geometry(f"{theme.px(720)}x{theme.px(400)}")
     window.minsize(theme.px(520), theme.px(280))
@@ -1940,7 +1940,7 @@ def manage_files():
         messagebox.showinfo(tr("Comic is open"), tr("Close the reader of {key} first, then manage its files.", key=key),
                             parent=root)
         return
-    window = tk.Toplevel(root)
+    window = dialogs.Window(root)
     window.title(tr("Manage files · {key}", key=key))
     window.geometry(f"{theme.px(800)}x{theme.px(440)}")
     window.minsize(theme.px(680), theme.px(320))
@@ -2905,16 +2905,17 @@ class TaskList:
             self.detail.tag_configure(role,foreground=theme.color(role),font=self.result_font)
 
     def build(self):
-        window=self.window=tk.Toplevel(root)
+        # At the lower right of the main window, where it covers the list least: it opens by itself when a
+        # task starts, and the middle is where the comic being looked at is.
+        root.update_idletasks()
+        window=self.window=dialogs.Window(root)
         window.title(tr("Task list"))
         window.minsize(theme.px(600),theme.px(340))
         window.transient(root)
-        # At the lower right of the main window, where it covers the list least.
-        root.update_idletasks()
         width,height=theme.px(760),theme.px(470)
         x=root.winfo_rootx()+max(0,root.winfo_width()-width-30)
         y=root.winfo_rooty()+max(0,root.winfo_height()-height-60)
-        window.geometry(f"{width}x{height}+{max(0,x)}+{max(0,y)}")
+        window.geometry("%dx%d+%d+%d" % (width,height,*dialogs.on_screen(root,x,y,width,height)))
         window.protocol("WM_DELETE_WINDOW",self.close)
         # Packed from the bottom first, so a short window shrinks the list and keeps the buttons.
         actions=ttk.Frame(window,padding=(12,0,12,12)); actions.pack(side="bottom",fill="x")
@@ -3522,7 +3523,7 @@ def read_online(number):
 def open_reader(volume):
     """Open the reading window on volume, a LibraryVolume or an OnlineVolume."""
     pos=volume.start
-    win=tk.Toplevel(root)
+    win=dialogs.Window(root)
     readers[volume.id]=win
     # Upright like a page; a screen that is not as tall gets its own height.
     fit_window(win,1050,1680)
@@ -4522,10 +4523,10 @@ class TagPanel:
         window=self.window=tk.Toplevel(root)
         window.title(tr("Tags"))
         window.transient(root)
-        # Below the button, kept on the screen.
-        x=min(tags_button.winfo_rootx(),root.winfo_screenwidth()-340)
-        y=min(tags_button.winfo_rooty()+tags_button.winfo_height()+6,root.winfo_screenheight()-520)
-        window.geometry(f"{theme.px(320)}x{theme.px(440)}+{max(x,0)}+{max(y,0)}")
+        # Below the button, kept on the screen the button is on, with room for the window's frame.
+        width,height=theme.px(320),theme.px(440)
+        x,y=dialogs.on_screen(root,tags_button.winfo_rootx(),tags_button.winfo_rooty()+tags_button.winfo_height()+6,width+20,height+60)
+        window.geometry(f"{width}x{height}+{x}+{y}")
         window.minsize(theme.px(260),theme.px(280))
         frame=ttk.Frame(window,padding=12); frame.pack(fill="both",expand=True)
         WrapLabel(frame,290,text=tr("Click a tag to show only the comics that have it. With several tags chosen, a comic must have them all."),
@@ -5128,7 +5129,7 @@ def log_in(then=None):
         # A JM component that waited for the login to end.
         try_new_component()
         return
-    window=tk.Toplevel(root)
+    window=dialogs.Window(root)
     window.title(tr("Log in to JMComic"))
     window.resizable(False,False)
     window.transient(root)
@@ -5200,7 +5201,7 @@ def test_connection():
     """Test the catalog service, and with one comic selected the pages of that comic, separately."""
     selection=tree.selection()
     key=current() or ("JM"+selection[0][3:] if len(selection)==1 and selection[0].startswith("jm:") else None)
-    window=tk.Toplevel(root)
+    window=dialogs.Window(root)
     window.title(tr("Test connection"))
     window.resizable(False,False)
     window.transient(root)
@@ -5816,7 +5817,7 @@ def open_updates():
     if updates["window"] is not None and updates["window"].winfo_exists():
         updates["window"].lift()
         return
-    window=updates["window"]=tk.Toplevel(root)
+    window=updates["window"]=dialogs.Window(root)
     window.title(tr("Check for updates"))
     window.resizable(False,False)
     window.transient(root)
