@@ -114,7 +114,7 @@ def source_with(client, threads=1):
     """A session whose client is the stand-in. One image thread keeps the order of pages fixed."""
     jmcomic.JmModuleConfig.disable_jm_log()
     source = jm_source.Source(image_threads=threads)
-    source.client = lambda: client
+    source.client = lambda retry_from=None: client
     return source
 
 
@@ -240,6 +240,57 @@ class ReadingTests(unittest.TestCase):
     def test_a_comic_with_one_chapter_has_its_pages_in_that_chapter(self):
         reading = source_with(Client([4])).open_comic("123")
         self.assertEqual((reading.chapters, reading.pages(0)), (1, 4))
+
+    def test_empty_page_list_retries_the_chapter_with_the_same_login(self):
+        config = jmcomic.JmModuleConfig
+        with patch.object(config, "FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN", False), \
+                patch.object(config, "FLAG_API_CLIENT_REQUIRE_COOKIES", False):
+            source = jm_source.Source()
+            shared = source.client()
+            domains = ["first.invalid", "second.invalid", "third.invalid"]
+            shared.set_domain_list(domains)
+            shared["cookies"] = {"AVS": "test-session"}
+            album = Client([2, 2]).get_album_detail("123")
+            calls = []
+
+            def chapter(client, photo_id, fetch_album):
+                self.assertFalse(fetch_album)
+                domain = client.get_domain_list()[0]
+                calls.append((photo_id, domain))
+                self.assertEqual(client.get_meta_data("cookies"), {"AVS": "test-session"})
+                photo = album.create_photo_detail(int(photo_id) - 9000)
+                photo.from_album = None
+                photo.page_arr = [] if photo_id == "9001" and client is shared else ["1.webp", "2.webp"]
+                photo.data_original_domain = "images.invalid"
+                return photo
+
+            with patch.object(shared, "get_album_detail", return_value=album), \
+                    patch.object(type(shared), "get_photo_detail", autospec=True, side_effect=chapter):
+                reading = source.open_comic("123")
+                self.assertEqual((reading.pages(0), reading.pages(1), reading.pages(1)), (2, 2, 2))
+                with tempfile.TemporaryDirectory() as folder, \
+                        patch.object(type(shared), "download_by_image_detail", Client([2, 2]).download_by_image_detail):
+                    self.assertEqual(reading.fetch(1, 1, folder).read_bytes(), b"page 2-2")
+                # jmcomic still has the empty chapter in this album. Another open tries the next server.
+                self.assertEqual(source.open_comic("123").pages(1), 2)
+            self.assertEqual(calls, [("9000", domains[0]), ("9001", domains[0]), ("9001", domains[1]), ("9001", domains[2])])
+            self.assertIs(source.client(), shared)
+            self.assertEqual(shared.get_domain_list(), ["first.invalid", "second.invalid", "third.invalid"])
+
+    def test_an_empty_first_chapter_is_retried_once_and_can_be_read_later(self):
+        client = Client([0, 2], listed=9)
+        source = source_with(client)
+        album = client.get_album_detail("123")
+        photo = album.create_photo_detail(0)
+        photo.page_arr, photo.data_original_domain = [], "images.invalid"
+        with patch.object(client, "get_photo_detail", create=True, return_value=photo) as retry:
+            reading = source.open_comic("123")
+            self.assertEqual(reading.pages(0), 0)
+            retry.assert_called_once_with("9000", fetch_album=False)
+            self.assertEqual(reading.pages(1), 2)
+            photo.page_arr = ["1.webp"]
+            self.assertEqual(reading.pages(0), 1)
+            self.assertEqual(retry.call_count, 2)
 
     def test_what_fails_says_why(self):
         with self.assertRaises(jm_source.NotFound):

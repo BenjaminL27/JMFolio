@@ -189,8 +189,9 @@ class Reading:
     Chapters and pages count from 0. Several threads may use it.
     """
 
-    def __init__(self, client, album):
+    def __init__(self, client, album, reconnect=None):
         self._client, self._album = client, album
+        self._reconnect = reconnect
         self.details = describe(album)
         self.chapters = len(album)
         self.titles = [str(entry[2] or "").strip() if len(entry) > 2 else ""
@@ -205,15 +206,25 @@ class Reading:
         with self._lock:
             lock = self._locks.setdefault(chapter, threading.Lock())
         with lock:
-            if chapter not in self._photos:
-                photo = self._album[chapter]
-                self._client.check_photo(photo)
+            if chapter in self._photos:
+                return self._photos[chapter]
+            photo = self._album[chapter]
+            self._client.check_photo(photo)
+            if not photo.page_arr:
+                # check_photo accepts an empty list as complete. Ask for this chapter explicitly.
+                with self._lock:
+                    if self._reconnect is not None:
+                        self._client = self._reconnect(self._client)
+                        self._reconnect = None
+                photo = self._client.get_photo_detail(photo.photo_id, fetch_album=False)
+                photo.from_album = self._album
+            if photo.page_arr:
                 self._photos[chapter] = photo
-            return self._photos[chapter]
+            return photo
 
     def pages(self, chapter):
         try:
-            return len(self._photo(chapter))
+            return len(self._photo(chapter).page_arr or ())
         except Exception as error:
             raise translate(error) from error
 
@@ -244,6 +255,7 @@ class Source:
         self.user = None
         self._lock = threading.Lock()
         self._option = None
+        self._reading_retries = 0
 
     def _settings(self, folder):
         return {
@@ -253,7 +265,7 @@ class Source:
             "client": {"retry_times": TRIES - 1, "postman": {"meta_data": request_limits()}},
         }
 
-    def client(self):
+    def client(self, retry_from=None):
         if jmcomic is None:
             raise Unavailable(MISSING)
         with self._lock:
@@ -261,7 +273,19 @@ class Source:
                 jmcomic.JmModuleConfig.disable_jm_log()
                 # The session's option is never used to download, so its folder is never created.
                 self._option = jmcomic.JmOption.construct(self._settings(Path.cwd() / "jmfolio-unused"))
-            return self._option.build_jm_client()
+            if retry_from is None:
+                return self._option.build_jm_client()
+            option = self._option
+            domains = retry_from.get_domain_list()
+            if len(domains) > 1:
+                # A second click can try the next server if the first two both returned an empty list.
+                start = 1 + self._reading_retries % (len(domains) - 1)
+                domains = domains[start:] + domains[:start]
+                self._reading_retries += 1
+        # Keep the login and leave the shared client available for searches and downloads.
+        client = option.new_jm_client(cache=False, cookies=retry_from.get_meta_data("cookies"))
+        client.set_domain_list(domains)
+        return client
 
     def lookup(self, number):
         try:
@@ -318,7 +342,7 @@ class Source:
             # A chapter's own number leads to the whole comic, which is read under its own number.
             if str(album.album_id) != str(number):
                 raise NotFound(f"JM{number} is part of JM{album.album_id}")
-            return Reading(client, album)
+            return Reading(client, album, self.client)
         except Exception as error:
             raise translate(error) from error
 

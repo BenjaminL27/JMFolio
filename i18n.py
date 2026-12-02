@@ -591,7 +591,7 @@ ZH = {
     "Could not open {key} to read online": "没能打开 {key}",
     "Reading {key} online. It is not in your library.": "正在在线阅读 {key}，它没有入库。",
     "Could not read online": "无法在线阅读",
-    "{key} has no pages to read.": "{key} 没有可读的页面。",
+    "JMComic returned an empty page list for {key}. Try again?": "JMComic 返回的 {key} 页面列表为空。要重试吗？",
     "Log in to JMComic and try again?": "登录 JM 账号后重试？",
     "The site did not respond": "网站没有响应",
     "Click here to try again": "点这里重试",

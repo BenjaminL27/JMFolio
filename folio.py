@@ -3513,7 +3513,9 @@ def read_online(number):
             return
         if not sum(lengths):
             say(tr("Could not open {key} to read online",key=key),"failed")
-            messagebox.showerror(tr("Could not read online"),tr("{key} has no pages to read.",key=key),parent=root)
+            if messagebox.askretrycancel(tr("Could not read online"),
+                                         tr("JMComic returned an empty page list for {key}. Try again?",key=key),parent=root):
+                read_online(number)
             return
         say(tr("Reading {key} online. It is not in your library.",key=key))
         open_reader(OnlineVolume(number,reading,lengths))
