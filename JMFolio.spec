@@ -30,6 +30,8 @@ if sys.platform == "win32":
 if sys.platform == "darwin":
     # Inside the .app, which is signed afterwards; Windows and Linux get a visible folder instead.
     datas.append((str(LICENSES), "licenses"))
+elif sys.platform.startswith("linux"):
+    datas.append((str(ROOT / "installer" / "JMFolio.desktop.in"), "installer"))
 
 a = Analysis(
     [str(ROOT / "folio.py")],
@@ -59,6 +61,7 @@ if sys.platform == "darwin":
     app = BUNDLE(
         coll,
         name="JMFolio.app",
+        icon=str(ROOT / "assets" / "JMFolio.png"),
         bundle_identifier="io.github.benjaminl27.jmfolio",
         version=VERSION,
         info_plist={

@@ -97,7 +97,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb
+          sudo apt-get install -y xvfb desktop-file-utils
+          launcher=$(XDG_DATA_HOME="$RUNNER_TEMP/menu test" dist/JMFolio/JMFolio --install-launcher)
+          desktop-file-validate "$launcher"
+          cmp assets/JMFolio-128.png dist/JMFolio/_internal/assets/JMFolio-128.png
           dir="$RUNNER_TEMP/self-test"
           mkdir -p "$dir"
           status=0
@@ -147,6 +150,14 @@ jobs:
               ln -s /Applications dmg/Applications
               cp installer/dmg-readme.txt "dmg/安装说明 Install.txt"
               hdiutil create -volname JMFolio -srcfolder dmg -ov -format UDZO "upload/$name.dmg"
+              dmg_mount="$RUNNER_TEMP/jmfolio-dmg"
+              mkdir -p "$dmg_mount"
+              hdiutil attach -readonly -nobrowse -mountpoint "$dmg_mount" "upload/$name.dmg"
+              trap 'hdiutil detach "$dmg_mount"' EXIT
+              app_contents="$dmg_mount/JMFolio/JMFolio.app/Contents"
+              icon=$(plutil -extract CFBundleIconFile raw -o - "$app_contents/Info.plist")
+              python -c 'from PIL import Image; import sys; Image.open("assets/JMFolio.png").save(sys.argv[1])' "$RUNNER_TEMP/JMFolio.icns"
+              cmp "$RUNNER_TEMP/JMFolio.icns" "$app_contents/Resources/$icon"
               ;;
             Linux) tar -czf "upload/$name.tar.gz" -C dist JMFolio ;;
           esac

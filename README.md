@@ -15,6 +15,7 @@ JMFolio 是一个本地JMcomic书库：给电脑里的本本 ZIP 一个能搜索
 | macOS 15 及以上，Intel | `JMFolio-版本号-macos-x86_64.dmg` | 同上 |
 | Linux x64（glibc 2.39 及以上，如 Ubuntu 24.04、Debian 13） | `JMFolio-版本号-linux-x64.tar.gz` | 解压后运行 `JMFolio/JMFolio` |
 
+- **Linux 用户**可以在解压后的 `JMFolio` 文件夹中运行 `./JMFolio --install-launcher`，把带图标的启动项添加到应用菜单。移动程序文件夹后，在新位置再运行一次。要移除菜单入口，删除命令输出的 `JMFolio.desktop` 文件。
 - **Windows 安装程序**默认装在 `%LOCALAPPDATA%\Programs\JMFolio`，也可以选别的文件夹，不需要管理员权限。可以勾选创建桌面快捷方式和开始菜单快捷方式。除了勾选的快捷方式，只往所选文件夹里写，不写注册表，所以系统「应用」列表里看不到 JMFolio。不建议装进 Program Files：程序在那里不能把书库放在自己的文件夹里，也记不住书库、不能自动更新。
 - **卸载（Windows）**：先关闭 JMFolio，再运行程序文件夹里的 `unins000.exe`。书库默认保留。书库就在程序文件夹的 `Data` 里时，卸载程序会先问一句，里面有一个默认不勾选的「同时删除书库」，下面写着书库的完整路径；勾选后连书库一起删除，无法恢复。放在别处的书库，卸载程序不会碰。
 - **macOS** 请拖整个 JMFolio 文件夹，不要只拖 `JMFolio.app`：书库位置的记录和更新都存在这个文件夹里。书库本身默认在「文稿」里的 `JMFolio` 文件夹，所以卸载时把「应用程序」里的 JMFolio 文件夹移到废纸篓，或者用新下载的文件夹替换它，都不影响书库。
@@ -41,7 +42,7 @@ JMFolio 把漫画、封面、截图、阅读进度和设置都放在一个文件
 
 JMFolio 在程序文件夹里记下上次的书库（`.folio-library`），下次直接打开；在「书库 → 切换书库…」可以换到另一个书库。书库在程序文件夹里时，整个文件夹改名、移到别的盘或拷到另一台电脑后，打开的仍是里面的书库。同一个书库同时只能在一个窗口里打开。
 
-JMFolio 只在书库和程序文件夹里留下文件，用完的临时文件会删掉。书库是你的数据，留不留由你决定：
+JMFolio 将漫画和设置保存在书库里，更新文件放在程序文件夹里，用完的临时文件会删掉。你可以按书库的位置决定保留哪些文件。
 
 - 书库在程序文件夹的 `Data` 里时，**删除程序文件夹会连书库一起删掉**。想留着书库，先把 `Data` 文件夹移到别处，以后在第一次启动的对话框里点「更改…」选它，或用「切换书库…」打开它。
 - 书库在别处时（macOS 的默认位置就是），删掉程序文件夹只卸载程序，书库原样留下。
@@ -118,6 +119,7 @@ Get the package for your system from the [releases page](https://github.com/expl
 | macOS 15 or later, Intel | `JMFolio-version-macos-x86_64.dmg` | Same as above |
 | Linux x64 (glibc 2.39 or later, such as Ubuntu 24.04 or Debian 13) | `JMFolio-version-linux-x64.tar.gz` | Extract it and run `JMFolio/JMFolio` |
 
+- **To add JMFolio to the Linux applications menu**, run `./JMFolio --install-launcher` in the extracted `JMFolio` folder. Run it again if you move that folder. To remove the menu entry, delete the `JMFolio.desktop` file at the path the command prints.
 - **The Windows installer** suggests `%LOCALAPPDATA%\Programs\JMFolio`; you can choose another folder, and no administrator rights are needed. You can tick a desktop shortcut and a Start menu shortcut. Apart from the shortcuts you tick, it writes only to the chosen folder and nothing to the registry, so JMFolio is not listed under Settings > Apps. Avoid Program Files: there JMFolio cannot keep the library in its own folder, remember the library or update itself.
 - **Uninstalling on Windows**: close JMFolio, then run `unins000.exe` in the program folder. The library is kept. When the library is the `Data` folder in the program folder, the uninstaller asks first: its dialog has an option **Also delete the library**, unticked, with the library's whole path below it. Tick it to delete the library as well; that cannot be undone. A library kept anywhere else is never touched.
 - **On macOS**, drag the whole JMFolio folder, not just `JMFolio.app`: JMFolio keeps the record of the library's location and its updates in that folder. The library itself is in the `JMFolio` folder in Documents by default, so moving the JMFolio folder in Applications to the Trash, or replacing it with a newer download, leaves the library alone.
@@ -144,7 +146,7 @@ The dialog shows the whole path and the room left on its disk. **Use this locati
 
 JMFolio remembers the last library in `.folio-library` in its program folder and opens it the next time; **Library → Switch library…** opens another one. A library inside the program folder is still found after the whole folder is renamed, moved to another disk or copied to another computer. A library can be open in one JMFolio window at a time.
 
-JMFolio writes only to the library and its program folder, and deletes its temporary files after use. The library is your data, to keep or to delete:
+JMFolio keeps your comics and settings in the library and stages updates in the program folder. It deletes its temporary files after use. You decide whether to keep or delete the library.
 
 - When the library is `Data` in the program folder, **deleting the program folder deletes the library with it**. To keep the library, move the `Data` folder somewhere else first; later, choose it with **Change…** at a first start, or open it with **Switch library…**.
 - When the library is elsewhere, as it is by default on macOS, deleting the program folder removes only the program.

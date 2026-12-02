@@ -1,6 +1,8 @@
-"""Where this copy of JMFolio runs from and what it may write next to itself. No UI code."""
+"""Paths for this copy of JMFolio, its library and its optional desktop launcher. No UI code."""
+import os
 from pathlib import Path
 import sys
+import tempfile
 
 VERSION = "1.0.0"
 RELEASES_URL = "https://github.com/expldfsh/JM-Folio/releases"
@@ -8,6 +10,8 @@ FROZEN = bool(getattr(sys, "frozen", False))
 POINTER_NAME = ".folio-library"
 # The library's folder inside the program folder, where a first start offers to keep it.
 DATA_NAME = "Data"
+# Tk capitalizes the first letter of its window class and lowercases the rest.
+LINUX_WINDOW_CLASS = "Jmfolio"
 
 
 def resource_dir():
@@ -56,3 +60,25 @@ def pointer_file():
     if FROZEN and sys.platform == "darwin" and folder in (Path("/Applications"), Path.home() / "Applications"):
         return None
     return folder / POINTER_NAME
+
+
+def install_linux_launcher():
+    """Add this extracted copy to the current user's applications menu."""
+    data_home = Path(os.environ.get("XDG_DATA_HOME", ""))
+    if not data_home.is_absolute():
+        data_home = Path.home() / ".local" / "share"
+    menu = data_home / "applications"
+    menu.mkdir(parents=True, exist_ok=True)
+    launcher = menu / "JMFolio.desktop"
+
+    # Path and Icon are desktop-entry strings. Exec stays independent of the chosen folder name.
+    escapes = str.maketrans({"\\": r"\\", " ": r"\s", "\t": r"\t", "\n": r"\n", "\r": r"\r"})
+    resources = resource_dir()
+    template = (resources / "installer" / "JMFolio.desktop.in").read_text(encoding="utf-8")
+    text = template.format(wm_class=LINUX_WINDOW_CLASS, program=str(program_dir()).translate(escapes),
+                           icon=str(resources / "assets" / "JMFolio-128.png").translate(escapes))
+    with tempfile.TemporaryDirectory(prefix=".jmfolio-", dir=menu) as staging:
+        entry = Path(staging) / "launcher.tmp"
+        entry.write_text(text, encoding="utf-8")
+        entry.replace(launcher)
+    return launcher

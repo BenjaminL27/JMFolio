@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=JMFolio
+Exec=/usr/bin/env ./JMFolio
+Path={program}
+Icon={icon}
+StartupWMClass={wm_class}
+Categories=Graphics;Viewer;
+Terminal=false

@@ -4,10 +4,21 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 import datetime, webbrowser
 import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, traceback, zipfile
+from app_paths import (FROZEN, LINUX_WINDOW_CLASS, RELEASES_URL, VERSION, default_library, install_linux_launcher,
+                       pointer_file, program_dir, resource_dir)
+
+if sys.argv[1:] == ["--install-launcher"]:
+    if not (FROZEN and sys.platform.startswith("linux")):
+        raise SystemExit("Run --install-launcher from the extracted Linux package.")
+    try:
+        print(install_linux_launcher())
+    except OSError as error:
+        raise SystemExit(str(error))
+    raise SystemExit
+
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, font as tkfont
 from PIL import Image, ImageTk, ImageOps, ImageGrab
-from app_paths import FROZEN, RELEASES_URL, VERSION, default_library, pointer_file, program_dir, resource_dir
 from card_view import VIEWS, CardView, Thumbnails
 from continuous_reader import ContinuousReader
 import dialogs
@@ -34,12 +45,14 @@ JM = jm_source.Source()
 from openpyxl import load_workbook, Workbook
 from openpyxl.drawing.image import Image as ExcelImage
 
-root = tk.Tk()
+root = tk.Tk(className=LINUX_WINDOW_CLASS if sys.platform.startswith("linux") else "Tk")
 # Until a library is open, the interface follows the system language and the system's light or dark colors.
 set_language(system_language())
 WINDOWING = root.tk.call("tk", "windowingsystem")
 if WINDOWING == "win32":
     root.iconbitmap(default=str(resource_dir() / "assets" / "JMFolio.ico"))
+elif WINDOWING == "x11":
+    root.iconphoto(True, tk.PhotoImage(master=root, file=str(resource_dir() / "assets" / "JMFolio-128.png")))
 # Shortcuts use Command on macOS and Control elsewhere.
 MOD = "Command" if WINDOWING == "aqua" else "Control"
 # Files can be dragged onto the windows when TkDnD, which tkinterdnd2 bundles, loads for this Tk.
@@ -6227,6 +6240,8 @@ def run_self_test():
     def appearances_and_views():
         """Both appearances and the three views draw, and the tags of the imported comic are counted. The
         appearance and the view the window had are put back."""
+        if sys.platform.startswith("linux") and root.winfo_class() != LINUX_WINDOW_CLASS:
+            raise RuntimeError(f"The Linux launcher expects {LINUX_WINDOW_CLASS}, got {root.winfo_class()}")
         appearance, view = theme.name, view_mode
         # The steps before this one imported without listing.
         refresh()
