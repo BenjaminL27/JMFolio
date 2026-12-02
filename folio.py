@@ -1677,7 +1677,9 @@ def show_empty_state():
     text=query.get().strip()
     if search_mode.get()=="favorites":
         message=(tr("Loading your favorites…") if jm_results["busy"] else jm_results["error"] or
-                 tr("This account has no favorites yet. Comics you mark as favorites on JMComic show here."))
+                 (tr("None of your favorites matches “{text}”.",text=text) if text and jm_results["items"] else
+                  tr("This folder has no comics.") if favorite_view["folder"]!="0" else
+                  tr("This account has no favorites yet. Comics you mark as favorites on JMComic show here.")))
     elif search_mode.get()=="jm":
         if jm_results["busy"]:
             message=(tr("Loading {list}…",list=tr(BROWSE_LABELS[jm_results["browse"]])) if jm_results["browse"] else
@@ -5119,6 +5121,15 @@ def load_favorites(results,place):
             login_expired(session)
     load_results(work,page,done,results,failed,wanted)
 
+def choose_folder(_=None):
+    """Show the folder chosen in the box above My favorites: the first entry is every favorite."""
+    index=folder_box.current()
+    folder_box.selection_clear()
+    folder="0" if index<=0 else favorite_view["folders"][index-1][0]
+    if folder!=favorite_view["folder"]:
+        favorite_view["folder"]=folder
+        show_favorites()
+
 def more_results():
     """The next page of what the list shows: of a search, or of one of JMComic's lists."""
     if jm_results["browse"]:
@@ -5196,6 +5207,10 @@ def show_jm_results():
     """Bring the list of an online tab, and the row above it, up to what its state holds."""
     update_search_button()
     items=jm_results["items"]
+    words=query.get().strip().casefold() if jm_results is favorite_results else ""
+    if words:
+        # In My favorites the box filters what is loaded, as it filters the library: nothing is searched online.
+        items=[item for item in items if words in f"JM{item['number']} {item['title']} {item['author']} {item['category']}".casefold()]
     # More results are added below the ones shown, which keep their place and selection.
     rows=["jm:"+item["number"] for item in items]
     shown_rows=list(tree.get_children())
@@ -5214,7 +5229,7 @@ def show_jm_results():
         tree.selection_set(chosen)
     jm_results["index"]={item["number"]:item for item in jm_results["items"]}
     if jm_results is favorite_results:
-        show_favorite_bar()
+        show_favorite_bar(len(items))
         show_empty_state()
         detail()
         return
@@ -5239,8 +5254,9 @@ def show_jm_results():
     show_empty_state()
     detail()
 
-def show_favorite_bar():
-    """The row above My favorites: how many there are, or how far loading them is."""
+def show_favorite_bar(shown):
+    """The row above My favorites: the account's folders when it has any, and how many favorites there are,
+    how far loading them is, or how many of them the search box leaves, which is shown."""
     results=favorite_results
     loaded,total=len(results["items"]),results["total"]
     if results["busy"] and not loaded:
@@ -5249,9 +5265,25 @@ def show_favorite_bar():
         words=tr("My favorites: {shown} of {total} loaded · {error}",shown=loaded,total=total,error=results["error"]) if loaded else tr("My favorites")
     elif results["busy"] or loaded<total:
         words=tr("My favorites: {shown} of {total} loaded…",shown=loaded,total=total)
+    elif shown<loaded:
+        words=tr("My favorites: {shown} of {total} shown",shown=shown,total=loaded)
     else:
         words=tr("My favorites: {total} comics",total=loaded)
     favorite_text.set(words)
+    folders=favorite_view["folders"]
+    if folders:
+        names=[tr("All favorites")]+[name or number for number,name in folders]
+        if names!=getattr(folder_box,"names",None):
+            folder_box.configure(values=names)
+            folder_box.names=names
+        numbers=[number for number,_ in folders]
+        folder_box.current(1+numbers.index(favorite_view["folder"]) if favorite_view["folder"] in numbers else 0)
+        if not folder_box.winfo_manager():
+            folder_label.pack(side="left",padx=(0,4),before=favorite_refresh)
+            folder_box.pack(side="left",padx=(0,10),before=favorite_refresh)
+    else:
+        folder_label.pack_forget()
+        folder_box.pack_forget()
     # A page that failed stops the loading; the rest can be asked for again.
     if results["error"] and loaded and not results["busy"]:
         if not favorite_more.winfo_manager():
@@ -6310,6 +6342,11 @@ favorite_text=tk.StringVar()
 ttk.Button(favorite_bar,text=tr("Back to library"),command=lambda:go_to_library(None)).pack(side="right")
 favorite_more=ttk.Button(favorite_bar,text=tr("Load the rest"),command=lambda:load_favorites(favorite_results,(favorite_view["folder"],favorite_view["order"])))
 hint(favorite_more,tr("Go on loading the favorites that have not come yet."))
+# The account's folders, shown once it is known to have any (see show_favorite_bar).
+folder_label=ttk.Label(favorite_bar,text=tr("Folder:"))
+folder_box=ttk.Combobox(favorite_bar,state="readonly",width=18)
+folder_box.bind("<<ComboboxSelected>>",choose_folder)
+hint(folder_box,tr("Show one of the account's folders of favorites, or all favorites."))
 favorite_refresh=ttk.Button(favorite_bar,text=tr("Refresh"),command=lambda:show_favorites(again=True))
 favorite_refresh.pack(side="left",padx=(0,10))
 hint(favorite_refresh,tr("Ask JMComic for your favorites again."))
