@@ -277,12 +277,14 @@ class Source:
     def __init__(self, image_threads=4):
         self.image_threads = image_threads
         self.user = None
+        self._auth = {}
         self._lock = threading.Lock()
         self._option = None
         self._reading_retries = 0
 
     def _settings(self, folder, image_threads=None):
         return {
+            "auth": self._auth.copy(),
             "dir_rule": {"base_dir": str(folder), "rule": "Bd / Pindex"},
             "download": {"cache": True, "image": {"decode": True, "suffix": None},
                          "threading": {"image": self.image_threads if image_threads is None else image_threads, "photo": 1}},
@@ -383,7 +385,32 @@ class Source:
         except Exception as error:
             raise Unreachable(f"{type(error).__name__}: {error}") from error
         self.user = username
+        self._auth = dict(username=username, cookies=dict(client.get_meta_data("cookies") or {}),
+                          user_id=str(getattr(client, "_user_id", "") or ""))
         return username
+
+    def session_data(self):
+        return dict(self._auth)
+
+    def restore_session(self, record):
+        """Install a library's saved credentials before the first request, including offline starts."""
+        with self._lock:
+            self._auth = dict(record)
+            self.user = record["username"]
+            self._option = None
+
+    def check_session(self):
+        """A read-only account request. Only JM's explicit unauthenticated reply expires a login."""
+        try:
+            client = self.client()
+            reply = client.req_api(client.API_FAVORITE, require_success=False, params={"page": 1, "folder_id": "0"})
+            if reply.http_code in (200, 401) and str(reply.json().get("code")) == "401":
+                return False
+            if reply.is_success and isinstance(reply.res_data, dict) and "list" in reply.res_data:
+                return True
+        except Exception:
+            pass
+        raise Unreachable("The saved login could not be checked.")
 
     def cover(self, number, small=True):
         """The cover picture of number as the site serves it, in bytes: the small one of search pages, or the
@@ -398,6 +425,7 @@ class Source:
         """Forget the login by starting a new session."""
         with self._lock:
             self._option = None
+            self._auth = {}
         self.user = None
 
     def test_catalog(self):

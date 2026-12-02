@@ -129,6 +129,30 @@ class Album:
 
 
 class JmSourceTests(unittest.TestCase):
+    def test_restored_session_authenticates_new_clients_and_only_a_jm_401_expires_it(self):
+        config = jmcomic.JmModuleConfig
+        record = dict(username="reader", cookies={"AVS": "test-session"}, user_id="1")
+        with patch.object(config, "FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN", False):
+            source = jm_source.Source()
+            source.restore_session(record)
+            client = source.client()
+            self.assertEqual(client.get_meta_data("cookies"), record["cookies"])
+            with patch.object(client, "req_api") as request:
+                response = request.return_value
+                response.http_code, response.is_success, response.res_data = 200, True, {"list": []}
+                response.json.return_value = {"code": 200}
+                self.assertTrue(source.check_session())
+                response.http_code, response.is_success = 401, False
+                response.json.return_value = {"code": 401}
+                self.assertFalse(source.check_session())
+                request.side_effect = ConnectionError("offline")
+                with self.assertRaises(jm_source.Unreachable):
+                    source.check_session()
+                self.assertEqual(source.session_data(), record)
+            source.logout()
+            self.assertIsNone(source.user)
+            self.assertEqual(source.session_data(), {})
+
     def test_errors_become_kinds_jmfolio_can_explain(self):
         context = {}
         cases = ((jm_exception.MissingAlbumPhotoException("gone", context), jm_source.NotFound),

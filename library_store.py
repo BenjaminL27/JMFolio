@@ -17,6 +17,7 @@ CATALOG = "catalog.sqlite"
 CHECK_PREFIX = "jmfolio-check-"
 # Library preferences, such as the interface language.
 SETTINGS = "settings.json"
+SESSION = ".jm-session.json"
 DEFAULT_IMAGE_THREADS = 12
 
 
@@ -133,14 +134,45 @@ def read_settings(folder):
 
 def write_settings(folder, settings):
     """Replace the library's preferences in one step."""
+    write_private_json(folder, SETTINGS, settings)
+
+
+def write_private_json(folder, filename, data):
     folder = Path(folder)
     with ExitStack() as cleanup:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, prefix=".settings-",
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, prefix=".jmfolio-",
                                          suffix=".json", delete=False) as out:
             pending = Path(out.name)
             cleanup.callback(pending.unlink, missing_ok=True)
-            json.dump(settings, out, ensure_ascii=False, indent=2)
-        pending.replace(folder / SETTINGS)
+            json.dump(data, out, ensure_ascii=False, indent=2)
+        pending.replace(folder / filename)
+
+
+def session_record(data):
+    if not isinstance(data, dict) or not isinstance(data.get("username"), str) or not data["username"]:
+        return None
+    cookies = data.get("cookies")
+    if not isinstance(cookies, dict) or not cookies.get("AVS") or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in cookies.items()):
+        return None
+    return {"username": data["username"], "cookies": cookies, "user_id": str(data.get("user_id") or "")}
+
+
+def read_session(folder):
+    try:
+        return session_record(json.loads((Path(folder) / SESSION).read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return None
+
+
+def write_session(folder, data):
+    if data is None:
+        (Path(folder) / SESSION).unlink(missing_ok=True)
+    else:
+        record = session_record(data)
+        if record is None:
+            raise ValueError(tr("JMComic did not return a reusable login."))
+        write_private_json(folder, SESSION, record)
 
 
 def stored_path(folder, path):

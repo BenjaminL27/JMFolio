@@ -26,7 +26,7 @@ from dialogs import Tooltip, WrapLabel, ask_number, ask_text
 import i18n
 from i18n import LANGUAGES, field_for_header, field_name, set_language, system_language, tr, variants
 from library_store import (CATALOG, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog, is_library,
-                           DEFAULT_IMAGE_THREADS, image_threads, install_note, library_file, open_catalog, read_pointer, read_settings,
+                           DEFAULT_IMAGE_THREADS, image_threads, install_note, library_file, open_catalog, read_pointer, read_session, read_settings, write_session,
                            remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_settings)
 from library_files import (SCREENSHOT, TRASH, chapters_of, clear_deleted, comic_day, current_cover, day, delete_item, edition_label,
                            edition_path, free_path, move_to_comic, pack_pages, rename_edition, replace_edition, restore,
@@ -243,6 +243,10 @@ theme.apply(root, theme.resolve("system", root))
 # library_lock stays referenced for the whole session; the lock ends with the process.
 library, library_lock, db, legacy = open_library()
 download_threads = image_threads(read_settings(library).get("image_threads")) or DEFAULT_IMAGE_THREADS
+saved_login = read_session(library)
+if saved_login:
+    JM.restore_session(saved_login)
+del saved_login
 # A language chosen in this library wins over the system language.
 set_language(read_settings(library).get("language") or system_language())
 root.title(window_title())
@@ -5289,6 +5293,34 @@ def download_selected():
 def update_login_button():
     login_button.configure(text=tr("Log out of JMComic ({name})",name=JM.user) if JM.user else tr("Log in to JMComic…"))
 
+def check_saved_login(session):
+    if session is not JM or not session.user:
+        return
+    future=jm_call(session.check_session)
+    def finish():
+        if not future.done():
+            root.after(150,finish)
+            return
+        jm_futures.discard(future)
+        if session is not JM:
+            return
+        try:
+            valid=future.result()
+        except jm_source.JmError:
+            # An offline launch keeps the session and retries without blocking the local library.
+            root.after(60000,lambda:check_saved_login(session))
+            return
+        if not valid:
+            try:
+                write_session(library,None)
+            except OSError as error:
+                messagebox.showerror(tr("Could not save the changes"),str(error),parent=root)
+            session.logout()
+            use_jm_session(jm_source.Source())
+            say(tr("Your JMComic login expired. Log in again."),"stopped")
+            try_new_component()
+    root.after(150,finish)
+
 def use_jm_session(session):
     global JM,jm_results
     JM=session
@@ -5309,6 +5341,11 @@ def log_in(then=None):
         then()
         return
     if JM.user:
+        try:
+            write_session(library,None)
+        except OSError as error:
+            messagebox.showerror(tr("Could not save the changes"),str(error),parent=root)
+            return
         JM.logout()
         use_jm_session(jm_source.Source())
         say(tr("Logged out of JMComic"),"ok")
@@ -5327,10 +5364,14 @@ def log_in(then=None):
     ttk.Label(frame,text=tr("Password")).grid(row=1,column=0,sticky="w",pady=4,padx=(0,8))
     password=ttk.Entry(frame,width=32,show="•")
     password.grid(row=1,column=1,pady=4)
-    note=tk.StringVar(master=window,value=tr("The password is sent to JMComic only. JMFolio keeps the login until it closes and saves neither."))
-    WrapLabel(frame,340,textvariable=note,justify="left").grid(row=2,column=0,columnspan=2,sticky="w",pady=8)
+    remember=tk.BooleanVar(master=window,value=True)
+    keep=ttk.Checkbutton(frame,text=tr("Keep me logged in"),variable=remember)
+    keep.grid(row=2,column=0,columnspan=2,sticky="w")
+    hint(keep,tr("Keep the JM session in this library for the next time you open it."))
+    note=tk.StringVar(master=window,value=tr("Your password is sent only to JMComic. Only the session is saved when you keep the login."))
+    WrapLabel(frame,340,textvariable=note,justify="left").grid(row=3,column=0,columnspan=2,sticky="w",pady=8)
     buttons=ttk.Frame(frame)
-    buttons.grid(row=3,column=0,columnspan=2,sticky="e")
+    buttons.grid(row=4,column=0,columnspan=2,sticky="e")
     def submit(_=None):
         if submit_button.instate(["disabled"]):
             return
@@ -5361,6 +5402,10 @@ def log_in(then=None):
                 note.set(jm_message(error))
                 submit_button.configure(state="normal")
                 return
+            try:
+                write_session(library,candidate.session_data() if remember.get() else None)
+            except (OSError,ValueError) as error:
+                messagebox.showwarning(tr("Keep me logged in"),tr("Logged in for this session only. {reason}",reason=error),parent=window)
             window.destroy()
             repeat_search=search_mode.get()=="jm" and query.get().strip()==jm_results["text"]
             use_jm_session(candidate)
@@ -6179,7 +6224,7 @@ hint(import_button,lambda:tr("Add ZIPs, an Excel catalog or listing screenshots 
 hint(recognize_button,lambda:tr("Read a comic's details from a listing screenshot. Copy the screenshot first; you can also press {shortcut} in the main window.",
                                 shortcut="Command+V" if WINDOWING=="aqua" else "Ctrl+V"),busy_reason)
 hint(login_button,lambda:tr("Log out. The comics only accounts may see are hidden again.") if JM.user else
-     tr("Log in for the comics only accounts may see. The login lasts until JMFolio closes, and nothing is saved."))
+     tr("Log in for account-only comics. You can keep your login in this library."))
 hint(read_button,tr("Open the reader on this comic, at the page you stopped at."),read_reason)
 for button in selection_buttons[1:]:
     hint(button,why=selection_reason)
@@ -6218,6 +6263,9 @@ root.bind_class("Toplevel","<Map>",lambda event:explain(event.widget) if isinsta
 accept_drops(root)
 set_view()
 query.trace_add("write",refresh); query.trace_add("write",update_search_button); refresh()
+update_login_button()
+if JM.user and not (SELF_TEST or SELF_TEST_CHILD):
+    root.after_idle(lambda session=JM:check_saved_login(session))
 if AFTER_UPDATE:
     say(tr("Updated to JMFolio {version}",version=VERSION),"ok")
 # A quiet check a few seconds after start, unless it is turned off in the update window.

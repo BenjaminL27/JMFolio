@@ -36,6 +36,19 @@ def interrupt_a_write(folder):
 
 
 class LibraryStoreTests(unittest.TestCase):
+    def test_login_stays_private_to_one_library_and_logout_clears_it(self):
+        record = dict(username="reader", cookies={"AVS": "test-session"}, user_id="1")
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as other:
+            library_store.write_session(root, dict(record, password="never-save-this"))
+            path = Path(root) / library_store.SESSION
+            self.assertNotIn("never-save-this", path.read_text(encoding="utf-8"))
+            if os.name != "nt":
+                self.assertEqual(path.stat().st_mode & 0o077, 0)
+            self.assertEqual(library_store.read_session(root), record)
+            self.assertIsNone(library_store.read_session(other))
+            library_store.write_session(root, None)
+            self.assertEqual(list(Path(root).iterdir()), [])
+
     def test_catalog_paths_work_across_systems(self):
         library = Path(tempfile.gettempdir()) / "library"
         self.assertEqual(stored_path(library, library / "Books" / "JM1" / "cover.jpg"), "Books/JM1/cover.jpg")

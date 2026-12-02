@@ -718,8 +718,13 @@ ZH = {
     "Log in": "登录",
     "Logging in…": "正在登录…",
     "Enter the account name and the password.": "请输入账号和密码。",
-    "The password is sent to JMComic only. JMFolio keeps the login until it closes and saves neither.":
-        "密码只发给 JM 验证。登录只保留到 JMFolio 关闭，账号和密码都不会保存。",
+    "Your password is sent only to JMComic. Only the session is saved when you keep the login.":
+        "密码只发给 JM 验证。勾选保持登录后，书库中只保存登录会话。",
+    "Keep me logged in": "保持登录",
+    "Keep the JM session in this library for the next time you open it.": "在当前书库保存 JM 会话，下次打开时自动恢复。",
+    "Logged in for this session only. {reason}": "此次登录仅在当前窗口有效。{reason}",
+    "JMComic did not return a reusable login.": "JM 未返回可保存的登录会话。",
+    "Your JMComic login expired. Log in again.": "JM 登录已失效，请重新登录。",
     "Logged in to JMComic as {name}": "已用 {name} 登录 JM",
     "Logged out of JMComic": "已退出 JM 登录",
     "The account name or password was not accepted.": "账号或密码不正确。",
@@ -771,8 +776,8 @@ ZH = {
         "把 ZIP、Excel 目录或作品页截图加入书库。原件留在原处。",
     "Read a comic's details from a listing screenshot. Copy the screenshot first; you can also press {shortcut} in the main window.":
         "从作品页截图里识别作品信息。先复制截图；也可以在主窗口按 {shortcut}。",
-    "Log in for the comics only accounts may see. The login lasts until JMFolio closes, and nothing is saved.":
-        "登录后可以看到只有账号才能看的作品。登录只保留到 JMFolio 关闭，不保存账号和密码。",
+    "Log in for account-only comics. You can keep your login in this library.":
+        "登录后可查看仅账号可见的作品。可在当前书库保持登录。",
     "Log out. The comics only accounts may see are hidden again.":
         "退出登录。只有账号才能看的作品会重新隐藏。",
     "Check whether JMComic's catalog and its pictures can be reached from this computer.":
