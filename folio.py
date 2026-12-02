@@ -971,14 +971,13 @@ def verify_selected(whole=False):
     keys = [row[0] for row in db.execute("SELECT id FROM books ORDER BY rowid")] if whole else selected_keys()
     if not keys or switch_pending or root.grab_current() is not None:
         return
-    if (whole or len(keys)>1) and not messagebox.askyesno(
-            tr("Check library for updates") if whole else tr("Verify and update details"),
-            tr("Check all {count} comics in this library?",count=len(keys))+"\n\n"+
-            tr("JM details and matching ZIPs will be updated. Old ZIPs go to Recently Deleted. Notes and reading progress are kept.")
-            if whole else tr("Check the {count} selected comics?",count=len(keys))+"\n\n"+
-            tr("JM details and matching ZIPs will be updated. Old ZIPs go to Recently Deleted. Notes and reading progress are kept."),
-            parent=root, default="no"):
-        return
+    if whole or len(keys)>1:
+        title=tr("Check library for updates") if whole else tr("Verify and update details")
+        question=(tr("Check all {count} comics in this library?",count=len(keys)) if whole else
+                  tr("Check the {count} selected comics?",count=len(keys)))
+        explanation=tr("JM details and matching ZIPs will be updated. Old ZIPs go to Recently Deleted. Notes and reading progress are kept.")
+        if not messagebox.askyesno(title,question+"\n\n"+explanation,parent=root,default="no"):
+            return
     queued = tasks.verify(keys,whole=whole)
     if whole:
         return
@@ -2756,15 +2755,15 @@ class Tasks:
                                    (min(position,len(names)-1),old[1],key,match.fingerprint,old[1]))
                 trash_file(db,library,key,fingerprint=tracked.fingerprint)
                 outcome=tr("Updated the JM edition")
-            return outcome
+            return outcome, tracked is not None and tracked!=match or match.fingerprint not in result["healthy"]
         if tracked:
             saved=db.execute("SELECT position FROM editions WHERE id=? AND hash=?",(key,tracked.fingerprint)).fetchone()[0]
             position=library_sync.reading_position(tracked.manifest,manifest,saved or 0)
             replace_edition(db,library,key,tracked.fingerprint,archive["zip"],fingerprint,names,
                             manifest=manifest,position=position)
-            return tr("Updated the JM edition")
+            return tr("Updated the JM edition"), True
         apply_import(archive["zip"],archive["prepared"],confirmed=key,manifest=manifest)
-        return tr("Added a JM edition alongside the imported files")
+        return tr("Added a JM edition alongside the imported files"), True
 
     def finish_verify(self,task,result,editions,tracked):
         """In the main thread, once the check's thread is over: save what it found, or say why nothing changed."""
@@ -2784,9 +2783,10 @@ class Tasks:
                     if (library_sync.editions_for(db,library,key)!=editions or
                             result["states"]!=[library_sync.file_state(edition.path) for edition in editions]):
                         raise VerifyProblem(tr("The library files changed during the check. Try again."))
-                    task["archive"]=self.install_verified(task,result,tracked) if "download" in result else result["archive_status"]
-                    task["archive_changed"]=task["archive"] in (tr("Updated the JM edition"),tr("Repaired the JM edition"),
-                                                               tr("Added a JM edition alongside the imported files"))
+                    if "download" in result:
+                        task["archive"],task["archive_changed"]=self.install_verified(task,result,tracked)
+                    else:
+                        task["archive"]=result["archive_status"]
                 task.update(source="jm",changes=apply_jm_details(key,result["details"],result.get("cover")))
             else:
                 task.update(source="screenshot",changes=apply_listing(key,result["screenshot"],result["listing"]))
@@ -2907,14 +2907,15 @@ def verify_status(task):
     """What a check of details is doing, or what came of it: task_status puts the word for how it ended in front."""
     state,why=task["state"],task["why"]
     if state=="running":
-        step=task["report"]["step"]
+        report=task["report"]
+        step=report["step"]
         if step=="screenshot":
             return tr("Recognizing the screenshot…")
         if step=="local":
             return tr("Checking the local ZIP files…")
         if step=="manifest":
             return tr("Comparing chapters and pages…")
-        return tr("Getting the details from JMComic…") if step=="jm" else download_status(task)
+        return tr("Getting the details from JMComic…") if step=="jm" else download_status(task,report)
     if state=="cancelled":
         return tr("The details are as they were")
     because=verify_reason(why) if why is not None else tr("Screenshots only")
@@ -2933,12 +2934,13 @@ def verify_status(task):
         return tr("{reason} · updated from the screenshot: {fields}",reason=because,fields=changed_fields(task))+review
     return tr("{reason} · the screenshot gives nothing new",reason=because)+review
 
-def task_status(task):
+def task_status(task,positions=None):
     """What a task is doing or how it ended, in one line. A task that is over starts with the word for how it
     ended: Succeeded, Canceled or Failed (see RESULTS). The same words go wherever the task is shown."""
     state=task["state"]
     if state=="waiting":
-        return tr("Waiting, number {position} in line",position=[each["id"] for each in tasks.waiting(task["kind"])].index(task["id"])+1)
+        position=(positions[task["id"]] if positions is not None else tasks.waiting(task["kind"]).index(task)+1)
+        return tr("Waiting, number {position} in line",position=position)
     if state=="cancelling":
         return tr("Canceling…")
     if state=="running":
@@ -2965,8 +2967,8 @@ def task_status(task):
     word=tr(RESULTS[state][0])
     return f"{word} · {words}" if words else word
 
-def download_status(task):
-    report=task["report"]
+def download_status(task,report=None):
+    report=report or task["report"]
     if report["step"]=="slot":
         return tr("Waiting for the image download…")
     if report["step"]=="details":
@@ -3220,12 +3222,13 @@ class TaskList:
             return
         table=self.table
         wanted=self.listed()
+        positions={t["id"]:i for kind in tasks.KINDS for i,t in enumerate(tasks.waiting(kind),1)}
         rows=[self.row(task) for task in wanted]
         for row in set(table.get_children())-set(rows):
             table.delete(row)
         added=False
         for row,task in zip(rows,wanted):
-            values=(task_operation(task),task_item(task),task_status(task))
+            values=(task_operation(task),task_item(task),task_status(task,positions))
             # A task that is over has the color of how it ended; a ticked row has the colors of the selection.
             mark=(RESULTS[task["state"]][1],) if task["state"] in RESULTS else ()
             if not table.exists(row):
@@ -3256,7 +3259,7 @@ class TaskList:
         if running is not None and running["state"]=="running":
             report=running["report"]
             self.running.set(f"{running['key']} · {task_status(running)}")
-            self.bar.configure(maximum=max(report["total"],1),value=report["pages"] if report["total"] else 0)
+            self.bar.configure(maximum=max(report.get("total",0),1),value=report.get("pages",0))
             if not self.progress.winfo_manager():
                 self.progress.pack(side="bottom",fill="x",before=self.frame)
         else:

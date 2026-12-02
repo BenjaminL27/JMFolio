@@ -10,7 +10,6 @@ the system proxy settings.
 """
 from datetime import datetime
 from pathlib import Path
-import re
 import threading
 from urllib.parse import urlsplit
 
@@ -143,10 +142,6 @@ def translate(error):
     unreachable = Unreachable(f"{type(error).__name__}: {error}")
     unreachable.no_response = no_response(error)
     return unreachable
-
-
-def natural(name):
-    return [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", name)]
 
 
 def day_of(stamp):
@@ -461,11 +456,13 @@ class Source:
         the OSError itself.
         """
         client = self.client()
+        reconnect = self.client
         option = jmcomic.JmOption.construct(self._settings(folder, image_threads))
         control = control if control is not None else new_control()
         state = {"step": "details", "pages": 0, "total": 0, "chapter": 0, "chapters": 0}
         counted = {"pages": 0, "chapters": 0, "failure": None}
         chapters = {}
+        downloaded = {}
         lock = threading.Lock()
 
         def report():
@@ -506,6 +503,11 @@ class Source:
                     raise
 
             def before_photo(self, photo):
+                if not photo.page_arr:
+                    # As in the online reader, an empty chapter can be a transient JM reply.
+                    replacement = reconnect(client).get_photo_detail(photo.photo_id, fetch_album=False)
+                    replacement.from_album = photo.from_album
+                    photo.__dict__.update(replacement.__dict__)
                 with lock:
                     chapters[str(photo.photo_id)] = chapter_record(photo)
                     state["chapter"] += 1
@@ -530,6 +532,7 @@ class Source:
             def after_image(self, image, img_save_path):
                 super().after_image(image, img_save_path)
                 with lock:
+                    downloaded[str(image.from_photo.photo_id), image.index] = Path(img_save_path)
                     state["pages"] += 1
                     report()
 
@@ -560,9 +563,8 @@ class Source:
         album = result[0] if isinstance(result, tuple) else result
         pages, expected, complete = [], 0, True
         for photo in album:
-            folder_of_chapter = Path(option.decide_image_save_dir(photo, ensure_exists=False))
-            files = [p for p in folder_of_chapter.iterdir() if p.is_file()] if folder_of_chapter.is_dir() else []
-            files.sort(key=lambda p: natural(p.name))
+            files = [downloaded.get((str(photo.photo_id), page)) for page in range(1, len(photo) + 1)]
+            files = [path for path in files if path is not None and path.is_file()]
             expected += len(photo)
             complete = complete and len(files) == len(photo)
             pages.extend(files)

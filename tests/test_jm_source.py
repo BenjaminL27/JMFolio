@@ -203,6 +203,7 @@ class JmSourceTests(unittest.TestCase):
         self.assertTrue(jm_source.version())
 
     def test_check_and_download_describe_the_same_ordered_pages(self):
+        pin_jmcomic(self)
         source = source_with(Client([2, 1]))
         expected = [["9000", ["00001.webp", "00002.webp"]], ["9001", ["00001.webp"]]]
         self.assertEqual(source.open_comic("123").manifest(jm_source.new_control()), expected)
@@ -451,6 +452,14 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual([(page.parent.name, page.name) for page in pages], [("1", "00001.webp"), ("1", "00002.webp"), ("2", "00001.webp")])
         self.assertEqual(self.reports[-1], {"step": "pages", "pages": 3, "total": 3, "chapter": 2, "chapters": 2})
         self.assertEqual(details["chapters"], 2)
+
+    def test_a_reordered_chapter_packs_in_site_order_at_every_concurrency(self):
+        class Reordered(Client):
+            def check_photo(self, photo):
+                super().check_photo(photo)
+                photo.page_arr = ["last.webp", "first.webp", "middle.webp"]
+        details, pages = self.download(Reordered([3]), threads=12)
+        self.assertEqual([page.name for page in pages], details["manifest"][0][1])
 
     def test_a_page_the_site_does_not_send_ends_the_download(self):
         client = Client([5], fail={(1, 3): timed_out()})
