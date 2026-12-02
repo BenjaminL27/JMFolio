@@ -5945,7 +5945,11 @@ for button,words in zip(tab_buttons,(tr("Your own comics. Typing in the box filt
 hint(language_box,tr("The language of the interface. The window opens again in it."),busy_reason)
 hint(theme_box,tr("Light or dark colors, or whichever the system uses."))
 hint(task_label,tr("Open the task list."))
-Tooltip(status_label,lambda:str(library))
+def status_hint():
+    """All of the status when its line is too short for it, and where the library is."""
+    whole=status.get() if status_font.measure(status.get())>status_label.winfo_width()-16 else ""
+    return "\n\n".join(part for part in (whole,str(library)) if part)
+Tooltip(status_label,status_hint)
 explain(root)
 # A window that opens later gets its hints when it comes on screen.
 root.bind_class("Toplevel","<Map>",lambda event:explain(event.widget) if isinstance(event.widget,tk.Toplevel) else None,add="+")
