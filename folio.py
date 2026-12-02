@@ -33,6 +33,7 @@ from library_files import (SCREENSHOT, TRASH, chapters_of, clear_deleted, comic_
                            track_edition, trash_comic, trash_file, trash_items)
 from listing_ocr import clean_title, comparable, verify_listing_metadata
 import components
+import library_sync
 import menus
 import theme
 import updater
@@ -1045,7 +1046,12 @@ def apply_import(path,prepared,confirmed=None,details=None,manifest=None):
         key=canon(entry)
         if not key:
             raise ValueError(tr("A JM number is digits only, such as 350234 or JM350234."))
-    pages, fingerprint, staged = stage_zip(path)
+    # Downloaded archives were just packed and indexed in our private task folder.
+    if manifest is not None:
+        pages, fingerprint = prepared
+        staged = path
+    else:
+        pages, fingerprint, staged = stage_zip(path)
     installed = None
     try:
         if (pages, fingerprint) != prepared:
@@ -2530,6 +2536,9 @@ class Tasks:
             raise jm_source.Cancelled()
         task["report"]={**task["report"],"step":"packing"}
         archive=pack_pages(pages,folder/(task["key"]+".zip"))
+        with zipfile.ZipFile(archive) as packed:
+            if len(packed.infolist())!=len(pages) or packed.testzip() is not None:
+                raise VerifyProblem(tr("The downloaded ZIP did not pass its page check."))
         return dict(details=details,zip=archive,prepared=prepare_import(archive),pages=len(pages))
 
     def run_download(self,task):
@@ -2602,16 +2611,30 @@ class Tasks:
     def run_verify(self,task):
         key=task["key"]
         task.update(state="running",report={"step":"screenshot" if task["screenshots only"] else "jm"},error=None,
-                    source=None,changes=[],why=None)
+                    source=None,changes=[],why=None,archive="",warnings=[],threads=download_threads,since=time.monotonic())
+        editions=library_sync.editions_for(db,library,key)
+        tracked=next((edition for edition in editions if edition.manifest),None)
         self.running["verify"]=task
         control=task["control"]=jm_source.new_control()
         session=JM
         result={}
+        def check():
+            if control.is_cancelled:
+                raise jm_source.Cancelled()
         def work():
             try:
+                if editions:
+                    task["report"]={"step":"local"}
+                    result["states"]=[library_sync.file_state(edition.path) for edition in editions]
+                    result["healthy"]=library_sync.inspect_editions(editions,check)
+                    task["warnings"]=[edition.path.name for edition in editions
+                                      if edition.fingerprint not in result["healthy"] and edition!=tracked]
+                    task["archive"]=tr("ZIP not checked against JMComic")
                 if not task["screenshots only"]:
+                    task["report"]={"step":"jm"}
                     try:
-                        result["details"]=session.lookup(key[2:])
+                        reading=session.open_comic(key[2:]) if editions else None
+                        result["details"]=reading.details if reading else session.lookup(key[2:])
                     except jm_source.JmError as error:
                         # Without JMComic's details the saved screenshot is read again.
                         result["why"]=error
@@ -2621,6 +2644,22 @@ class Tasks:
                         except jm_source.JmError:
                             # The details are worth having without the picture.
                             pass
+                        if reading:
+                            check()
+                            task["report"]={"step":"manifest"}
+                            manifest=reading.manifest(control)
+                            result["details"]["pages"]=sum(len(names) for _,names in manifest)
+                            if tracked and tracked.manifest==manifest and tracked.fingerprint in result["healthy"]:
+                                result["archive_status"]=tr("ZIP matches JMComic")
+                            else:
+                                folder=result["folder"]=Path(tempfile.mkdtemp(prefix=f"check-{key}-",dir=temp_dir))
+                                archive=result["download"]=self.prepare_download(task,session,folder)
+                                check()
+                                names,fingerprint=archive["prepared"]
+                                task["report"]={"step":"local"}
+                                result["match"]=library_sync.matching_edition(editions,result["healthy"],archive["zip"],
+                                                                             names,fingerprint,check)
+                                result["details"]=dict(archive["details"],pages=archive["pages"])
                         return
                 if control.is_cancelled:
                     return
@@ -2640,10 +2679,48 @@ class Tasks:
                 root.after(200,watch)
                 return
             self.workers.discard(worker)
-            self.finish_verify(task,result)
+            self.finish_verify(task,result,editions,tracked)
         root.after(200,watch)
 
-    def finish_verify(self,task,result):
+    def install_verified(self,task,result,tracked):
+        key=task["key"]
+        archive=result["download"]
+        names,fingerprint=archive["prepared"]
+        manifest=archive["details"]["manifest"]
+        match=result["match"]
+        affected={edition.fingerprint for edition in (tracked,match) if edition}
+        if any((key,h) in readers for h in affected):
+            raise VerifyProblem(tr("Close the reader of {key}, then retry the check.",key=key))
+        if match:
+            if match.fingerprint not in result["healthy"]:
+                replace_edition(db,library,key,match.fingerprint,archive["zip"],fingerprint,names,manifest=manifest)
+                task["warnings"]=[name for name in task["warnings"] if name!=match.path.name]
+                outcome=tr("Repaired the JM edition")
+            else:
+                outcome=tr("Matched the local edition to JMComic")
+            with db:
+                track_edition(db,key,match.fingerprint,manifest)
+            if tracked and tracked!=match:
+                # The newer edition is already in the library. Carry over the later reading position.
+                old=db.execute("SELECT position,read_at FROM editions WHERE id=? AND hash=?",(key,tracked.fingerprint)).fetchone()
+                if old[1]:
+                    position=library_sync.reading_position(tracked.manifest,manifest,old[0])
+                    with db:
+                        db.execute("UPDATE editions SET position=?,read_at=? WHERE id=? AND hash=? AND COALESCE(read_at,'')<?",
+                                   (min(position,len(names)-1),old[1],key,match.fingerprint,old[1]))
+                trash_file(db,library,key,fingerprint=tracked.fingerprint)
+                outcome=tr("Updated the JM edition")
+            return outcome
+        if tracked:
+            saved=db.execute("SELECT position FROM editions WHERE id=? AND hash=?",(key,tracked.fingerprint)).fetchone()[0]
+            position=library_sync.reading_position(tracked.manifest,manifest,saved or 0)
+            replace_edition(db,library,key,tracked.fingerprint,archive["zip"],fingerprint,names,
+                            manifest=manifest,position=position)
+            return tr("Updated the JM edition")
+        apply_import(archive["zip"],archive["prepared"],confirmed=key,manifest=manifest)
+        return tr("Added a JM edition alongside the imported files")
+
+    def finish_verify(self,task,result,editions,tracked):
         """In the main thread, once the check's thread is over: save what it found, or say why nothing changed."""
         key=task["key"]
         if self.running["verify"] is task:
@@ -2657,6 +2734,11 @@ class Tasks:
             if "error" in result:
                 raise result["error"]
             if "details" in result:
+                if editions:
+                    if (library_sync.editions_for(db,library,key)!=editions or
+                            result["states"]!=[library_sync.file_state(edition.path) for edition in editions]):
+                        raise VerifyProblem(tr("The library files changed during the check. Try again."))
+                    task["archive"]=self.install_verified(task,result,tracked) if "download" in result else result["archive_status"]
                 task.update(source="jm",changes=apply_jm_details(key,result["details"],result.get("cover")))
             else:
                 task.update(source="screenshot",changes=apply_listing(key,result["screenshot"],result["listing"]))
@@ -2665,6 +2747,11 @@ class Tasks:
             task["state"]="cancelled"
         except Exception as error:
             task.update(state="failed",error=error)
+            if isinstance(error,(jm_source.Unreachable,OSError)) or getattr(error,"no_response",False):
+                self.paused=failure_reason(error)
+        finally:
+            if "folder" in result:
+                shutil.rmtree(result["folder"],ignore_errors=True)
         if why is not None and (isinstance(why,jm_source.Unreachable) or why.no_response) and not self.paused:
             # The next ones would wait for the same time-out: they stay waiting until the user decides.
             self.paused=verify_reason(why)
@@ -2767,7 +2854,14 @@ def verify_status(task):
     """What a check of details is doing, or what came of it: task_status puts the word for how it ended in front."""
     state,why=task["state"],task["why"]
     if state=="running":
-        return tr("Recognizing the screenshot…") if task["report"]["step"]=="screenshot" else tr("Getting the details from JMComic…")
+        step=task["report"]["step"]
+        if step=="screenshot":
+            return tr("Recognizing the screenshot…")
+        if step=="local":
+            return tr("Checking the local ZIP files…")
+        if step=="manifest":
+            return tr("Comparing chapters and pages…")
+        return tr("Getting the details from JMComic…") if step=="jm" else download_status(task)
     if state=="cancelled":
         return tr("The details are as they were")
     because=verify_reason(why) if why is not None else tr("Screenshots only")
@@ -2781,7 +2875,7 @@ def verify_status(task):
     waiting=len(ocr_reviews.get(task["key"],(None,{}))[1])
     review=" · "+tr("{count} to review",count=waiting) if waiting else ""
     if task["source"]=="jm":
-        return tr("Updated from JMComic: {fields}",fields=changed_fields(task)) if task["changes"] else tr("No changes · the details match JMComic")
+        return tr("Updated from JMComic: {fields}",fields=changed_fields(task)) if task["changes"] else tr("The details match JMComic")
     if task["changes"]:
         return tr("{reason} · updated from the screenshot: {fields}",reason=because,fields=changed_fields(task))+review
     return tr("{reason} · the screenshot gives nothing new",reason=because)+review
@@ -2795,25 +2889,16 @@ def task_status(task):
     if state=="cancelling":
         return tr("Canceling…")
     if state=="running":
-        if task["kind"]=="verify":
-            return verify_status(task)
-        report=task["report"]
-        if report["step"]=="slot":
-            return tr("Waiting for the image download…")
-        if report["step"]=="details":
-            return tr("Reading the comic's details…")
-        if report["step"]=="packing":
-            return tr("Packing the pages…")
-        if not report["pages"]:
-            return tr("Waiting for page 1 ({seconds} s)",seconds=int(time.monotonic()-task["since"]))
-        if report["total"]:
-            return tr("Downloaded {pages} of {total} pages",pages=report["pages"],total=report["total"])
-        return tr("Downloaded {pages} pages",pages=report["pages"])
+        return verify_status(task) if task["kind"]=="verify" else download_status(task)
     # Over. What follows the word says what that means for the comic or the file.
     if task["kind"]=="problem":
         words="" if state=="done" else tr("{problem}: {reason}",problem=task["problem"],reason=task["error"])
     elif task["kind"]=="verify":
         words=verify_status(task)
+        if task.get("archive") and state!="cancelled":
+            words+=" · "+task["archive"]
+        if task.get("warnings"):
+            words+=" · "+tr("Missing or damaged editions: {names}",names=", ".join(task["warnings"]))
     elif state=="done":
         words=tr("Added to the library")
     elif state=="failed":
@@ -2826,6 +2911,20 @@ def task_status(task):
         words=""
     word=tr(RESULTS[state][0])
     return f"{word} · {words}" if words else word
+
+def download_status(task):
+    report=task["report"]
+    if report["step"]=="slot":
+        return tr("Waiting for the image download…")
+    if report["step"]=="details":
+        return tr("Reading the comic's details…")
+    if report["step"]=="packing":
+        return tr("Packing the pages…")
+    if not report["pages"]:
+        return tr("Waiting for page 1 ({seconds} s)",seconds=int(time.monotonic()-task["since"]))
+    if report["total"]:
+        return tr("Downloaded {pages} of {total} pages",pages=report["pages"],total=report["total"])
+    return tr("Downloaded {pages} pages",pages=report["pages"])
 
 def task_detail(task):
     """task_status with what it means for the comic, for the details beside the list."""
@@ -3098,7 +3197,8 @@ class TaskList:
         self.counts.set(" · ".join(tr(text,count=counts[state]) for state,text in (
             ("running","{count} running"),("waiting","{count} waiting"),("failed","{count} failed"),
             ("done","{count} finished"),("cancelled","{count} canceled")) if counts[state]))
-        running=tasks.running["download"]
+        running=next((t for t in tasks.running.values() if t and t["state"]=="running" and
+                      t["report"]["step"] in ("details","chapter","pages","packing")),None)
         if running is not None and running["state"]=="running":
             report=running["report"]
             self.running.set(f"{running['key']} · {task_status(running)}")
