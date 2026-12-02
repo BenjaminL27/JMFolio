@@ -6,6 +6,8 @@ VERSION = "1.0.0"
 RELEASES_URL = "https://github.com/expldfsh/JM-Folio/releases"
 FROZEN = bool(getattr(sys, "frozen", False))
 POINTER_NAME = ".folio-library"
+# The library's folder inside the program folder, where a first start offers to keep it.
+DATA_NAME = "Data"
 
 
 def resource_dir():
@@ -30,6 +32,18 @@ def program_dir():
             if parent.suffix == ".app":
                 return parent.parent
     return executable.parent
+
+
+def default_library():
+    """The folder a first start offers for the library.
+
+    On Windows and Linux it is Data inside the program folder, so program and library stay together
+    when the folder is renamed, moved or copied. On macOS it is JMFolio in Documents: replacing the
+    JMFolio folder in Applications with a new download deletes everything in it.
+    """
+    if sys.platform == "darwin":
+        return Path.home() / "Documents" / "JMFolio"
+    return program_dir() / DATA_NAME
 
 
 def pointer_file():

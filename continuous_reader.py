@@ -29,7 +29,12 @@ class ContinuousReader:
         self.pending = {}
         self.drawn = {}
         self.failed = set()
+        # Why each failed page did not open. With retry, a function that takes a page number, a failed page
+        # says why and a click on it asks for it again.
+        self.reasons = {}
+        self.retry = None
         self.draw_job = self.poll_job = None
+        canvas.tag_bind("failed", "<ButtonRelease-1>", self.again)
 
     @property
     def image_width(self):
@@ -47,6 +52,38 @@ class ContinuousReader:
             self.layout(anchor)
             self.canvas.xview_moveto(max(0, (self.strip_width-self.width)/(2*self.strip_width)))
             self.schedule()
+
+    def set_page_count(self, count):
+        """More pages are known, as when another chapter of a comic read online was counted: the strip grows
+        at its end and stays where it is."""
+        if count == self.page_count:
+            return
+        anchor = self.anchor() if self.enabled else None
+        self.page_count = count
+        if anchor is not None:
+            self.layout(anchor)
+            self.schedule()
+
+    def failure(self, index):
+        words = tr("Page {page} could not open", page=index + 1)
+        if self.retry is not None:
+            words += "\n" + self.reasons.get(index, "") + "\n\n" + tr("Click here to try again")
+        return words
+
+    def again(self, _=None):
+        """A click on a page that did not open: ask for it once more."""
+        if self.retry is None:
+            return
+        tags = self.canvas.gettags("current")
+        index = next((int(tag[5:]) for tag in tags if tag.startswith("page-")), None)
+        if index is None or index not in self.failed:
+            return
+        self.failed.discard(index)
+        self.reasons.pop(index, None)
+        self.retry(index)
+        if index in self.drawn:
+            self.canvas.delete(self.drawn.pop(index)[0])
+        self.schedule()
 
     def page_height(self, index):
         if index not in self.sizes:
@@ -154,10 +191,9 @@ class ContinuousReader:
                 continue
             failed = index in self.failed
             item = self.canvas.create_text(
-                self.strip_width // 2, self.ends[index] + GAP // 2, anchor="n",
-                text=(tr("Page {page} could not open", page=index + 1) if failed
-                      else tr("Loading page {page}…", page=index + 1)),
-                fill="#e4e6e6", tags=("continuous",),
+                self.strip_width // 2, self.ends[index] + GAP // 2, anchor="n", justify="center",
+                text=self.failure(index) if failed else tr("Loading page {page}…", page=index + 1),
+                fill="#e4e6e6", tags=("continuous", "failed", f"page-{index}") if failed else ("continuous",),
             )
             self.drawn[index] = (item, None)
             if not failed:
@@ -177,9 +213,10 @@ class ContinuousReader:
             try:
                 image, source_size = future.result()
                 photo = ImageTk.PhotoImage(image, master=self.window)
-            except Exception:
+            except Exception as error:
                 self.failed.add(index)
-                self.canvas.itemconfigure(item, text=tr("Page {page} could not open", page=index + 1))
+                self.reasons[index] = str(error)
+                self.canvas.itemconfigure(item, text=self.failure(index), tags=("continuous", "failed", f"page-{index}"))
                 continue
             old_height = self.page_height(index)
             self.sizes[index] = source_size

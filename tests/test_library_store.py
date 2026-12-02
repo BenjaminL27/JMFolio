@@ -141,6 +141,36 @@ class LibraryStoreTests(unittest.TestCase):
             self.assertTrue(write_pointer(pointer, a, legacy))
             self.assertFalse(legacy.exists())
 
+    def test_a_library_inside_the_pointers_folder_is_remembered_by_a_relative_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / "JMFolio"
+            (program / "Data").mkdir(parents=True)
+            pointer = program / ".folio-library"
+            self.assertTrue(write_pointer(pointer, program / "Data"))
+            self.assertEqual(pointer.read_text(encoding="utf-8"), "Data")
+            self.assertEqual(read_pointer(pointer), program / "Data")
+            # The program folder is renamed, moved or copied: the library in it is still found.
+            moved = program.rename(program.with_name("Elsewhere"))
+            pointer = moved / ".folio-library"
+            self.assertEqual(read_pointer(pointer), moved / "Data")
+            # Deeper inside, the path uses forward slashes on every system.
+            write_pointer(pointer, moved / "My" / "Library")
+            self.assertEqual(pointer.read_text(encoding="utf-8"), "My/Library")
+            self.assertEqual(read_pointer(pointer), moved / "My" / "Library")
+            # A library somewhere else keeps its whole path.
+            other = Path(folder) / "Other"
+            write_pointer(pointer, other)
+            self.assertEqual(pointer.read_text(encoding="utf-8"), str(other))
+            self.assertEqual(read_pointer(pointer), other)
+
+    def test_a_relative_pointer_cannot_lead_out_of_its_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pointer = Path(folder) / ".folio-library"
+            for text in ("../Other", "..", ".", "a/../../b", ""):
+                pointer.write_text(text, encoding="utf-8")
+                with self.subTest(text=text):
+                    self.assertIsNone(read_pointer(pointer))
+
     def test_temp_name_conflict_preserves_the_file_and_rolls_back_creation(self):
         with tempfile.TemporaryDirectory() as folder:
             conflict = Path(folder) / TEMP

@@ -1,19 +1,128 @@
 import hashlib
+import http.server
+import os
+import sys
 import tempfile
+import threading
+import time
+import types
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 import jm_source
 # The exceptions of the jmcomic this jm_source was loaded with; other tests load components of their own.
 jm_exception = jm_source.jm_exception
+jmcomic = jm_source.jmcomic
 from library_files import pack_pages
+
+
+def timed_out(message="no answer"):
+    """What jmcomic raises when every try of a request ran into the time limit."""
+    from curl_cffi.requests.exceptions import Timeout
+    return jm_exception.RequestRetryAllFailException(message, {"retry_errors": [{"error": Timeout("too slow", 28)}]})
+
+
+def refused(message="refused"):
+    from curl_cffi.requests.exceptions import ConnectionError as Refused
+    return jm_exception.RequestRetryAllFailException(message, {"retry_errors": [{"error": Refused("refused", 7)}]})
+
+
+class Client:
+    """Stands in for jmcomic's client, so the real downloader runs without the site: a comic of chapters,
+    given as page counts, and what fails by "album", ("chapter", number) or (chapter, page)."""
+
+    def __init__(self, chapters, fail=None, listed=None, number=None):
+        self.chapters, self.fail, self.listed, self.number = chapters, fail or {}, listed, number
+        self.calls = []
+
+    def get_album_detail(self, album_id):
+        self.calls.append("album")
+        if "album" in self.fail:
+            raise self.fail["album"]
+        episodes = [(str(9000 + index), str(index + 1), f"Chapter {index + 1}") for index in range(len(self.chapters))]
+        return jmcomic.JmAlbumDetail(
+            album_id=self.number or album_id, scramble_id="220980", name=" Title ", episode_list=episodes if len(episodes) > 1 else [],
+            page_count=sum(self.chapters) if self.listed is None else self.listed, pub_date="2026-01-02", update_date="0",
+            likes="1", views="1", comment_count=0, works=["W"], actors=[], authors=["A"], tags=["t1", "t2"])
+
+    def check_photo(self, photo):
+        chapter = int(photo.sort)
+        self.calls.append(("chapter", chapter))
+        if ("chapter", chapter) in self.fail:
+            raise self.fail[("chapter", chapter)]
+        photo.page_arr = [f"{page:05d}.webp" for page in range(1, self.chapters[chapter - 1] + 1)]
+        photo.data_original_domain = "images.invalid"
+
+    def download_by_image_detail(self, image, img_save_path, decode_image=True):
+        place = (int(image.from_photo.sort), image.index)
+        self.calls.append(place)
+        if place in self.fail:
+            raise self.fail[place]
+        Path(img_save_path).write_bytes(b"page %d-%d" % place)
+
+    def search_site(self, search_query, page=1, order_by="mr"):
+        self.calls.append(("search", search_query, page, order_by))
+
+        class Page:
+            content = [("123", {"name": " Title ", "author": "A", "category": {"title": "doujin"}, "update_at": 1717243200})]
+            total = 41
+        return Page()
+
+    def categories_filter(self, page, time, category, order_by, sub_category=None):
+        self.calls.append(("list", page, time, category, order_by))
+
+        class Page:
+            content = [("456", {"name": "Listed", "author": "B", "category": {"title": "single"}})]
+            total = 2000
+        return Page()
+
+    def get_jm_image(self, address):
+        self.calls.append(address)
+        if "cover" in self.fail:
+            raise self.fail["cover"]
+
+        class Picture:
+            content = b"picture"
+        return Picture()
+
+
+def pin_jmcomic(test):
+    """Make the jmcomic that jm_source was loaded with the one Python imports during test.
+
+    The component tests load other copies, and jmcomic imports parts of itself while it works: with
+    two copies about, a page of one would not be a page to the downloader of the other.
+    """
+    ours = jm_source.jmcomic
+    names = lambda: [name for name in sys.modules if name == "jmcomic" or name.startswith("jmcomic.")]
+    saved = {name: sys.modules.pop(name) for name in names()}
+    sys.modules["jmcomic"] = ours
+    for value in vars(ours).values():
+        if isinstance(value, types.ModuleType) and value.__name__.startswith("jmcomic."):
+            sys.modules[value.__name__] = value
+
+    def restore():
+        for name in names():
+            del sys.modules[name]
+        sys.modules.update(saved)
+
+    test.addCleanup(restore)
+
+
+def source_with(client, threads=1):
+    """A session whose client is the stand-in. One image thread keeps the order of pages fixed."""
+    jmcomic.JmModuleConfig.disable_jm_log()
+    source = jm_source.Source(image_threads=threads)
+    source.client = lambda: client
+    return source
 
 
 class Album:
     """The parts of a jmcomic album that describe() reads."""
     album_id, name, authors, tags, works, actors = "123", " Title ", ["A"], ["t1", "t2"], ["W"], []
     page_count, pub_date, update_date, description = 38, "2026-01-02", "0", ""
+    likes, views = "1K", 41314
 
     def __len__(self):
         return 2
@@ -34,11 +143,300 @@ class JmSourceTests(unittest.TestCase):
     def test_details_are_plain_values(self):
         self.assertEqual(jm_source.describe(Album()), {
             "number": "123", "title": "Title", "authors": ["A"], "tags": ["t1", "t2"], "works": ["W"], "actors": [],
-            "chapters": 2, "pages": 38, "published": "2026-01-02", "updated": "", "description": ""})
+            "chapters": 2, "pages": 38, "published": "2026-01-02", "updated": "", "description": "",
+            "likes": "1K", "views": "41314"})
+
+    def test_the_sites_own_lists_are_its_most_viewed_and_its_newest(self):
+        client = Client([1])
+        source = source_with(client)
+        self.assertEqual(source.browse("day"), ([{"number": "456", "title": "Listed", "author": "B", "category": "single",
+                                                  "updated": ""}], 2000))
+        for kind in ("week", "month", "latest", "unknown"):
+            source.browse(kind, 3)
+        self.assertEqual([call[1:] for call in client.calls],
+                         [(1, "t", "0", "mv"), (3, "w", "0", "mv"), (3, "m", "0", "mv"), (3, "a", "0", "mr"), (3, "a", "0", "mr")])
+
+    def test_a_search_asks_the_site_for_the_order(self):
+        client = Client([1])
+        source = source_with(client)
+        # 1717243200 is noon on 2024-06-01, universal time: the same day in every time zone but the farthest.
+        self.assertEqual(source.search("words"), ([{"number": "123", "title": "Title", "author": "A", "category": "doujin",
+                                                    "updated": "2024-06-01"}], 41))
+        for order in jm_source.ORDERS + ("unknown",):
+            source.search("words", 2, order)
+        self.assertEqual([call[1:] for call in client.calls],
+                         [("words", 1, "mr"), ("words", 2, "mr"), ("words", 2, "tf"), ("words", 2, "mv"), ("words", 2, "mp"),
+                          ("words", 2, "mr")])
+
+    def test_the_time_a_list_gives_becomes_a_day(self):
+        for stamp, day in ((1717243200, "2024-06-01"), ("1717243200", "2024-06-01"), (1717243200000, "2024-06-01"),
+                           (0, ""), (None, ""), ("", ""), ("soon", ""), (-5, ""), (10 ** 30, "")):
+            with self.subTest(stamp=stamp):
+                self.assertEqual(jm_source.day_of(stamp), day)
 
     def test_the_interface_has_a_version(self):
         self.assertIsInstance(jm_source.INTERFACE, int)
         self.assertTrue(jm_source.version())
+
+    def test_an_error_says_whether_the_site_did_not_answer(self):
+        self.assertTrue(jm_source.translate(timed_out()).no_response)
+        self.assertFalse(jm_source.translate(refused()).no_response)
+        self.assertFalse(jm_source.translate(ConnectionError("reset")).no_response)
+        self.assertFalse(jm_source.NotFound("gone").no_response)
+
+    def test_every_request_gets_the_time_limit_and_three_tries(self):
+        with tempfile.TemporaryDirectory() as folder:
+            option = jmcomic.JmOption.construct(jm_source.Source()._settings(folder))
+            settings = option.client.postman.src_dict["meta_data"]
+            self.assertIsNone(settings["timeout"])
+            self.assertEqual(settings["curl_options"], {jm_source.CurlOpt.CONNECTTIMEOUT: 10, jm_source.CurlOpt.LOW_SPEED_LIMIT: 1,
+                                                        jm_source.CurlOpt.LOW_SPEED_TIME: 10})
+            self.assertEqual(settings["impersonate"], "chrome")
+            self.assertEqual(option.client.retry_times + 1, jm_source.TRIES)
+            self.assertEqual(os.listdir(folder), [])
+
+    def test_the_cover_is_read_into_memory(self):
+        client = Client([1])
+        source = source_with(client)
+        self.assertEqual(source.cover("123"), b"picture")
+        self.assertEqual(source.cover("123", small=False), b"picture")
+        self.assertTrue(client.calls[0].endswith("/media/albums/123_3x4.jpg"), client.calls)
+        self.assertTrue(client.calls[1].endswith("/media/albums/123.jpg"), client.calls)
+        client.fail["cover"] = timed_out()
+        with self.assertRaises(jm_source.Unreachable) as raised:
+            source.cover("123")
+        self.assertTrue(raised.exception.no_response)
+
+
+class ReadingTests(unittest.TestCase):
+    """Reading a comic a page at a time, with the stand-in client."""
+
+    def setUp(self):
+        pin_jmcomic(self)
+
+    def test_a_comic_opens_with_its_details_and_reads_page_lists_as_they_are_asked_for(self):
+        client = Client([3, 2])
+        reading = source_with(client).open_comic("123")
+        self.assertEqual((reading.details["number"], reading.details["title"], reading.chapters), ("123", "Title", 2))
+        self.assertEqual(reading.titles, ["Chapter 1", "Chapter 2"])
+        self.assertEqual(client.calls, ["album"])
+        self.assertEqual((reading.pages(0), reading.pages(0)), (3, 3))
+        self.assertEqual(client.calls, ["album", ("chapter", 1)])
+        self.assertEqual(reading.pages(1), 2)
+        self.assertEqual(client.calls, ["album", ("chapter", 1), ("chapter", 2)])
+
+    def test_a_page_is_fetched_into_the_folder_once(self):
+        client = Client([3, 2])
+        reading = source_with(client).open_comic("123")
+        with tempfile.TemporaryDirectory() as folder:
+            first = reading.fetch(1, 1, folder)
+            self.assertEqual((first.name, first.read_bytes()), ("002-00002.webp", b"page 2-2"))
+            self.assertEqual(reading.fetch(1, 1, folder), first)
+            self.assertEqual(reading.fetch(0, 2, folder).name, "001-00003.webp")
+            self.assertEqual(sorted(os.listdir(folder)), ["001-00003.webp", "002-00002.webp"])
+        # The chapter list is read before its first page; each page is asked for once.
+        self.assertEqual(client.calls, ["album", ("chapter", 2), (2, 2), ("chapter", 1), (1, 3)])
+
+    def test_a_comic_with_one_chapter_has_its_pages_in_that_chapter(self):
+        reading = source_with(Client([4])).open_comic("123")
+        self.assertEqual((reading.chapters, reading.pages(0)), (1, 4))
+
+    def test_what_fails_says_why(self):
+        with self.assertRaises(jm_source.NotFound):
+            source_with(Client([1], fail={"album": jm_exception.MissingAlbumPhotoException("gone", {})})).open_comic("123")
+        with self.assertRaises(jm_source.NotFound):
+            source_with(Client([1], number="999")).open_comic("123")
+        with self.assertRaises(jm_source.Unreachable) as raised:
+            source_with(Client([1], fail={"album": timed_out()})).open_comic("123")
+        self.assertTrue(raised.exception.no_response)
+        reading = source_with(Client([2, 2], fail={("chapter", 2): refused(), (1, 2): timed_out()})).open_comic("123")
+        with self.assertRaises(jm_source.Unreachable) as raised:
+            reading.pages(1)
+        self.assertFalse(raised.exception.no_response)
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(jm_source.Unreachable) as raised:
+                reading.fetch(0, 1, folder)
+            self.assertTrue(raised.exception.no_response)
+            # Nothing is left of a page that did not arrive, and the page before it still does.
+            self.assertEqual(reading.fetch(0, 0, folder).name, "001-00001.webp")
+            self.assertEqual(os.listdir(folder), ["001-00001.webp"])
+
+    def test_a_full_disk_is_the_disks_error(self):
+        client = Client([1], fail={(1, 1): OSError(28, "No space left on device")})
+        reading = source_with(client).open_comic("123")
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(OSError) as raised:
+            reading.fetch(0, 0, folder)
+        self.assertEqual(raised.exception.errno, 28)
+        self.assertNotIsInstance(raised.exception, jm_source.JmError)
+
+
+class SilentServer:
+    """A local server: /silent accepts the request and never answers, /trickle sends a little every quarter
+    second for three seconds."""
+
+    def __enter__(self):
+        stop = self.stop = threading.Event()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/silent":
+                    stop.wait(30)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(12 * 1024))
+                self.end_headers()
+                for _ in range(12):
+                    self.wfile.write(b"x" * 1024)
+                    self.wfile.flush()
+                    time.sleep(0.25)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class TimeLimitTests(unittest.TestCase):
+    def test_a_silent_site_ends_the_request_and_a_slow_one_does_not(self):
+        from curl_cffi import requests
+        # Two seconds: curl measures the speed second by second, and a one-second limit trips on a busy machine.
+        limits = jm_source.request_limits(2)
+        with SilentServer() as address, patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
+            started = time.monotonic()
+            with self.assertRaises(Exception) as raised:
+                requests.get(address + "/silent", **limits)
+            waited = time.monotonic() - started
+            self.assertTrue(jm_source.no_response(raised.exception), raised.exception)
+            self.assertLess(waited, 8)
+            # Three seconds in all, longer than the limit, but something arrives all the time.
+            started = time.monotonic()
+            response = requests.get(address + "/trickle", **limits)
+            self.assertEqual(len(response.content), 12 * 1024)
+            self.assertGreater(time.monotonic() - started, 2)
+
+    def test_a_port_nobody_listens_on_is_not_a_time_out(self):
+        from curl_cffi import requests
+        import socket
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        with patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
+            with self.assertRaises(Exception) as raised:
+                requests.get(f"http://127.0.0.1:{port}/", **jm_source.request_limits(2))
+        self.assertFalse(jm_source.no_response(raised.exception), raised.exception)
+
+
+class DownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+        self.reports = []
+        pin_jmcomic(self)
+        # A page that fails raises in its download thread, which Python would print.
+        quiet = patch.object(threading, "excepthook", lambda *_: None)
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def download(self, client, number="123", control=None, threads=1):
+        return source_with(client, threads).download(number, self.folder, progress=self.reports.append, control=control)
+
+    def test_reports_say_what_the_download_is_doing(self):
+        details, pages = self.download(Client([3]))
+        self.assertEqual((details["title"], details["pages"], details["chapters"]), ("Title", 3, 1))
+        self.assertEqual([page.name for page in pages], ["00001.webp", "00002.webp", "00003.webp"])
+        self.assertEqual(pages[1].read_bytes(), b"page 1-2")
+        self.assertEqual(self.reports[0], {"step": "details", "pages": 0, "total": 0, "chapter": 0, "chapters": 0})
+        self.assertEqual(self.reports[1], {"step": "chapter", "pages": 0, "total": 3, "chapter": 0, "chapters": 1})
+        self.assertEqual(self.reports[2], {"step": "pages", "pages": 0, "total": 3, "chapter": 1, "chapters": 1})
+        self.assertEqual([(report["step"], report["pages"]) for report in self.reports[3:]], [("pages", 1), ("pages", 2), ("pages", 3)])
+
+    def test_the_total_follows_the_chapters_not_a_stale_count(self):
+        self.download(Client([3], listed=10))
+        self.assertEqual([report["total"] for report in self.reports], [0, 10, 3, 3, 3, 3])
+
+    def test_chapters_come_in_order(self):
+        details, pages = self.download(Client([2, 1]), threads=3)
+        self.assertEqual([(page.parent.name, page.name) for page in pages], [("1", "00001.webp"), ("1", "00002.webp"), ("2", "00001.webp")])
+        self.assertEqual(self.reports[-1], {"step": "pages", "pages": 3, "total": 3, "chapter": 2, "chapters": 2})
+        self.assertEqual(details["chapters"], 2)
+
+    def test_a_page_the_site_does_not_send_ends_the_download(self):
+        client = Client([5], fail={(1, 3): timed_out()})
+        with self.assertRaises(jm_source.Incomplete) as raised:
+            self.download(client)
+        error = raised.exception
+        self.assertEqual((error.received, error.total, error.step, error.no_response), (2, 5, "pages", True))
+        # The comic cannot be complete any more, so the pages after it are not asked for.
+        self.assertEqual([call for call in client.calls if isinstance(call, tuple) and call[0] == 1], [(1, 1), (1, 2), (1, 3)])
+
+    def test_a_page_that_fails_for_another_reason_is_not_a_time_out(self):
+        with self.assertRaises(jm_source.Incomplete) as raised:
+            self.download(Client([4], fail={(1, 2): refused()}))
+        self.assertEqual((raised.exception.received, raised.exception.total, raised.exception.no_response), (1, 4, False))
+
+    def test_a_page_that_cannot_be_written_is_the_disks_error(self):
+        with self.assertRaises(OSError) as raised:
+            self.download(Client([4], fail={(1, 2): OSError(28, "No space left on device")}))
+        self.assertNotIsInstance(raised.exception, jm_source.JmError)
+        self.assertEqual(raised.exception.errno, 28)
+
+    def test_a_page_that_arrives_damaged_counts_as_missing(self):
+        # Pillow reports a picture it cannot read as an OSError without an error number.
+        with self.assertRaises(jm_source.Incomplete) as raised:
+            self.download(Client([4], fail={(1, 3): OSError("image file is truncated")}))
+        self.assertEqual((raised.exception.received, raised.exception.total, raised.exception.no_response), (2, 4, False))
+
+    def test_no_first_page_means_the_site_cannot_be_reached(self):
+        with self.assertRaises(jm_source.Unreachable) as raised:
+            self.download(Client([4], fail={(1, 1): timed_out()}))
+        self.assertEqual((raised.exception.step, raised.exception.no_response), ("pages", True))
+
+    def test_a_chapter_that_cannot_be_read_ends_the_download(self):
+        client = Client([2, 2], fail={("chapter", 1): timed_out()})
+        with self.assertRaises(jm_source.Unreachable) as raised:
+            self.download(client)
+        self.assertEqual((raised.exception.step, raised.exception.no_response), ("chapter", True))
+        self.assertNotIn(("chapter", 2), client.calls)
+
+    def test_details_that_cannot_be_read(self):
+        with self.assertRaises(jm_source.Unreachable) as raised:
+            self.download(Client([2], fail={"album": timed_out()}))
+        self.assertEqual((raised.exception.step, raised.exception.no_response), ("details", True))
+        with self.assertRaises(jm_source.NotFound) as raised:
+            self.download(Client([2], fail={"album": jm_exception.MissingAlbumPhotoException("gone", {})}))
+        self.assertEqual(raised.exception.step, "details")
+
+    def test_a_chapter_number_is_not_downloaded_as_a_comic(self):
+        with self.assertRaises(jm_source.NotFound):
+            self.download(Client([2], number="999"))
+
+    def test_cancel_stops_between_pages(self):
+        control = jm_source.new_control()
+        client = Client([6])
+        source = source_with(client)
+
+        def progress(report):
+            if report["pages"] == 2:
+                control.cancel()
+
+        with self.assertRaises(jm_source.Cancelled):
+            source.download("123", self.folder, progress=progress, control=control)
+        self.assertNotIn((1, 4), client.calls)
+
+    def test_cancel_wins_over_a_page_that_fails_afterwards(self):
+        control = jm_source.new_control()
+        control.cancel()
+        with self.assertRaises(jm_source.Cancelled):
+            self.download(Client([3], fail={(1, 1): timed_out()}), control=control)
 
 
 class PackTests(unittest.TestCase):

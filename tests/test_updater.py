@@ -64,10 +64,11 @@ class ReleaseTests(unittest.TestCase):
         (self.release / "update.json.sig").write_bytes(updater.sign(data, sign_with))
         return entry
 
-    def publish_component(self, version="9.1.0", interface=1, sha256=None):
+    def publish_component(self, version="9.1.0", interface=None, sha256=None):
+        interface = updater.components.INTERFACE if interface is None else interface
         path = self.release / f"jm-component-{version}.zip"
         with zipfile.ZipFile(path, "w") as archive:
-            archive.writestr("jm_source.py", "INTERFACE = 1\nMISSING = ''\ndef version():\n    import jmcomic\n"
+            archive.writestr("jm_source.py", f"INTERFACE = {interface}\nMISSING = ''\ndef version():\n    import jmcomic\n"
                                              "    return jmcomic.__version__\ndef new_control():\n    return object()\n")
             archive.writestr("jmcomic/__init__.py", f"__version__ = {version!r}\n")
         entry = {"version": version, "interface": interface, "file": path.name, "url": path.as_uri(),
@@ -94,8 +95,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(list((self.program / ".update").iterdir()), [])
 
     def test_jm_components_that_do_not_fit_are_not_offered(self):
-        self.publish_component(interface=2)
-        self.assertIsNone(updater.component_update(updater.check_list(), "2.7.12", self.program))
+        for interface in (updater.components.INTERFACE - 1, updater.components.INTERFACE + 1):
+            self.publish_component(interface=interface)
+            self.assertIsNone(updater.component_update(updater.check_list(), "2.7.12", self.program))
         self.publish_component(version="2.7.12")
         self.assertIsNone(updater.component_update(updater.check_list(), "2.7.12", self.program))
         # A version that did not load here before.

@@ -7,6 +7,7 @@ renaming or moving a file also updates the catalog, and an edition keeps its rea
 Moving something to Recently Deleted gives it a folder of its own there, holding the files and a note
 that says where they came from: entry.json for a whole comic, file.json for one file. Restoring reads
 the note and puts everything back, also into a comic that was added to the library again meanwhile.
+Deleting an item for good renames its folder first, so an item is either complete or gone.
 """
 from datetime import datetime
 import filecmp
@@ -28,6 +29,8 @@ FILE_NOTE = "file.json"
 COVER = "cover.jpg"
 SCREENSHOT = "listing-"
 FILE_KINDS = ("edition", "cover", "screenshot")
+# The folder name of an item that is being deleted for good.
+DELETING = "deleting-"
 KEY = re.compile(r"JM\d+")
 # Windows refuses these characters in file names; macOS and Linux refuse some of them.
 FORBIDDEN = '<>:"/\\|?*'
@@ -52,6 +55,45 @@ def pack_pages(pages, target):
             info.external_attr = 0o644 << 16
             archive.writestr(info, page.read_bytes())
     return target
+
+
+# A date as catalogs, listings and JMComic write it: a year, a month and a day with something between them.
+DAY = re.compile(r"(?<!\d)(\d{4})\D{1,3}(\d{1,2})\D{1,3}(\d{1,2})(?!\d)")
+
+
+def day(text):
+    """The date in text as YYYY-MM-DD, or "" when it has none: 2024-3-5, 2024/03/05 and 2024年3月5日 are one day."""
+    found = DAY.search(str(text or ""))
+    if not found:
+        return ""
+    year, month, date = (int(part) for part in found.groups())
+    return f"{year:04d}-{month:02d}-{date:02d}" if 1 <= month <= 12 and 1 <= date <= 31 else ""
+
+
+def comic_day(meta):
+    """The comic's own date, which "Date updated" sorts by: the day its listing says it was updated, else
+    the day it was listed, as YYYY-MM-DD; "" when the details give neither."""
+    return day(meta.get("Updated")) or day(meta.get("Listed"))
+
+
+def chapters_of(names):
+    """The chapters of an edition, from the folders its pages are in: [(folder, index of its first page,
+    number of pages)] in reading order. Pages that follow one another in one folder are a chapter; folder
+    is its name without what all the folders share, "" for pages in no folder. An edition whose pages are
+    all in one folder, or in none, is not divided and gives []."""
+    found = []
+    for index, name in enumerate(names):
+        folder = PurePosixPath(str(name).replace("\\", "/")).parent.parts
+        if found and found[-1][0] == folder:
+            found[-1][2] += 1
+        else:
+            found.append([folder, index, 1])
+    if len(found) < 2:
+        return []
+    shared = 0
+    while all(len(folder) > shared + 1 and folder[shared] == found[0][0][shared] for folder, _, _ in found):
+        shared += 1
+    return [("/".join(folder[shared:]), first, count) for folder, first, count in found]
 
 
 def file_name(stored):
@@ -355,7 +397,7 @@ def read_note(item):
 def trash_items(folder):
     """What Recently Deleted holds, newest first, as dicts with path, kind, id, name, title and deleted."""
     try:
-        folders = [path for path in (Path(folder) / TRASH).iterdir() if path.is_dir()]
+        folders = [path for path in (Path(folder) / TRASH).iterdir() if path.is_dir() and not path.name.startswith(DELETING)]
     except OSError:
         return []
     items = []
@@ -380,6 +422,72 @@ def trash_items(folder):
                       "deleted": deleted})
     items.sort(key=lambda entry: entry["deleted"], reverse=True)
     return items
+
+
+def remove_doomed(doomed):
+    """Remove an item that was renamed for deleting. Its note goes last, so whatever cannot be removed now
+    is still known to be JMFolio's the next time. Returns whether everything is gone."""
+    notes = (doomed / COMIC_NOTE, doomed / FILE_NOTE)
+    try:
+        # Deepest first, so folders are empty when their turn comes.
+        for path in sorted(doomed.rglob("*"), key=lambda path: len(path.parts), reverse=True):
+            if path in notes:
+                continue
+            if path.is_dir() and not path.is_symlink():
+                path.rmdir()
+            else:
+                path.unlink()
+        for note in notes:
+            note.unlink(missing_ok=True)
+        doomed.rmdir()
+    except OSError:
+        return False
+    return True
+
+
+def delete_item(folder, item):
+    """Delete a Recently Deleted item from the disk for good. Only items JMFolio made are deleted.
+
+    The item's folder is renamed first. While one of its files is in use the rename fails as a whole,
+    and the item stays complete and can still be restored. After the rename it is no longer an item:
+    what cannot be removed at once is removed by clear_deleted() later.
+    """
+    item = Path(item)
+    if item.parent != Path(folder) / TRASH or item.name.startswith(DELETING) or read_note(item) is None:
+        raise ValueError(tr("JMFolio can't delete this item."))
+    doomed = free_path(item.parent, DELETING + item.name)
+    try:
+        os.rename(item, doomed)
+    except PermissionError as error:
+        # Say which file another program has open, when that can be told.
+        busy = next((path.name for path in sorted(item.rglob("*")) if path.is_file() and in_use(path)), None)
+        raise OSError(tr("{name} is in use by another program. Close it there, then try again.", name=busy) if busy else
+                      tr("A file of this item is in use by another program. Close it there, then try again.")) from error
+    remove_doomed(doomed)
+
+
+def in_use(path):
+    """Whether another program keeps the file from being renamed or deleted, as Windows does for open files."""
+    try:
+        os.rename(path, path)
+    except OSError:
+        return True
+    return False
+
+
+def clear_deleted(folder):
+    """Finish deleting what an earlier delete_item() could not remove."""
+    try:
+        doomed = [path for path in (Path(folder) / TRASH).iterdir() if path.is_dir() and path.name.startswith(DELETING)]
+    except OSError:
+        return
+    for path in doomed:
+        try:
+            # Without a note it is JMFolio's only when nothing is left in it.
+            if read_note(path) is not None or not any(path.iterdir()):
+                remove_doomed(path)
+        except (OSError, ValueError):
+            continue
 
 
 def later(first, second):
