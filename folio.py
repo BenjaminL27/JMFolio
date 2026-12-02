@@ -1883,7 +1883,6 @@ def recently_deleted():
     window = dialogs.Window(root)
     window.title(tr("Recently Deleted"))
     window.geometry(f"{theme.px(720)}x{theme.px(400)}")
-    window.minsize(theme.px(520), theme.px(280))
     window.transient(root)
     actions = ttk.Frame(window, padding=(12, 0, 12, 12))
     actions.pack(side="bottom", fill="x")
@@ -1918,6 +1917,7 @@ def recently_deleted():
             table.insert("", "end", iid=f"item{number}",
                          values=(describe(item), kinds[item["kind"]], local_date(item["deleted"])))
         boxes.fill()
+        select_all_button.configure(state="normal" if items else "disabled")
         if items:
             empty.place_forget()
         else:
@@ -1985,6 +1985,10 @@ def recently_deleted():
             (library / TRASH).mkdir(exist_ok=True)
             open_folder(library / TRASH)
 
+    select_all_button = ttk.Button(actions, text=tr("Select all"),
+                                  command=lambda: table.selection_set(table.get_children()))
+    select_all_button.pack(side="left", padx=(0, 6))
+    hint(select_all_button, tr("Select every item in Recently Deleted."), why=lambda: tr("Recently Deleted is empty."))
     restore_button = ttk.Button(actions, text=tr("Restore"), command=put_back)
     restore_button.pack(side="left")
     hint(restore_button, why=lambda: tr("Select what to restore first"))
@@ -2004,6 +2008,8 @@ def recently_deleted():
     window.protocol("WM_DELETE_WINDOW", close)
     trash_window["fill"] = fill
     fill()
+    window.update_idletasks()
+    window.minsize(max(theme.px(520), actions.winfo_reqwidth()), theme.px(280))
     try:
         window.grab_set()
     except tk.TclError:

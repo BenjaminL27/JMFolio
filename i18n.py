@@ -505,6 +505,7 @@ ZH = {
     "Comic": "作品",
     "Edition": "版本",
     "Recently Deleted is empty.": "最近删除里没有东西。",
+    "Select every item in Recently Deleted.": "勾选「最近删除」里的所有项目。",
     "Restore": "还原",
     "Select what to restore first": "先选中要还原的项目",
     "Could not restore": "无法还原",
