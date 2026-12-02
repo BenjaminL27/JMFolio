@@ -483,8 +483,7 @@ def digest(p):
 STATUS_COLORS={"ok":"success","failed":"error","stopped":"warning"}
 status_kind=""
 def say(text,kind=""):
-    """Show text in the status line as news of kind: "ok", "failed", "stopped", or "" for plain words. Words
-    written into status without say() are plain as well (see color_status)."""
+    """Show a status with an optional outcome color. Direct writes to status use the usual text color."""
     global status_kind
     status_kind=kind
     status.set(text)
@@ -5690,17 +5689,36 @@ empty_label=WrapLabel(body,440,style="Empty.TLabel",anchor="center",justify="cen
 jm_hint=ttk.Button(body)
 # Placed before the list, so a short window shrinks the list and keeps the footer.
 footer=ttk.Frame(root,padding=(6,10)); footer.pack(side="bottom",fill="x",before=body)
-# What JMFolio is doing or has just done, in larger letters than the rest: it is the only place that says so.
+# The footer keeps the latest status after the centered notice disappears.
 # It is packed after what is on the right (see below), so that a long status is cut short, not they.
 status_font=tkfont.nametofont("TkDefaultFont").copy()
 status_font.configure(size=round(status_font.cget("size")*1.5))
 status_label=ttk.Label(footer,textvariable=status,padding=8,font=status_font)
-def color_status(*_):
-    """The status line was written: it gets the color of its kind, which holds for these words only."""
-    global status_kind
-    status_label.configure(foreground=theme.color(STATUS_COLORS[status_kind]) if status_kind else "")
+status_notice=WrapLabel(root,360,textvariable=status,font=status_font,anchor="center",justify="center",takefocus=False,
+                        background=theme.color("tooltip"),relief="solid",borderwidth=1,padding=(theme.px(20),theme.px(10)))
+status_notice_timer=None
+
+def hide_status_notice():
+    global status_notice_timer
+    status_notice.place_forget()
+    status_notice_timer=None
+
+def show_status(*_):
+    global status_kind,status_notice_timer
+    foreground=theme.color(STATUS_COLORS[status_kind]) if status_kind else ""
     status_kind=""
-status.trace_add("write",color_status)
+    status_label.configure(foreground=foreground)
+    if status_notice_timer is not None:
+        root.after_cancel(status_notice_timer)
+    if not status.get():
+        hide_status_notice()
+        return
+    status_notice.configure(foreground=foreground)
+    status_notice.place(relx=0.5,rely=0.5,anchor="center")
+    status_notice.lift()
+    status_notice_timer=root.after(2000,hide_status_notice)
+
+status.trace_add("write",show_status)
 # How many tasks run, wait or failed; a click opens the task list.
 task_summary=tk.StringVar()
 task_label=ttk.Label(footer,textvariable=task_summary,foreground=theme.color("accent"),cursor="hand2",font=status_font)
