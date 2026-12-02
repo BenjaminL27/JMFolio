@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 import re
 import threading
+from urllib.parse import urlsplit
 
 # Imported here, not when first used: each copy of this module, the built-in one or a component's,
 # stays with the jmcomic it was loaded with.
@@ -27,7 +28,7 @@ except ImportError as error:
 else:
     MISSING = ""
 
-INTERFACE = 2
+INTERFACE = 3
 # A request gives up when the site does not connect within this many seconds, or sends nothing for as long.
 NO_RESPONSE_LIMIT = 10
 # Tries of one request, the first one included.
@@ -180,6 +181,16 @@ def describe(album):
     }
 
 
+def chapter_record(photo):
+    """The stable chapter ID and ordered page paths, without the image server or temporary query."""
+    names = [urlsplit(str(page)).path for page in photo.page_arr or ()]
+    if not names or not all(names):
+        problem = Incomplete("The chapter has no complete page list")
+        problem.step = "chapter"
+        raise problem
+    return [str(photo.photo_id), names]
+
+
 class Reading:
     """A comic that is read a page at a time, without downloading all of it.
 
@@ -228,6 +239,19 @@ class Reading:
         except Exception as error:
             raise translate(error) from error
 
+    def manifest(self, control):
+        records = []
+        for chapter in range(self.chapters):
+            if control.is_cancelled:
+                raise Cancelled()
+            try:
+                records.append(chapter_record(self._photo(chapter)))
+            except Exception as error:
+                raise translate(error) from error
+        if not records:
+            raise Incomplete("The comic has no chapters")
+        return records
+
     def fetch(self, chapter, page, folder):
         """Download page of chapter into folder, unless it is there already. The file is named by chapter and
         page, so the files of a comic sort in reading order. A page that cannot be written to the disk raises
@@ -262,7 +286,8 @@ class Source:
             "dir_rule": {"base_dir": str(folder), "rule": "Bd / Pindex"},
             "download": {"cache": True, "image": {"decode": True, "suffix": None},
                          "threading": {"image": self.image_threads, "photo": 1}},
-            "client": {"retry_times": TRIES - 1, "postman": {"meta_data": request_limits()}},
+            # A library check needs the current page list, including on its second run in one session.
+            "client": {"cache": False, "retry_times": TRIES - 1, "postman": {"meta_data": request_limits()}},
         }
 
     def client(self, retry_from=None):
@@ -412,6 +437,7 @@ class Source:
         control = control if control is not None else new_control()
         state = {"step": "details", "pages": 0, "total": 0, "chapter": 0, "chapters": 0}
         counted = {"pages": 0, "chapters": 0, "failure": None}
+        chapters = {}
         lock = threading.Lock()
 
         def report():
@@ -453,6 +479,7 @@ class Source:
 
             def before_photo(self, photo):
                 with lock:
+                    chapters[str(photo.photo_id)] = chapter_record(photo)
                     state["chapter"] += 1
                     counted["pages"] += len(photo)
                     counted["chapters"] += 1
@@ -515,4 +542,4 @@ class Source:
             problem = Incomplete(f"{len(pages)} of {expected} pages", len(pages), expected)
             problem.step = "pages"
             raise problem
-        return describe(album), pages
+        return {**describe(album), "manifest": [chapters[str(photo.photo_id)] for photo in album]}, pages

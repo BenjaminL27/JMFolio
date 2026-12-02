@@ -178,6 +178,14 @@ class JmSourceTests(unittest.TestCase):
         self.assertIsInstance(jm_source.INTERFACE, int)
         self.assertTrue(jm_source.version())
 
+    def test_check_and_download_describe_the_same_ordered_pages(self):
+        source = source_with(Client([2, 1]))
+        expected = [["9000", ["00001.webp", "00002.webp"]], ["9001", ["00001.webp"]]]
+        self.assertEqual(source.open_comic("123").manifest(jm_source.new_control()), expected)
+        with tempfile.TemporaryDirectory() as folder:
+            details, unused = source.download("123", folder)
+        self.assertEqual(details["manifest"], expected)
+
     def test_an_error_says_whether_the_site_did_not_answer(self):
         self.assertTrue(jm_source.translate(timed_out()).no_response)
         self.assertFalse(jm_source.translate(refused()).no_response)
