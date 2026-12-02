@@ -70,6 +70,14 @@ class Client:
             total = 41
         return Page()
 
+    def categories_filter(self, page, time, category, order_by, sub_category=None):
+        self.calls.append(("list", page, time, category, order_by))
+
+        class Page:
+            content = [("456", {"name": "Listed", "author": "B", "category": {"title": "single"}})]
+            total = 2000
+        return Page()
+
     def get_jm_image(self, address):
         self.calls.append(address)
         if "cover" in self.fail:
@@ -137,6 +145,15 @@ class JmSourceTests(unittest.TestCase):
             "number": "123", "title": "Title", "authors": ["A"], "tags": ["t1", "t2"], "works": ["W"], "actors": [],
             "chapters": 2, "pages": 38, "published": "2026-01-02", "updated": "", "description": "",
             "likes": "1K", "views": "41314"})
+
+    def test_the_sites_own_lists_are_its_most_viewed_and_its_newest(self):
+        client = Client([1])
+        source = source_with(client)
+        self.assertEqual(source.browse("day"), ([{"number": "456", "title": "Listed", "author": "B", "category": "single"}], 2000))
+        for kind in ("week", "month", "latest", "unknown"):
+            source.browse(kind, 3)
+        self.assertEqual([call[1:] for call in client.calls],
+                         [(1, "t", "0", "mv"), (3, "w", "0", "mv"), (3, "m", "0", "mv"), (3, "a", "0", "mr"), (3, "a", "0", "mr")])
 
     def test_a_search_asks_the_site_for_the_order(self):
         client = Client([1])

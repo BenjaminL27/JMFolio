@@ -35,6 +35,9 @@ TRIES = 3
 GAVE_UP = "a page or chapter failed"
 # The orders a search can ask the site for. The first is the site's own.
 ORDERS = ("latest", "likes", "views", "pictures")
+# The lists JMComic keeps for looking around: its most viewed comics of the day, of the week and of the month,
+# and its newest.
+BROWSE = ("day", "week", "month", "latest")
 
 
 class JmError(Exception):
@@ -260,16 +263,31 @@ class Source:
             constants = jmcomic.JmMagicConstants
             by = {"likes": constants.ORDER_BY_LIKE, "views": constants.ORDER_BY_VIEW,
                   "pictures": constants.ORDER_BY_PICTURE}.get(order, constants.ORDER_BY_LATEST)
-            found = client.search_site(search_query=str(text), page=page, order_by=by)
-            results = []
-            for number, info in found.content:
-                category = info.get("category") or {}
-                results.append({"number": str(number), "title": str(info.get("name") or "").strip(),
-                                "author": str(info.get("author") or "").strip(),
-                                "category": str(category.get("title", "")) if isinstance(category, dict) else ""})
-            return results, int(found.total or 0)
+            return self._results(client.search_site(search_query=str(text), page=page, order_by=by))
         except Exception as error:
             raise translate(error) from error
+
+    def browse(self, kind, page=1):
+        """A page of one of JMComic's own lists, kind being one of BROWSE; results and total as search() gives them."""
+        try:
+            client = self.client()
+            constants = jmcomic.JmMagicConstants
+            time, order = {"day": (constants.TIME_TODAY, constants.ORDER_BY_VIEW), "week": (constants.TIME_WEEK, constants.ORDER_BY_VIEW),
+                           "month": (constants.TIME_MONTH, constants.ORDER_BY_VIEW)}.get(kind, (constants.TIME_ALL, constants.ORDER_BY_LATEST))
+            return self._results(client.categories_filter(page=page, time=time, category=constants.CATEGORY_ALL, order_by=order))
+        except Exception as error:
+            raise translate(error) from error
+
+    @staticmethod
+    def _results(found):
+        """A page of jmcomic's search or list results as plain values, and the total."""
+        results = []
+        for number, info in found.content:
+            category = info.get("category") or {}
+            results.append({"number": str(number), "title": str(info.get("name") or "").strip(),
+                            "author": str(info.get("author") or "").strip(),
+                            "category": str(category.get("title", "")) if isinstance(category, dict) else ""})
+        return results, int(found.total or 0)
 
     def open_comic(self, number):
         """Start reading number without downloading it: its details now, its pages as they are asked for

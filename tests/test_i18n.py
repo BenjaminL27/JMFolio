@@ -14,6 +14,9 @@ DYNAMIC = ("Read", "Edit details…", "Verify details", "Manage files…", "Move
            "JM number", "Title", "Author", "Status", "Date added", "Date updated", "Last read",
            "Partial", "All shown", "Full", "Newest", "Most liked", "Most viewed", "Most pictures", "Likes {count}", "Views {count}",
            "Follow system", "Light", "Dark", "List", "Cards", "Large icons",
+           "Today's ranking", "This week's ranking", "This month's ranking", "Newest uploads",
+           "The comics viewed most on JMComic today.", "The comics viewed most on JMComic this week.",
+           "The comics viewed most on JMComic this month.", "The comics added to JMComic last.",
            "{count} running", "{count} waiting", "{count} failed", "{count} finished", "{count} canceled")
 
 

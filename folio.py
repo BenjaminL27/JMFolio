@@ -1508,7 +1508,8 @@ def show_empty_state():
     text=query.get().strip()
     if search_mode.get()=="jm":
         if jm_results["busy"]:
-            message=tr("Searching JMComic for “{text}”…",text=jm_results["text"])
+            message=(tr("Loading {list}…",list=tr(BROWSE_LABELS[jm_results["browse"]])) if jm_results["browse"] else
+                     tr("Searching JMComic for “{text}”…",text=jm_results["text"]))
         elif jm_results["error"]:
             message=jm_results["error"]
             if jm_results["login"] and not JM.user:
@@ -1516,6 +1517,8 @@ def show_empty_state():
                 jm_hint.place(in_=list_area(),relx=0.5,rely=0.55,anchor="center")
         elif jm_results["text"]:
             message=tr("Nothing on JMComic matches “{text}”.",text=jm_results["text"])
+        elif jm_results["browse"]:
+            message=tr("JMComic sent nothing for this list. Click Refresh to ask again.")
         else:
             message=tr("Type a JM number or keywords, then press Enter or click Search JMComic.")
     elif tag_filter:
@@ -4137,7 +4140,7 @@ def open_folder(path):
 
 # The JM side of the search bar and the details. JM mode lists search results in place of the library.
 def empty_jm_results():
-    return {"text":"","items":[],"total":0,"page":0,"busy":False,"error":"","login":False,"details":{},"order":"latest"}
+    return {"text":"","items":[],"total":0,"page":0,"busy":False,"error":"","login":False,"details":{},"order":"latest","browse":""}
 
 jm_results=empty_jm_results()
 
@@ -4184,6 +4187,9 @@ def set_search_mode():
     # The other list starts at its top.
     cards.canvas.yview_moveto(0)
     refresh()
+    if jm and not (jm_results["text"] or jm_results["browse"] or jm_results["busy"]):
+        # Nothing was searched for yet: one of JMComic's own lists fills the page.
+        browse_jm()
     search_box.focus_set()
 
 def tag_label(name,spelling=""):
@@ -4383,28 +4389,74 @@ def update_search_button(*_):
     search_button.configure(state="normal" if query.get().strip() and not jm_results["busy"] else "disabled")
     sort_box.configure(state="disabled" if search_mode.get()=="jm" and jm_results["busy"] else "readonly")
 
+# Until something is searched for, Explore JMComic shows one of the site's own lists. The one looked at last is
+# kept for this run, and so is what each list gave, so that going back to a list does not ask the site again.
+BROWSE_LABELS={"day":"Today's ranking","week":"This week's ranking","month":"This month's ranking","latest":"Newest uploads"}
+jm_browse="day"
+browse_kept={}
+
+def browse_jm(kind=None,more=False,again=False):
+    """Show one of JMComic's own lists where search results go: kind, or the one looked at last. more adds
+    its next page; again asks the site for it anew."""
+    global jm_browse
+    if search_mode.get()!="jm" or jm_results["busy"]:
+        return
+    kind=jm_browse=kind or jm_results["browse"] or jm_browse
+    kept=browse_kept.get(kind)
+    if kept and not more and not again:
+        jm_results.update(text="",browse=kind,items=list(kept["items"]),total=kept["total"],page=kept["page"],error="",login=False)
+        show_jm_results()
+        return
+    if not more:
+        jm_results.update(text="",browse=kind,items=[],total=0,page=0,error="",login=False)
+    page=jm_results["page"]+1
+    session=JM
+    def work():
+        items,total=session.browse(kind,page)
+        return items,total,{}
+    def keep():
+        browse_kept[kind]={"items":list(jm_results["items"]),"total":jm_results["total"],"page":jm_results["page"]}
+    load_results(work,page,keep)
+
+def more_results():
+    """The next page of what the list shows: of a search, or of one of JMComic's lists."""
+    if jm_results["browse"]:
+        browse_jm(more=True)
+    else:
+        run_jm_search(more=True)
+
 def run_jm_search(event=None,more=False,again=False):
     """Search JMComic for what is in the search box: a whole JM number looks the comic up, anything else is a keyword.
-    more adds the next page of the results shown; again searches their words anew, as for another order."""
+    more adds the next page of the results shown; again searches their words anew, as for another order.
+    With nothing in the box, Enter goes back to JMComic's own lists."""
     if search_mode.get()!="jm" or jm_results["busy"]:
         return "break"
     text=jm_results["text"] if more or again else query.get().strip()
     if not text:
+        if not more and not again:
+            browse_jm()
         return "break"
     if not more:
-        jm_results.update(text=text,items=[],total=0,page=0,error="",login=False,order=jm_sort)
+        jm_results.update(text=text,browse="",items=[],total=0,page=0,error="",login=False,order=jm_sort)
     page=jm_results["page"]+1
     number=canon(text)
     order=jm_results["order"]
-    session,results=JM,jm_results
-    jm_results["busy"]=True
-    show_jm_results()
+    session=JM
     def work():
         if number and not more:
             found=session.lookup(number[2:])
             return [{"number":found["number"],"title":found["title"],"author":"、".join(found["authors"]),"category":""}],1,{found["number"]:found}
         items,total=session.search(text,page,order)
         return items,total,{}
+    load_results(work,page)
+    return "break"
+
+def load_results(work,page,done=None):
+    """Run work, which gives (results, total, details), in the background and add what it gives to the list.
+    done() runs after results arrived."""
+    results=jm_results
+    jm_results["busy"]=True
+    show_jm_results()
     future=jm_call(work)
     def finish():
         if not future.done():
@@ -4425,11 +4477,12 @@ def run_jm_search(event=None,more=False,again=False):
             jm_results["items"]+=[item for item in items if item["number"] not in known]
             jm_results.update(total=total,page=page)
             jm_results["details"].update(found)
+            if done is not None:
+                done()
         # Back in the library meanwhile: the results wait for JM mode.
         if search_mode.get()=="jm":
             show_jm_results()
     root.after(100,finish)
-    return "break"
 
 def show_jm_results():
     update_search_button()
@@ -4445,8 +4498,14 @@ def show_jm_results():
         tree.set("jm:"+item["number"],"Status",result_status("JM"+item["number"]))
     jm_results["index"]={item["number"]:item for item in jm_results["items"]}
     shown=len(jm_results["items"])
+    # Which of JMComic's lists this is, if it is one; the buttons above the list say so too.
+    listed=tr(BROWSE_LABELS[jm_results["browse"]]) if jm_results["browse"] else ""
+    browse_choice.set(jm_results["browse"])
+    refresh_button.configure(state="normal" if listed and not jm_results["busy"] else "disabled")
     if jm_results["busy"]:
-        result_text.set(tr("Searching JMComic for “{text}”…",text=jm_results["text"]))
+        result_text.set(tr("Loading {list}…",list=listed) if listed else tr("Searching JMComic for “{text}”…",text=jm_results["text"]))
+    elif listed:
+        result_text.set(tr("{list}: {shown} of {total}",list=listed,shown=shown,total=jm_results["total"]))
     elif jm_results["text"]:
         result_text.set(tr("JMComic results for “{text}”: {shown} of {total}",text=jm_results["text"],shown=shown,total=jm_results["total"]))
     else:
@@ -4790,8 +4849,11 @@ def use_jm_session(session):
     # Another account may see other covers.
     forget_covers()
     update_login_button()
+    # Another account may be shown other lists.
+    browse_kept.clear()
     if search_mode.get()=="jm":
         show_jm_results()
+        browse_jm()
 
 def log_in(then=None):
     """Log in to JMComic for this session, or log out. The password is sent to JMComic only, and saved nowhere.
@@ -4930,6 +4992,103 @@ def test_connection():
     button.grid(row=3,column=1,sticky="e",pady=(12,0))
     window.bind("<Escape>",lambda _:window.destroy())
 
+# Hints: resting the pointer on a button says what it does; while it is gray it also says why, and a click on it
+# says so in a dialog (see dialogs.Hint).
+def button_help(text):
+    """What a button does, by what it says: for the buttons whose text alone tells them apart."""
+    return {
+        tr("Test JMComic connection…"): tr("Check whether JMComic's catalog and its pictures can be reached from this computer."),
+        tr("Search JMComic"): tr("Search JMComic for what is in the box. A whole JM number looks up that one comic."),
+        tr("Edit details…"): tr("Change this comic's title, author, tags and other details yourself."),
+        tr("Verify details"): tr("Bring this comic's details up to date: from JMComic by its JM number, or from its saved screenshot when JMComic cannot be reached."),
+        tr("Manage files…"): tr("This comic's ZIPs, cover and screenshots: rename, move, replace or remove them."),
+        tr("Move to Recently Deleted"): tr("Take this out of the library. It can be put back from Library → Recently Deleted."),
+        tr("Download to library"): tr("Download this comic from JMComic and keep it in the library."),
+        tr("Download and add"): tr("Download this comic from JMComic and add it to the library."),
+        tr("Import ZIP…"): tr("Choose this comic's ZIP on this computer; it is copied into the library."),
+        tr("Read online"): tr("Read this comic from JMComic now, without downloading it. Nothing is added to the library."),
+        tr("Read"): tr("Open the reader on this comic."),
+        tr("Show in library"): tr("Go to this comic in your library."),
+        tr("Cancel this download"): tr("Stop this download. The pages it has fetched are removed."),
+        tr("Cancel this check"): tr("Stop checking this comic's details."),
+        tr("Try again"): tr("Start this again."),
+        tr("Test connection…"): tr("Check whether JMComic can be reached from this computer."),
+        tr("Log in and try again"): tr("Log in to JMComic, then start this again."),
+        tr("Export selected to Excel…"): tr("Write the selected comics to an Excel workbook, with their covers."),
+        tr("Move selected to Recently Deleted"): tr("Take the selected comics out of the library. They can be put back from Library → Recently Deleted."),
+        tr("Back to library"): tr("Leave JMComic and show your own comics again."),
+        tr("More results"): tr("Show the next page."),
+        tr("Check for updates"): tr("Look for a newer JMFolio. It downloads in the background and installs when JMFolio next starts."),
+        tr("Verify from screenshots only"): tr("Stop asking JMComic, and check the waiting comics from their saved screenshots."),
+        tr("Only unfinished and failed"): tr("Hide the tasks that finished or were canceled."),
+        tr("Cancel selected"): tr("Stop the ticked tasks that are running or waiting."),
+        tr("Retry selected"): tr("Start the ticked tasks that failed or were canceled again."),
+        tr("Clear finished"): tr("Take finished and canceled tasks off this list. Nothing in the library changes."),
+        tr("Close"): tr("Close this window."),
+        tr("Cancel"): tr("Close this window and change nothing."),
+        tr("Restore"): tr("Put the ticked items back where they were, with their details and reading position."),
+        tr("Delete permanently…"): tr("Delete the ticked items from the disk to free space. This cannot be undone."),
+        tr("Show in folder"): tr("Open the folder in the file manager."),
+        tr("Rename…"): tr("Give this edition a name, to choose it by when reading."),
+        tr("Move…"): tr("Move this file to another JM number."),
+        tr("Replace…"): tr("Put another picture or ZIP in its place. An edition keeps its name and reading position."),
+        tr("Select all"): tr("Tick every file that can be imported."),
+        tr("Select none"): tr("Untick every file."),
+        tr("Add files…"): tr("Add more files to this list."),
+        tr("Save changes"): tr("Save what you changed and close this window."),
+        tr("First"): tr("Go to the first page."),
+        tr("Previous"): tr("Go back one page."),
+        tr("Next"): tr("Go on one page."),
+        tr("Last"): tr("Go to the last page."),
+        tr("Single page"): tr("Show one page at a time."),
+        tr("Scroll"): tr("Show the pages one under another and scroll through them."),
+        "−": tr("Make the page smaller."),
+        "+": tr("Make the page larger."),
+        tr("Fit to window"): tr("Show the whole page in the window."),
+        tr("Full screen"): tr("Fill the screen with the reader. Shortcut: F11."),
+        tr("Exit full screen"): tr("Go back to a window. Shortcut: Esc or F11."),
+        tr("Downloading…"): tr("This comic is being downloaded into your library."),
+        tr("In library"): tr("This comic is in your library now."),
+        tr("Clear"): tr("Take out every chosen tag."),
+        tr("Log in"): tr("Send the account name and the password to JMComic."),
+        tr("Test connection"): tr("Run the test now."),
+        tr("Test this comic's connection"): tr("Run the test now, with this comic's pictures."),
+        tr("Restart and update"): tr("Close JMFolio, install the version that was downloaded and open it again."),
+        tr("Check again"): tr("Look for a newer version now."),
+        tr("Releases page"): tr("Open JMFolio's download page in the browser."),
+        tr("Check for updates when JMFolio starts"): tr("Look for a newer version a few seconds after each start."),
+        tr("Keep saved values"): tr("Leave the saved details as they are and drop what was recognized."),
+        tr("Later"): tr("Close this window and decide another time."),
+        tr("Apply selected"): tr("Save the ticked values in place of the saved ones."),
+        tr("Apply this value"): tr("Tick to save this value."),
+        tr("Use as cover"): tr("Make the marked part of the screenshot this comic's cover."),
+        tr("Replace cover"): tr("Make the marked part of the screenshot this comic's cover."),
+        tr("No cover"): tr("Leave the comic without a cover."),
+        tr("Keep current cover"): tr("Leave the cover as it is."),
+    }.get(text,"")
+
+def hint(widget,what=None,why=None):
+    """Give widget its hint, or change the one it has. Without what, the hint is found by what the button says."""
+    if what is None:
+        what=lambda:button_help(str(widget.cget("text")))
+    if getattr(widget,"hint",None) is None:
+        widget.hint=dialogs.Hint(widget,what,why)
+    else:
+        widget.hint.what,widget.hint.why=what,why if why is not None else widget.hint.why
+    return widget
+
+def explain(window):
+    """Give every button of window that has no hint yet the one that goes with what it says."""
+    for widget in window.winfo_children():
+        if isinstance(widget,(ttk.Button,ttk.Checkbutton,ttk.Radiobutton)) and getattr(widget,"hint",None) is None:
+            hint(widget,why=waiting_reason)
+        explain(widget)
+
+def waiting_reason():
+    """Why most buttons are gray when nothing else explains it: JMFolio is in the middle of something."""
+    return busy_reason() or (tr("JMFolio is finishing its downloads or opening another window. Try again in a moment.")
+                             if switch_pending or tasks.stopping else "")
+
 def set_actions():
     busy = import_running or switch_pending
     library_menu.entryconfigure(MENU_SWITCH, state="disabled" if switch_pending else "normal")
@@ -5032,8 +5191,10 @@ style.map("Tab.TRadiobutton",font=[("selected",current_tab_font)],
 search_mode=tk.StringVar(value="library")
 tab_buttons=[]
 for value,label in (("library",tr("My library")),("jm",tr("Explore JMComic"))):
+    # The current tab is bold, which is wider: each tab has the room of its bold name, so that none is cut short.
     tab_buttons.append(ttk.Radiobutton(tabs,text=label,value=value,variable=search_mode,command=set_search_mode,
-                                       style="Tab.TRadiobutton",cursor="hand2"))
+                                       style="Tab.TRadiobutton",cursor="hand2",
+                                       width=-(-current_tab_font.measure(label)//max(tab_font.measure("0"),1))+1))
     tab_buttons[-1].pack(side="left")
 search_row=ttk.Frame(search); search_row.pack(fill="x")
 # What is on the right is packed first so the search box takes only the remaining width.
@@ -5192,7 +5353,20 @@ wheel_scrolls_info(side)
 result_bar=ttk.Frame(body)
 result_text=tk.StringVar()
 ttk.Button(result_bar,text=tr("Back to library"),command=lambda:go_to_library(None)).pack(side="right")
-more_button=ttk.Button(result_bar,text=tr("More results"),command=lambda:run_jm_search(more=True))
+more_button=ttk.Button(result_bar,text=tr("More results"),command=more_results)
+# JMComic's own lists, one of which fills the page until something is searched for. None is marked while the
+# page shows search results.
+browse_choice=tk.StringVar()
+for kind,label in BROWSE_LABELS.items():
+    hint(ttk.Radiobutton(result_bar,text=tr(label),value=kind,variable=browse_choice,style="Toolbutton",
+                         command=lambda:browse_jm(browse_choice.get())),
+         tr({"day":"The comics viewed most on JMComic today.","week":"The comics viewed most on JMComic this week.",
+             "month":"The comics viewed most on JMComic this month.","latest":"The comics added to JMComic last."}[kind]),
+         lambda:tr("A search is running. Wait for it to finish.")).pack(side="left",padx=(0,4))
+refresh_button=ttk.Button(result_bar,text=tr("Refresh"),command=lambda:browse_jm(again=True))
+refresh_button.pack(side="left",padx=(4,10))
+hint(refresh_button,tr("Ask JMComic for this list again."),
+     lambda:tr("Only JMComic's own lists are refreshed. To search again, press Enter in the search box."))
 ttk.Label(result_bar,textvariable=result_text).pack(side="left")
 # The column of boxes that Multi-select shows is the last one, so the values of the others keep their places.
 tree=Catalog(body,columns=(*COLUMN_LABELS,"check"),displaycolumns=tuple(COLUMN_LABELS),show="headings",selectmode="extended")
@@ -5441,103 +5615,7 @@ def follow_system(event):
 root.bind("<FocusIn>",follow_system,add="+")
 status_label.pack(side="left")
 task_label.pack(side="left",padx=(0,8))
-# Hints: resting the pointer on a button says what it does; while it is gray it also says why, and a click on it
-# says so in a dialog (see dialogs.Hint).
-def button_help(text):
-    """What a button does, by what it says: for the buttons whose text alone tells them apart."""
-    return {
-        tr("Test JMComic connection…"): tr("Check whether JMComic's catalog and its pictures can be reached from this computer."),
-        tr("Search JMComic"): tr("Search JMComic for what is in the box. A whole JM number looks up that one comic."),
-        tr("Edit details…"): tr("Change this comic's title, author, tags and other details yourself."),
-        tr("Verify details"): tr("Bring this comic's details up to date: from JMComic by its JM number, or from its saved screenshot when JMComic cannot be reached."),
-        tr("Manage files…"): tr("This comic's ZIPs, cover and screenshots: rename, move, replace or remove them."),
-        tr("Move to Recently Deleted"): tr("Take this out of the library. It can be put back from Library → Recently Deleted."),
-        tr("Download to library"): tr("Download this comic from JMComic and keep it in the library."),
-        tr("Download and add"): tr("Download this comic from JMComic and add it to the library."),
-        tr("Import ZIP…"): tr("Choose this comic's ZIP on this computer; it is copied into the library."),
-        tr("Read online"): tr("Read this comic from JMComic now, without downloading it. Nothing is added to the library."),
-        tr("Read"): tr("Open the reader on this comic."),
-        tr("Show in library"): tr("Go to this comic in your library."),
-        tr("Cancel this download"): tr("Stop this download. The pages it has fetched are removed."),
-        tr("Cancel this check"): tr("Stop checking this comic's details."),
-        tr("Try again"): tr("Start this again."),
-        tr("Test connection…"): tr("Check whether JMComic can be reached from this computer."),
-        tr("Log in and try again"): tr("Log in to JMComic, then start this again."),
-        tr("Export selected to Excel…"): tr("Write the selected comics to an Excel workbook, with their covers."),
-        tr("Move selected to Recently Deleted"): tr("Take the selected comics out of the library. They can be put back from Library → Recently Deleted."),
-        tr("Back to library"): tr("Leave JMComic and show your own comics again."),
-        tr("More results"): tr("Show the next page."),
-        tr("Check for updates"): tr("Look for a newer JMFolio. It downloads in the background and installs when JMFolio next starts."),
-        tr("Verify from screenshots only"): tr("Stop asking JMComic, and check the waiting comics from their saved screenshots."),
-        tr("Only unfinished and failed"): tr("Hide the tasks that finished or were canceled."),
-        tr("Cancel selected"): tr("Stop the ticked tasks that are running or waiting."),
-        tr("Retry selected"): tr("Start the ticked tasks that failed or were canceled again."),
-        tr("Clear finished"): tr("Take finished and canceled tasks off this list. Nothing in the library changes."),
-        tr("Close"): tr("Close this window."),
-        tr("Cancel"): tr("Close this window and change nothing."),
-        tr("Restore"): tr("Put the ticked items back where they were, with their details and reading position."),
-        tr("Delete permanently…"): tr("Delete the ticked items from the disk to free space. This cannot be undone."),
-        tr("Show in folder"): tr("Open the folder in the file manager."),
-        tr("Rename…"): tr("Give this edition a name, to choose it by when reading."),
-        tr("Move…"): tr("Move this file to another JM number."),
-        tr("Replace…"): tr("Put another picture or ZIP in its place. An edition keeps its name and reading position."),
-        tr("Select all"): tr("Tick every file that can be imported."),
-        tr("Select none"): tr("Untick every file."),
-        tr("Add files…"): tr("Add more files to this list."),
-        tr("Save changes"): tr("Save what you changed and close this window."),
-        tr("First"): tr("Go to the first page."),
-        tr("Previous"): tr("Go back one page."),
-        tr("Next"): tr("Go on one page."),
-        tr("Last"): tr("Go to the last page."),
-        tr("Single page"): tr("Show one page at a time."),
-        tr("Scroll"): tr("Show the pages one under another and scroll through them."),
-        "−": tr("Make the page smaller."),
-        "+": tr("Make the page larger."),
-        tr("Fit to window"): tr("Show the whole page in the window."),
-        tr("Full screen"): tr("Fill the screen with the reader. Shortcut: F11."),
-        tr("Exit full screen"): tr("Go back to a window. Shortcut: Esc or F11."),
-        tr("Downloading…"): tr("This comic is being downloaded into your library."),
-        tr("In library"): tr("This comic is in your library now."),
-        tr("Clear"): tr("Take out every chosen tag."),
-        tr("Log in"): tr("Send the account name and the password to JMComic."),
-        tr("Test connection"): tr("Run the test now."),
-        tr("Test this comic's connection"): tr("Run the test now, with this comic's pictures."),
-        tr("Restart and update"): tr("Close JMFolio, install the version that was downloaded and open it again."),
-        tr("Check again"): tr("Look for a newer version now."),
-        tr("Releases page"): tr("Open JMFolio's download page in the browser."),
-        tr("Check for updates when JMFolio starts"): tr("Look for a newer version a few seconds after each start."),
-        tr("Keep saved values"): tr("Leave the saved details as they are and drop what was recognized."),
-        tr("Later"): tr("Close this window and decide another time."),
-        tr("Apply selected"): tr("Save the ticked values in place of the saved ones."),
-        tr("Apply this value"): tr("Tick to save this value."),
-        tr("Use as cover"): tr("Make the marked part of the screenshot this comic's cover."),
-        tr("Replace cover"): tr("Make the marked part of the screenshot this comic's cover."),
-        tr("No cover"): tr("Leave the comic without a cover."),
-        tr("Keep current cover"): tr("Leave the cover as it is."),
-    }.get(text,"")
-
-def hint(widget,what=None,why=None):
-    """Give widget its hint, or change the one it has. Without what, the hint is found by what the button says."""
-    if what is None:
-        what=lambda:button_help(str(widget.cget("text")))
-    if getattr(widget,"hint",None) is None:
-        widget.hint=dialogs.Hint(widget,what,why)
-    else:
-        widget.hint.what,widget.hint.why=what,why if why is not None else widget.hint.why
-    return widget
-
-def explain(window):
-    """Give every button of window that has no hint yet the one that goes with what it says."""
-    for widget in window.winfo_children():
-        if isinstance(widget,(ttk.Button,ttk.Checkbutton,ttk.Radiobutton)) and getattr(widget,"hint",None) is None:
-            hint(widget,why=waiting_reason)
-        explain(widget)
-
-def waiting_reason():
-    """Why most buttons are gray when nothing else explains it: JMFolio is in the middle of something."""
-    return busy_reason() or (tr("JMFolio is finishing its downloads or opening another window. Try again in a moment.")
-                             if switch_pending or tasks.stopping else "")
-
+# Why a button cannot be used right now, for its hint.
 def busy_reason():
     if import_running:
         return tr("Importing. Try again when it finishes.")
