@@ -3868,9 +3868,12 @@ TIME_SORTS=("added","updated","read")
 JM_SORTS={"latest":"Newest","likes":"Most liked","views":"Most viewed","pictures":"Most pictures"}
 jm_sort="latest"
 sort_data={}
-# The list as a table, as cards or as a grid of covers; the choice is kept in the library, for both tabs.
+# The list as a table, as cards or as a grid of covers; the choice is kept in the library, for both tabs. A
+# library that has not chosen shows the grid. The choice got a new name in the settings when the grid became
+# what a library starts with, so a view saved under the old name, "view", is not carried over.
 VIEW_LABELS={"list":"List","cards":"Cards","tiles":"Large icons"}
-view_mode=read_settings(library).get("view") if read_settings(library).get("view") in VIEWS else "cards"
+VIEW_SETTING="list_view"
+view_mode=read_settings(library).get(VIEW_SETTING) if read_settings(library).get(VIEW_SETTING) in VIEWS else "tiles"
 
 def set_view(mode=None):
     """Show the list in the view chosen, or in mode, which is then kept in the library."""
@@ -3878,7 +3881,7 @@ def set_view(mode=None):
     if mode is not None and mode!=view_mode:
         view_mode=mode
         try:
-            write_settings(library,{**read_settings(library),"view":mode})
+            write_settings(library,{**read_settings(library),VIEW_SETTING:mode})
         except OSError:
             pass
     chosen=tree.selection()
