@@ -27,7 +27,7 @@ except ImportError as error:
 else:
     MISSING = ""
 
-INTERFACE = 3
+INTERFACE = 4
 # A request gives up when the site does not connect within this many seconds, or sends nothing for as long.
 NO_RESPONSE_LIMIT = 10
 # Tries of one request, the first one included.
@@ -39,6 +39,9 @@ ORDERS = ("latest", "likes", "views", "pictures")
 # The lists JMComic keeps for looking around: its most viewed comics of the day, of the week and of the month,
 # and its newest.
 BROWSE = ("day", "week", "month", "latest")
+# The orders the site offers for an account's favorites: by when a comic was put among them, which is the
+# site's own order, or by when the comic was last updated.
+FAVORITE_ORDERS = ("added", "updated")
 
 
 class JmError(Exception):
@@ -61,6 +64,10 @@ class Unreachable(JmError):
 
 class LoginFailed(JmError):
     """The account name or password was not accepted."""
+
+
+class LoggedOut(JmError):
+    """The site does not take the session for a logged-in account: no login was made, or it has expired."""
 
 
 class Cancelled(JmError):
@@ -344,16 +351,57 @@ class Source:
             raise translate(error) from error
 
     @staticmethod
-    def _results(found):
+    def _result(number, info):
+        """One comic of a list the site gives, as plain values."""
+        category = info.get("category") or {}
+        return {"number": str(number), "title": str(info.get("name") or "").strip(),
+                "author": str(info.get("author") or "").strip(),
+                "category": str(category.get("title", "")) if isinstance(category, dict) else "",
+                "updated": day_of(info.get("update_at"))}
+
+    @classmethod
+    def _results(cls, found):
         """A page of jmcomic's search or list results as plain values, and the total."""
-        results = []
-        for number, info in found.content:
-            category = info.get("category") or {}
-            results.append({"number": str(number), "title": str(info.get("name") or "").strip(),
-                            "author": str(info.get("author") or "").strip(),
-                            "category": str(category.get("title", "")) if isinstance(category, dict) else "",
-                            "updated": day_of(info.get("update_at"))})
-        return results, int(found.total or 0)
+        return [cls._result(number, info) for number, info in found.content], int(found.total or 0)
+
+    @staticmethod
+    def _refused(reply):
+        """Whether the site answered an account request by saying that nobody is logged in."""
+        return reply.http_code in (200, 401) and str(reply.json().get("code")) == "401"
+
+    def favorites(self, page=1, order="added", folder="0"):
+        """A page of the favorites of the account that is logged in: the comics as search() gives them, the
+        number of comics in the folder, and the account's folders as [(id, name)].
+
+        folder is a folder's id, "0" for every favorite. order is one of FAVORITE_ORDERS; the site does
+        the sorting, so another order is another request. The site gives 20 comics to a page. Raises
+        LoggedOut when nobody is logged in or the site says so, which is how an expired login shows.
+        """
+        if not self.user:
+            raise LoggedOut("no account is logged in")
+        try:
+            client = self.client()
+            constants = jmcomic.JmMagicConstants
+            by = constants.ORDER_FF_UPDATE_TIME if order == "updated" else constants.ORDER_FF_FAVORITE_TIME
+            reply = client.req_api(client.API_FAVORITE, require_success=False,
+                                   params={"page": page, "folder_id": str(folder), "o": by})
+            if self._refused(reply):
+                raise LoggedOut("the site does not accept this session's login")
+            data = reply.res_data
+            if not isinstance(data, dict) or not isinstance(data.get("list"), list):
+                raise Unreachable("The site's answer holds no list of favorites.")
+            results = [self._result(info["id"], info) for info in data["list"] if isinstance(info, dict) and info.get("id")]
+            try:
+                total = int(data.get("total") or 0)
+            except (TypeError, ValueError):
+                total = len(results)
+            folders = [(str(each["FID"]), str(each.get("name") or "").strip()) for each in data.get("folder_list") or []
+                       if isinstance(each, dict) and each.get("FID")]
+            return results, total, folders
+        except JmError:
+            raise
+        except Exception as error:
+            raise translate(error) from error
 
     def open_comic(self, number):
         """Start reading number without downloading it: its details now, its pages as they are asked for
@@ -399,7 +447,7 @@ class Source:
         try:
             client = self.client()
             reply = client.req_api(client.API_FAVORITE, require_success=False, params={"page": 1, "folder_id": "0"})
-            if reply.http_code in (200, 401) and str(reply.json().get("code")) == "401":
+            if self._refused(reply):
                 return False
             if reply.is_success and isinstance(reply.res_data, dict) and "list" in reply.res_data:
                 return True

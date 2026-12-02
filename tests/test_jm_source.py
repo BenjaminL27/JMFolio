@@ -153,6 +153,43 @@ class JmSourceTests(unittest.TestCase):
             self.assertIsNone(source.user)
             self.assertEqual(source.session_data(), {})
 
+    def test_favorites_are_the_accounts_comics_its_folders_and_their_number(self):
+        with patch.object(jmcomic.JmModuleConfig, "FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN", False):
+            source = jm_source.Source()
+            with self.assertRaises(jm_source.LoggedOut):
+                source.favorites()
+            source.restore_session(dict(username="reader", cookies={"AVS": "test-session"}, user_id="1"))
+            client = source.client()
+            source.client = lambda: client
+            with patch.object(client, "req_api") as request:
+                reply = request.return_value
+                reply.http_code, reply.is_success = 200, True
+                reply.json.return_value = {"code": 200}
+                reply.res_data = {"list": [{"id": "363859", "author": "A", "name": " Title ", "category": {"id": "1", "title": "doujin"},
+                                            "latest_ep": None}, {"name": "no number"}],
+                                  "folder_list": [{"0": "123", "FID": "123", "1": "456", "UID": "456", "2": "Later", "name": "Later"}],
+                                  "total": "87", "count": 20}
+                self.assertEqual(source.favorites(), (
+                    [{"number": "363859", "title": "Title", "author": "A", "category": "doujin", "updated": ""}], 87, [("123", "Later")]))
+                source.favorites(3, "updated", 123)
+                self.assertEqual([(call.args, call.kwargs) for call in request.call_args_list], [
+                    ((client.API_FAVORITE,), {"require_success": False, "params": {"page": 1, "folder_id": "0", "o": "mr"}}),
+                    ((client.API_FAVORITE,), {"require_success": False, "params": {"page": 3, "folder_id": "123", "o": "mp"}})])
+                # An account without favorites: the site may leave the total out.
+                reply.res_data = {"list": [], "total": None}
+                self.assertEqual(source.favorites(), ([], 0, []))
+                reply.res_data = {"message": "something else"}
+                with self.assertRaises(jm_source.Unreachable):
+                    source.favorites()
+                # A login that has expired is told apart from a site that cannot be reached.
+                reply.http_code, reply.is_success = 401, False
+                reply.json.return_value = {"code": 401}
+                with self.assertRaises(jm_source.LoggedOut):
+                    source.favorites()
+                request.side_effect = ConnectionError("offline")
+                with self.assertRaises(jm_source.Unreachable):
+                    source.favorites()
+
     def test_errors_become_kinds_jmfolio_can_explain(self):
         context = {}
         cases = ((jm_exception.MissingAlbumPhotoException("gone", context), jm_source.NotFound),
