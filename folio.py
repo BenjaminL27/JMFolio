@@ -106,6 +106,8 @@ root.minsize(820,520)
 # The side with the buttons and the details of what is selected, and the cover shown there.
 SIDE_WIDTH=360
 SIDE_COVER=(320,340)
+# The text in the side's panels wraps at this width: the side less its padding and the place of its scroll bar.
+PANEL_WRAP=SIDE_WIDTH-40
 # The last library is remembered next to the program, so deleting the program folder
 # and the library leaves nothing behind. None means this copy saves no pointer.
 POINTER = pointer_file()
@@ -6069,16 +6071,16 @@ def show_panel(panel):
     """The buttons of one library comic, of several, or of a JM result, above the details."""
     for each in (single_panel,multi_panel,result_panel):
         if each is not panel:
-            each.pack_forget()
+            each.grid_remove()
         elif not each.winfo_manager():
-            each.pack(fill="x",before=info_frame)
+            each.grid(row=0,column=0,sticky="ew")
 
 def show_info(key,text,cover=None,load_cover=None,note="",links=()):
     """Fill the area below the buttons with a cover, or note in its place, and text.
 
     cover names the picture and load_cover() gives its PhotoImage. links are the tags in text, as
     (start, end, key): each can be clicked. The same content again changes nothing, so a refresh does
-    not scroll the area back; the details of another key start at the top.
+    not scroll the side back; the side of another key starts at the top, at its buttons.
     """
     signature=(key,text,cover,note,tuple(links),tuple(tag_filter))
     if signature==info["shown"]:
@@ -6091,11 +6093,12 @@ def show_info(key,text,cover=None,load_cover=None,note="",links=()):
             note=tr("Cover unavailable")
     top=info_text.yview()[0] if key is not None and key==info["key"] else 0.0
     info_text.configure(state="normal")
-    info_text.delete("1.0","end")
+    # Up to the last newline: a deletion that takes it takes the newline before the mark instead.
+    info_text.delete("details","end-1c")
     if photo is not None:
         info_text.image_create("end",image=photo)
         info_text.insert("end","\n")
-        info_text.tag_add("cover","1.0","2.0")
+        info_text.tag_add("cover","details","end-1c")
     elif note:
         info_text.insert("end",note+"\n","cover")
     position=0
@@ -7196,9 +7199,18 @@ def paste_into_search(event):
 search_box.bind(f"<{MOD}-v>", paste_into_search)
 body=ttk.Frame(root,padding=14); body.pack(fill="both",expand=True)
 side=ttk.Frame(body,width=theme.px(SIDE_WIDTH),padding=8); side.pack(side="right",fill="y"); side.pack_propagate(False)
-# The side shows the buttons of one library comic, of several, or of a JM search result (one of three panels),
-# and below them the cover and the details, which scroll when they do not fit.
-single_panel=ttk.Frame(side)
+# The side is one read-only text that scrolls as a whole when it does not fit: at its top the buttons of one library
+# comic, of several, or of a JM search result (one of three panels, in a frame put into the text), below them the
+# cover and the details. The details can be selected and copied. details and result_details keep the same words for
+# whoever reads them back.
+info_frame=ttk.Frame(side); info_frame.pack(fill="both",expand=True)
+info={"shown":None,"key":None,"photo":None,"menu":None}
+info_text=tk.Text(info_frame,wrap="word",width=1,height=1,relief="flat",borderwidth=0,highlightthickness=0,padx=0,pady=0,
+                  font="TkDefaultFont",background=style.lookup("TFrame","background"),takefocus=False,state="disabled")
+# Over the buttons the pointer is a window's, not the text's.
+panels=ttk.Frame(info_text,padding=(0,0,0,10),cursor="left_ptr" if WINDOWING=="x11" else "arrow")
+panels.columnconfigure(0,weight=1)
+single_panel=ttk.Frame(panels)
 selection_buttons=[]
 for action,func in [("Read",read),("Edit details…",edit),("Verify and update details",verify_selected),("Manage files…",manage_files),("Move to Recently Deleted",delete_entry)]:
     button=ttk.Button(single_panel,text=tr(action),command=func)
@@ -7217,14 +7229,14 @@ review_button=ttk.Button(single_panel,command=review_ocr)
 # For a comic without a readable ZIP: Download to library and Import ZIP…; while it downloads, its progress.
 download_box=ttk.Frame(single_panel)
 download_text=tk.StringVar()
-download_label=WrapLabel(download_box,SIDE_WIDTH-20,textvariable=download_text,justify="left")
+download_label=WrapLabel(download_box,PANEL_WRAP,textvariable=download_text,justify="left")
 download_label.pack(anchor="w",pady=(0,2))
 download_actions=ttk.Frame(download_box); download_actions.pack(fill="x")
 download_choices=[ttk.Button(download_actions) for _ in range(5)]
-single_panel.pack(fill="x")
-multi_panel=ttk.Frame(side)
+single_panel.grid(row=0,column=0,sticky="ew")
+multi_panel=ttk.Frame(panels)
 multi_text=tk.StringVar()
-WrapLabel(multi_panel,SIDE_WIDTH-20,textvariable=multi_text,justify="left").pack(anchor="w",pady=(0,8))
+WrapLabel(multi_panel,PANEL_WRAP,textvariable=multi_text,justify="left").pack(anchor="w",pady=(0,8))
 # Each batch action takes the selection of the moment it is clicked.
 multi_download=ttk.Button(multi_panel,command=lambda:download_selected())
 multi_download.pack(fill="x",pady=2)
@@ -7236,17 +7248,18 @@ multi_export=ttk.Button(multi_panel,text=tr("Export selected to Excel…"),comma
 multi_export.pack(fill="x",pady=2)
 multi_trash=ttk.Button(multi_panel,text=tr("Move selected to Recently Deleted"),command=lambda:delete_entries(selected_keys()))
 multi_trash.pack(fill="x",pady=2)
-result_panel=ttk.Frame(side)
+result_panel=ttk.Frame(panels)
 result_actions=ttk.Frame(result_panel); result_actions.pack(fill="x")
 result_choices=[ttk.Button(result_actions) for _ in range(8)]
 result_state=tk.StringVar(); result_details=tk.StringVar()
-WrapLabel(result_panel,SIDE_WIDTH-20,textvariable=result_state,justify="left").pack(anchor="w",pady=(6,0))
-# Read-only text: it can be selected and copied, and the wheel scrolls it. details and result_details keep
-# the same words for whoever reads them back.
-info_frame=ttk.Frame(side); info_frame.pack(fill="both",expand=True,pady=(10,0))
-info={"shown":None,"key":None,"photo":None,"menu":None}
-info_text=tk.Text(info_frame,wrap="word",width=1,height=1,relief="flat",borderwidth=0,highlightthickness=0,padx=0,pady=0,
-                  font="TkDefaultFont",background=style.lookup("TFrame","background"),takefocus=False,state="disabled")
+WrapLabel(result_panel,PANEL_WRAP,textvariable=result_state,justify="left").pack(anchor="w",pady=(6,0))
+# The panels stay at the top of the text, as wide as it; show_info replaces what follows the mark details.
+info_text.configure(state="normal")
+info_text.window_create("1.0",window=panels)
+info_text.insert("end","\n")
+info_text.mark_set("details","end-1c"); info_text.mark_gravity("details","left")
+info_text.configure(state="disabled")
+info_text.bind("<Configure>",lambda event:panels.columnconfigure(0,minsize=event.width),add="+")
 info_text.tag_configure("cover",justify="center",spacing3=8)
 # A tag in the details filters the library by it when clicked; the ones the filter has are underlined.
 info_text.tag_configure("tag",foreground=theme.color("accent"))
@@ -7281,7 +7294,7 @@ info_bar.grid(row=0,column=1,sticky="ns",padx=(2,0)); info_bar.grid_remove()
 info_frame.columnconfigure(0,weight=1); info_frame.columnconfigure(1,minsize=info_bar.winfo_reqwidth()+2)
 info_frame.rowconfigure(0,weight=1)
 def select_info(_=None):
-    info_text.tag_add("sel","1.0","end-1c")
+    info_text.tag_add("sel","details","end-1c")
     return "break"
 info_menu=tk.Menu(info_text,tearoff=False)
 info_menu.add_command(label=tr("Copy"),command=lambda:info_text.event_generate("<<Copy>>"))
@@ -7298,7 +7311,7 @@ for key_event in (f"<{MOD}-a>",f"<{MOD}-A>"):
     info_text.bind(key_event,select_info)
 for button_event in ("<Button-3>",)+(("<Button-2>","<Control-Button-1>") if WINDOWING=="aqua" else ()):
     info_text.bind(button_event,info_context)
-# The wheel scrolls the details from anywhere in the side panel.
+# The wheel scrolls the side from anywhere on it, over its buttons too.
 root.bind_class("InfoWheel","<MouseWheel>",lambda event:info_text.event_generate("<MouseWheel>",delta=event.delta))
 if tk.TkVersion>=9:
     root.bind_class("InfoWheel","<TouchpadScroll>",lambda event:info_text.event_generate("<TouchpadScroll>",delta=event.delta))
@@ -7311,6 +7324,7 @@ def wheel_scrolls_info(widget):
         if child not in (info_text,info_bar):
             wheel_scrolls_info(child)
 wheel_scrolls_info(side)
+wheel_scrolls_info(panels)
 # Above the list in JM mode.
 result_bar=ttk.Frame(body)
 result_text=tk.StringVar()
