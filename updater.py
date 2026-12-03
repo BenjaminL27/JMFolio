@@ -32,7 +32,7 @@ from i18n import tr
 MANIFEST_URL = f"{RELEASES_URL}/latest/download/update.json"
 # The maintainers' release key: an Ed25519 public key, base64. Until it is set, JMFolio cannot verify
 # updates, and Check for updates only opens the releases page. tools/make_update_key.py makes a pair.
-PUBLIC_KEY = ""
+PUBLIC_KEY = "SmdeKn6//XcQy3bBUqnHmhj49rXZwNNiQEV7jaSgQms="
 FORMAT = 1
 UPDATE_DIR = ".update"
 PENDING = "pending.json"
