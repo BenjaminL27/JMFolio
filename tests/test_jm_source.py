@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import hashlib
 import http.server
 import os
@@ -27,6 +28,10 @@ def timed_out(message="no answer"):
 def refused(message="refused"):
     from curl_cffi.requests.exceptions import ConnectionError as Refused
     return jm_exception.RequestRetryAllFailException(message, {"retry_errors": [{"error": Refused("refused", 7)}]})
+
+
+# The servers of a session in the tests of page lists that come empty.
+SERVERS = ("first.invalid", "second.invalid", "third.invalid")
 
 
 class Client:
@@ -114,7 +119,9 @@ def source_with(client, threads=1):
     """A session whose client is the stand-in. One image thread keeps the order of pages fixed."""
     jmcomic.JmModuleConfig.disable_jm_log()
     source = jm_source.Source(image_threads=threads)
-    source.client = lambda retry_from=None: client
+    source.client = lambda: client
+    # The stand-in is one server.
+    source._elsewhere = lambda client: ()
     return source
 
 
@@ -152,6 +159,43 @@ class JmSourceTests(unittest.TestCase):
             source.logout()
             self.assertIsNone(source.user)
             self.assertEqual(source.session_data(), {})
+
+    def test_favorites_are_the_accounts_comics_its_folders_and_their_number(self):
+        with patch.object(jmcomic.JmModuleConfig, "FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN", False):
+            source = jm_source.Source()
+            with self.assertRaises(jm_source.LoggedOut):
+                source.favorites()
+            source.restore_session(dict(username="reader", cookies={"AVS": "test-session"}, user_id="1"))
+            client = source.client()
+            source.client = lambda: client
+            with patch.object(client, "req_api") as request:
+                reply = request.return_value
+                reply.http_code, reply.is_success = 200, True
+                reply.json.return_value = {"code": 200}
+                reply.res_data = {"list": [{"id": "363859", "author": "A", "name": " Title ", "category": {"id": "1", "title": "doujin"},
+                                            "latest_ep": None}, {"name": "no number"}],
+                                  "folder_list": [{"0": "123", "FID": "123", "1": "456", "UID": "456", "2": "Later", "name": "Later"}],
+                                  "total": "87", "count": 20}
+                self.assertEqual(source.favorites(), (
+                    [{"number": "363859", "title": "Title", "author": "A", "category": "doujin", "updated": ""}], 87, [("123", "Later")]))
+                source.favorites(3, "updated", 123)
+                self.assertEqual([(call.args, call.kwargs) for call in request.call_args_list], [
+                    ((client.API_FAVORITE,), {"require_success": False, "params": {"page": 1, "folder_id": "0", "o": "mr"}}),
+                    ((client.API_FAVORITE,), {"require_success": False, "params": {"page": 3, "folder_id": "123", "o": "mp"}})])
+                # An account without favorites: the site may leave the total out.
+                reply.res_data = {"list": [], "total": None}
+                self.assertEqual(source.favorites(), ([], 0, []))
+                reply.res_data = {"message": "something else"}
+                with self.assertRaises(jm_source.Unreachable):
+                    source.favorites()
+                # A login that has expired is told apart from a site that cannot be reached.
+                reply.http_code, reply.is_success = 401, False
+                reply.json.return_value = {"code": 401}
+                with self.assertRaises(jm_source.LoggedOut):
+                    source.favorites()
+                request.side_effect = ConnectionError("offline")
+                with self.assertRaises(jm_source.Unreachable):
+                    source.favorites()
 
     def test_errors_become_kinds_jmfolio_can_explain(self):
         context = {}
@@ -283,56 +327,82 @@ class ReadingTests(unittest.TestCase):
         reading = source_with(Client([4])).open_comic("123")
         self.assertEqual((reading.chapters, reading.pages(0)), (1, 4))
 
-    def test_empty_page_list_retries_the_chapter_with_the_same_login(self):
+    @contextmanager
+    def session(self, pages):
+        """A real session with three servers and a login, and a comic of three chapters. pages(photo_id,
+        server, asked) is the page list a server answers with; asked counts, from 1, the times that server
+        was asked for that chapter. Gives the session, its shared client, the (photo_id, server) of every
+        request in order, and the stand-in for the pauses."""
         config = jmcomic.JmModuleConfig
         with patch.object(config, "FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN", False), \
-                patch.object(config, "FLAG_API_CLIENT_REQUIRE_COOKIES", False):
+                patch.object(config, "FLAG_API_CLIENT_REQUIRE_COOKIES", False), \
+                patch.object(jm_source.time, "sleep") as nap:
             source = jm_source.Source()
             shared = source.client()
-            domains = ["first.invalid", "second.invalid", "third.invalid"]
-            shared.set_domain_list(domains)
+            shared.set_domain_list(list(SERVERS))
             shared["cookies"] = {"AVS": "test-session"}
-            album = Client([2, 2]).get_album_detail("123")
+            album = Client([2, 2, 2]).get_album_detail("123")
             calls = []
 
             def chapter(client, photo_id, fetch_album):
                 self.assertFalse(fetch_album)
-                domain = client.get_domain_list()[0]
-                calls.append((photo_id, domain))
+                server = client.get_domain_list()[0]
+                calls.append((photo_id, server))
                 self.assertEqual(client.get_meta_data("cookies"), {"AVS": "test-session"})
                 photo = album.create_photo_detail(int(photo_id) - 9000)
                 photo.from_album = None
-                photo.page_arr = [] if photo_id == "9001" and client is shared else ["1.webp", "2.webp"]
+                photo.page_arr = pages(photo_id, server, calls.count((photo_id, server)))
                 photo.data_original_domain = "images.invalid"
                 return photo
 
             with patch.object(shared, "get_album_detail", return_value=album), \
                     patch.object(type(shared), "get_photo_detail", autospec=True, side_effect=chapter):
-                reading = source.open_comic("123")
-                self.assertEqual((reading.pages(0), reading.pages(1), reading.pages(1)), (2, 2, 2))
-                with tempfile.TemporaryDirectory() as folder, \
-                        patch.object(type(shared), "download_by_image_detail", Client([2, 2]).download_by_image_detail):
-                    self.assertEqual(reading.fetch(1, 1, folder).read_bytes(), b"page 2-2")
-                # jmcomic still has the empty chapter in this album. Another open tries the next server.
-                self.assertEqual(source.open_comic("123").pages(1), 2)
-            self.assertEqual(calls, [("9000", domains[0]), ("9001", domains[0]), ("9001", domains[1]), ("9001", domains[2])])
-            self.assertIs(source.client(), shared)
-            self.assertEqual(shared.get_domain_list(), ["first.invalid", "second.invalid", "third.invalid"])
+                yield source, shared, calls, nap
 
-    def test_an_empty_first_chapter_is_retried_once_and_can_be_read_later(self):
-        client = Client([0, 2], listed=9)
-        source = source_with(client)
-        album = client.get_album_detail("123")
-        photo = album.create_photo_detail(0)
-        photo.page_arr, photo.data_original_domain = [], "images.invalid"
-        with patch.object(client, "get_photo_detail", create=True, return_value=photo) as retry:
+    def test_an_empty_page_list_is_asked_for_again_from_the_same_server(self):
+        # As JMComic was seen to answer: nothing the first time a server is asked for a chapter, the list the next time.
+        with self.session(lambda photo_id, server, asked: [] if asked == 1 else ["1.webp", "2.webp"]) as (source, shared, calls, nap):
             reading = source.open_comic("123")
-            self.assertEqual(reading.pages(0), 0)
-            retry.assert_called_once_with("9000", fetch_album=False)
-            self.assertEqual(reading.pages(1), 2)
-            photo.page_arr = ["1.webp"]
-            self.assertEqual(reading.pages(0), 1)
-            self.assertEqual(retry.call_count, 2)
+            self.assertEqual((reading.pages(0), reading.pages(0)), (2, 2))
+            self.assertEqual(calls, [("9000", SERVERS[0]), ("9000", SERVERS[0])])
+            self.assertEqual([call.args for call in nap.call_args_list], [(0.5,)])
+            self.assertIs(source.client(), shared)
+
+    def test_the_other_servers_are_asked_when_the_first_keeps_giving_nothing(self):
+        answers = lambda photo_id, server, asked: ["1.webp", "2.webp"] if photo_id != "9001" or server == SERVERS[2] else []
+        with self.session(answers) as (source, shared, calls, nap):
+            reading = source.open_comic("123")
+            self.assertEqual((reading.pages(0), reading.pages(1), reading.pages(1)), (2, 2, 2))
+            # The first server three times, with a pause before each time again; then each of the others once.
+            self.assertEqual(calls, [("9000", SERVERS[0])] + [("9001", SERVERS[0])] * 3 + [("9001", SERVERS[1]), ("9001", SERVERS[2])])
+            self.assertEqual([call.args for call in nap.call_args_list], [(0.5,), (1.0,)])
+            # The server that had the list is asked for what follows, the pages too.
+            self.assertEqual(reading.pages(2), 2)
+            self.assertEqual(calls[-1], ("9002", SERVERS[2]))
+            with tempfile.TemporaryDirectory() as folder, \
+                    patch.object(type(shared), "download_by_image_detail", Client([2, 2, 2]).download_by_image_detail):
+                self.assertEqual(reading.fetch(1, 1, folder).read_bytes(), b"page 2-2")
+            # Opened again in this run, that server is the first of the others to be asked. The album of the
+            # test still holds the chapter with its empty list, so jmcomic's own check asks nothing this time.
+            del calls[:]
+            self.assertEqual(source.open_comic("123").pages(1), 2)
+            self.assertEqual(calls, [("9001", SERVERS[0])] * 2 + [("9001", SERVERS[2])])
+            # The shared client is as it was, for searches and downloads.
+            self.assertIs(source.client(), shared)
+            self.assertEqual(shared.get_domain_list(), list(SERVERS))
+
+    def test_a_page_list_that_stays_empty_is_an_error_and_is_asked_for_anew_later(self):
+        there = []
+        with self.session(lambda photo_id, server, asked: list(there) if photo_id == "9001" else ["1.webp"]) as (source, shared, calls, nap):
+            reading = source.open_comic("123")
+            with self.assertRaises(jm_source.NoPages) as raised:
+                reading.pages(1)
+            self.assertEqual(raised.exception.step, "chapter")
+            self.assertEqual(calls, [("9001", SERVERS[0])] * 3 + [("9001", SERVERS[1]), ("9001", SERVERS[2])])
+            # The chapters around it are read, and it is not taken to have no pages.
+            self.assertEqual((reading.pages(0), reading.pages(2)), (1, 1))
+            there[:] = ["1.webp", "2.webp", "3.webp"]
+            self.assertEqual(reading.pages(1), 3)
 
     def test_what_fails_says_why(self):
         with self.assertRaises(jm_source.NotFound):
@@ -469,6 +539,36 @@ class DownloadTests(unittest.TestCase):
                 photo.page_arr = ["last.webp", "first.webp", "middle.webp"]
         details, pages = self.download(Reordered([3]), threads=12)
         self.assertEqual([page.name for page in pages], details["manifest"][0][1])
+
+    def test_an_empty_page_list_is_asked_for_again_before_a_download_gives_up(self):
+        class Late(Client):
+            """Has no page list for a chapter the first time it is asked, as JMComic was seen to."""
+
+            def check_photo(self, photo):
+                super().check_photo(photo)
+                photo.page_arr = []
+
+            def get_photo_detail(self, photo_id, fetch_album=True):
+                photo = self.get_album_detail("123").create_photo_detail(int(photo_id) - 9000)
+                Client.check_photo(self, photo)
+                return photo
+
+        with patch.object(jm_source.time, "sleep") as nap:
+            details, pages = self.download(Late([2, 1]))
+        self.assertEqual([(page.parent.name, page.name) for page in pages], [("1", "00001.webp"), ("1", "00002.webp"), ("2", "00001.webp")])
+        self.assertEqual([len(names) for _, names in details["manifest"]], [2, 1])
+        # Each of the two chapters was asked for once more, after the first pause.
+        self.assertEqual([call.args for call in nap.call_args_list], [(0.5,), (0.5,)])
+
+        class Never(Late):
+            def get_photo_detail(self, photo_id, fetch_album=True):
+                photo = super().get_photo_detail(photo_id, fetch_album)
+                photo.page_arr = []
+                return photo
+
+        with patch.object(jm_source.time, "sleep"), self.assertRaises(jm_source.NoPages) as raised:
+            self.download(Never([2, 1]))
+        self.assertEqual(raised.exception.step, "chapter")
 
     def test_a_page_the_site_does_not_send_ends_the_download(self):
         client = Client([5], fail={(1, 3): timed_out()})
