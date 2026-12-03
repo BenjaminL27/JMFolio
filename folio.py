@@ -4950,6 +4950,16 @@ def open_reader(volume):
     ttk.Button(tools_bar,style="Reader.TButton",text=tr("Fit to window"),command=lambda:set_zoom(1.0)).pack(side="left",padx=8)
     screen_button=ttk.Button(tools_bar,style="Reader.TButton",text=tr("Full screen"),command=toggle_fullscreen)
     screen_button.pack(side="right")
+    def comments_title():
+        title=comic_title(volume.key)
+        if not title and volume.online:
+            title=volume.reading.details.get("title","")
+            title=clean_title(title) or title
+        return title
+    comments_button=ttk.Button(tools_bar,style="Reader.TButton",text=tr("Comments"),
+                               command=lambda:show_comments(volume.key[2:],comments_title()))
+    comments_button.pack(side="right",padx=(8,0))
+    hint(comments_button)
     if isinstance(volume, CloudVolume):
         def keep_cloud_volume():
             if volume.fingerprint not in availability["hashes"].get(volume.key,set()):
@@ -6176,13 +6186,14 @@ def update_result_actions(number):
     elif cloud.books.get(key,{}).get("editions"):
         choices=[(tr("Show in library"),lambda:go_to_library(key)),(tr("Save to this device"),lambda:receive_cloud(key,cloud.books[key]))]
     choices.append((tr("Read online"),lambda:read_online(number)))
+    choices.append((tr("Comments"),lambda:show_comments(number,comic_title(key))))
     offer(result_actions,result_choices,choices)
     for button,(text,_) in zip(result_choices,choices):
         if text==tr("Upload to cloud") and not cloud.writable:
             button.configure(state="disabled")
             continue
         button.configure(state="disabled" if text not in (tr("Show in library"),tr("Cancel this download"),tr("Test connection…"),
-                                                           tr("Read"),tr("Read online"))
+                                                           tr("Read"),tr("Read online"),tr("Comments"))
                          and (switch_pending or tasks.stopping) else "normal")
     result_state.set(task_text(key))
 
@@ -6206,8 +6217,9 @@ def show_result_detail(number):
                             (field_name("Updated"),found.get("updated") or item.get("updated",""))):
             if value:
                 lines.append(f"{label}\n{value}")
-        # Rounded figures, as the site gives them.
-        popularity=[tr(text,count=found[field]) for text,field in (("Likes {count}","likes"),("Views {count}","views")) if found.get(field)]
+        # Rounded figures, as the site gives them, and the number of comments.
+        popularity=[tr(text,count=found[field]) for text,field in (("Likes {count}","likes"),("Views {count}","views"),
+                                                                   ("Comments {count}","comments")) if found.get(field)]
         if popularity:
             lines.append(" · ".join(popularity))
     result_details.set("\n\n".join(lines))
@@ -7127,6 +7139,7 @@ def button_help(text):
         tr("Import ZIP…"): tr("Choose this comic's ZIP on this computer; it is copied into the library."),
         tr("Read online"): tr("Read this comic from JMComic now, without downloading it. Nothing is added to the library."),
         tr("Read"): tr("Open the reader on this comic."),
+        tr("Comments"): tr("Read what people say about this comic on JMComic. JMFolio only shows the comments; it does not post any."),
         tr("Show in library"): tr("Go to this comic in your library."),
         tr("Cancel this download"): tr("Stop this download. The pages it has fetched are removed."),
         tr("Cancel this check"): tr("Stop checking this comic's details."),
@@ -7479,6 +7492,9 @@ read_button=selection_buttons[0]
 online_button=ttk.Button(single_panel,text=tr("Read online"),command=lambda:read_online(current()[2:]) if current() else None)
 online_button.pack(fill="x",pady=2)
 selection_buttons.append(online_button)
+comments_button=ttk.Button(single_panel,text=tr("Comments"),command=lambda:show_comments(current()[2:],comic_title(current())) if current() else None)
+comments_button.pack(fill="x",pady=2)
+selection_buttons.append(comments_button)
 upload_button=ttk.Button(single_panel,text=tr("Upload to cloud"),command=lambda:upload_selected(selected_keys()))
 upload_button.pack(fill="x",pady=2)
 hint(upload_button,why=lambda:tr("Connect with cloud write access to upload.") if not cloud.writable else selection_reason())

@@ -870,6 +870,10 @@ ZH = {
         "退出登录。只有登录才能看到的作品会重新隐藏，保存在这个书库里的登录也会删除。",
     "Your JMComic account: its level and coins, the daily check-in, its page on the website, and logging out.":
         "你的 JM 账号：等级、金币、每日签到、网站上的个人资料，以及退出登录。",
+    "Comments": "查看评论",
+    "Comments {count}": "评论 {count}",
+    "Read what people say about this comic on JMComic. JMFolio only shows the comments; it does not post any.":
+        "看看 JM 上大家对这部作品的评论。JMFolio 只显示评论，不会发评论。",
     "Comments · {key} {title}": "评论 · {key} {title}",
     "Read the comments from JMComic again, from the newest.": "向 JM 重新读取评论，从最新的开始。",
     "Reading comments from JMComic…": "正在从 JM 读取评论…",

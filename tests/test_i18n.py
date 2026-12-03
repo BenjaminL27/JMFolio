@@ -12,7 +12,7 @@ SOURCES = ("folio.py", "dialogs.py", "continuous_reader.py", "library_store.py",
 # Texts the code passes to tr() through a variable.
 DYNAMIC = ("Read", "Edit details…", "Verify and update details", "Manage files…", "Move to Recently Deleted",
            "JM number", "Title", "Author", "Status", "Date added", "Date updated", "Last read",
-           "Partial", "All shown", "Full", "Newest", "Most liked", "Most viewed", "Most pictures", "Likes {count}", "Views {count}",
+           "Partial", "All shown", "Full", "Newest", "Most liked", "Most viewed", "Most pictures", "Likes {count}", "Views {count}", "Comments {count}",
            "Follow system", "Light", "Dark", "List", "Cards", "Large icons",
            "Today's ranking", "This week's ranking", "This month's ranking", "Newest uploads",
            "The comics viewed most on JMComic today.", "The comics viewed most on JMComic this week.",
