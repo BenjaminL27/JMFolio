@@ -24,8 +24,8 @@ class Screen:
     """Stands in for a window on a desktop of two screens: the first is 1000 by 800, and another of the same
     size is to its left, where coordinates are negative. A window at x, y of width by height, shown or not."""
 
-    def __init__(self, x=0, y=0, width=0, height=0, shown=True):
-        self.place, self.shown = (x, y, width, height), shown
+    def __init__(self, x=0, y=0, width=0, height=0, shown=True, inner=(0, 0)):
+        self.place, self.shown, self.inner = (x, y, width, height), shown, inner
 
     def winfo_viewable(self):
         return self.shown
@@ -38,6 +38,13 @@ class Screen:
 
     def winfo_y(self):
         return self.place[1]
+
+    def winfo_rootx(self):
+        # Where the contents start, inside the system's frame.
+        return self.place[0] + self.inner[0]
+
+    def winfo_rooty(self):
+        return self.place[1] + self.inner[1]
 
     def winfo_width(self):
         return self.place[2]
@@ -62,27 +69,28 @@ class PlaceTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_a_window_opens_in_the_middle_of_the_window_it_belongs_to(self):
-        self.assertEqual(dialogs.middle_of(Screen(), 400, 200, Screen(100, 50, 800, 600)), (300, 250))
+    def test_a_window_opens_in_the_middle_of_the_screen_its_main_window_is_on(self):
+        # Wherever the main window is on the screen.
+        for near in (Screen(100, 50, 800, 600), Screen(0, 0, 300, 200), Screen(650, 500, 300, 250)):
+            with self.subTest(near=near.place):
+                self.assertEqual(dialogs.screen_middle(Screen(), 400, 200, near), (300, 300))
 
     def test_also_on_a_screen_to_the_left_of_the_first(self):
-        self.assertEqual(dialogs.middle_of(Screen(), 400, 200, Screen(-900, 100, 800, 600)), (-700, 300))
+        self.assertEqual(dialogs.screen_middle(Screen(), 400, 200, Screen(-900, 100, 800, 600)), (-700, 300))
 
-    def test_a_window_larger_than_the_one_it_belongs_to_stays_on_the_screen(self):
-        self.assertEqual(dialogs.middle_of(Screen(), 700, 760, Screen(600, 300, 400, 300)), (300, 40))
-        self.assertEqual(dialogs.middle_of(Screen(), 700, 760, Screen(-1000, 0, 300, 300)), (-1000, 0))
+    def test_the_frame_around_the_contents_is_counted_as_it_is_around_the_main_window(self):
+        framed = Screen(100, 50, 800, 600, inner=(8, 31))
+        self.assertEqual(dialogs.screen_middle(Screen(), 400, 200, framed), (292, 280))
+
+    def test_a_window_larger_than_the_screen_starts_at_its_corner(self):
+        self.assertEqual(dialogs.screen_middle(Screen(), 1200, 900, Screen(100, 50, 800, 600)), (0, 0))
+        self.assertEqual(dialogs.screen_middle(Screen(), 1200, 900, Screen(-900, 100, 800, 600)), (-1000, 0))
 
     def test_without_a_window_on_screen_it_is_the_middle_of_the_first_screen(self):
-        for over in (None, Screen(100, 50, 800, 600, shown=False)):
-            with self.subTest(over=over):
-                self.assertEqual(dialogs.middle_of(Screen(), 400, 200, over), (300, 200))
+        for near in (None, Screen(-900, 100, 800, 600, shown=False)):
+            with self.subTest(near=near):
+                self.assertEqual(dialogs.screen_middle(Screen(), 400, 200, near), (300, 300))
 
-    def test_a_place_is_moved_onto_the_screen_most_of_the_window_is_on(self):
-        self.assertEqual(dialogs.on_screen(Screen(), 900, 700, 300, 200), (700, 600))
-        self.assertEqual(dialogs.on_screen(Screen(), -1100, -30, 300, 200), (-1000, 0))
-        # Across the edge between the two screens: it goes where its middle is.
-        self.assertEqual(dialogs.on_screen(Screen(), -100, 100, 300, 200), (0, 100))
-        self.assertEqual(dialogs.on_screen(Screen(), -200, 100, 300, 200), (-300, 100))
 
 
 class WrapTests(unittest.TestCase):

@@ -54,6 +54,8 @@ from openpyxl.xml.constants import DRAWING_NS, IMAGE_NS, REL_NS, SHEET_DRAWING_N
 from openpyxl.xml.functions import fromstring
 
 root = tk.Tk(className=LINUX_WINDOW_CLASS if sys.platform.startswith("linux") else "Tk")
+# Every window, the system's message boxes and file dialogs among them, opens in the middle of the screen.
+dialogs.center_system_dialogs(root)
 # Until a library is open, the interface follows the system language and the system's light or dark colors.
 set_language(system_language())
 WINDOWING = root.tk.call("tk", "windowingsystem")
@@ -3528,17 +3530,12 @@ class TaskList:
             self.detail.tag_configure(role,foreground=theme.color(role),font=self.result_font)
 
     def build(self):
-        # At the lower right of the main window, where it covers the list least: it opens by itself when a
-        # task starts, and the middle is where the comic being looked at is.
-        root.update_idletasks()
+        # In the middle of the screen, as every window of JMFolio (see dialogs.Window).
         window=self.window=dialogs.Window(root)
         window.title(tr("Task list"))
         window.minsize(theme.px(600),theme.px(340))
         window.transient(root)
-        width,height=theme.px(760),theme.px(470)
-        x=root.winfo_rootx()+max(0,root.winfo_width()-width-30)
-        y=root.winfo_rooty()+max(0,root.winfo_height()-height-60)
-        window.geometry("%dx%d+%d+%d" % (width,height,*dialogs.on_screen(root,x,y,width,height)))
+        window.geometry(f"{theme.px(760)}x{theme.px(470)}")
         window.protocol("WM_DELETE_WINDOW",self.close)
         # Packed from the bottom first, so a short window shrinks the list and keeps the buttons.
         actions=ttk.Frame(window,padding=(12,0,12,12)); actions.pack(side="bottom",fill="x")
@@ -5475,13 +5472,11 @@ class TagPanel:
             self.window.lift()
             self.window.focus_set()
             return
-        window=self.window=tk.Toplevel(root)
+        # In the middle of the screen, as every window of JMFolio (see dialogs.Window).
+        window=self.window=dialogs.Window(root)
         window.title(tr("Tags"))
         window.transient(root)
-        # Below the button, kept on the screen the button is on, with room for the window's frame.
-        width,height=theme.px(320),theme.px(440)
-        x,y=dialogs.on_screen(root,tags_button.winfo_rootx(),tags_button.winfo_rooty()+tags_button.winfo_height()+6,width+20,height+60)
-        window.geometry(f"{width}x{height}+{x}+{y}")
+        window.geometry(f"{theme.px(320)}x{theme.px(440)}")
         window.minsize(theme.px(260),theme.px(280))
         frame=ttk.Frame(window,padding=12); frame.pack(fill="both",expand=True)
         WrapLabel(frame,290,text=tr("Click a tag to show only the comics that have it. With several tags chosen, a comic must have them all."),
@@ -6563,14 +6558,15 @@ class AccountWindow:
             self.reset(JM)
         if not self.open():
             self.build()
-        self.window.deiconify()
-        self.window.lift()
-        self.window.focus_set()
         if self.profile is None and "profile" not in self.busy:
             self.read("profile")
         if self.calendar is None and "calendar" not in self.busy:
             self.read("calendar")
         self.fill()
+        # Shown with all it holds: it is placed in the middle of the screen at its whole size.
+        self.window.deiconify()
+        self.window.lift()
+        self.window.focus_set()
 
     def session_changed(self):
         """A login, a logout or an expired login: without an account the window closes."""
@@ -6678,19 +6674,20 @@ class AccountWindow:
         self.fill_calendar()
 
     def fill_calendar(self):
-        """This month on the site, a week to a row from Monday: what the site says of each day, and today boxed."""
+        """This month on the site, a week to a row from Monday: what the site says of each day, and today boxed.
+        The month is drawn while the site is asked too, and the rewards always take three lines, so that the
+        window keeps its size, and its place in the middle of the screen, when the answer comes."""
         for cell in self.days.winfo_children():
             cell.destroy()
-        calendar=self.calendar
+        calendar,problem=self.calendar,self.problem["calendar"]
         if calendar is None:
-            self.event.set(tr("Reading from JMComic…") if "calendar" in self.busy else self.problem["calendar"])
-            self.rewards.set("")
-            return
-        self.event.set(calendar["event"] or tr("This month's check-in"))
+            self.event.set(tr("Reading from JMComic…") if "calendar" in self.busy else problem or tr("This month's check-in"))
+        else:
+            self.event.set(problem or calendar["event"] or tr("This month's check-in"))
         today=jm_source.site_day()
         first=today.replace(day=1)
         length=((first.replace(day=28)+datetime.timedelta(days=4)).replace(day=1)-first).days
-        entries={entry["day"]:entry for week in calendar["weeks"] for entry in week}
+        entries={entry["day"]:entry for week in calendar["weeks"] for entry in week} if calendar else {}
         background=theme.color("frame")
         for column,name in enumerate((tr("Mon"),tr("Tue"),tr("Wed"),tr("Thu"),tr("Fri"),tr("Sat"),tr("Sun"))):
             tk.Label(self.days,text=name,width=4,fg=theme.color("muted"),bg=background).grid(row=0,column=column,padx=1)
@@ -6704,10 +6701,12 @@ class AccountWindow:
             tk.Label(self.days,text=f"{day}\n{mark}",width=4,height=2,justify="center",fg=color,
                      bg=theme.color("window") if today_cell else background,relief="solid" if today_cell else "flat",
                      bd=1 if today_cell else 0,font=self.bold if today_cell else "TkDefaultFont").grid(row=row+1,column=column,padx=1,pady=1)
-        parts=[tr("Progress: {progress}",progress=calendar["progress"])] if calendar["progress"] else []
-        parts+=[tr("{days} days in a row: {coins} coins and {exp} experience",days=days,coins=coins,exp=exp)
-                for days,(coins,exp) in sorted(calendar["rewards"].items())]
-        self.rewards.set("\n".join(part for part in (" · ".join(parts),self.problem["calendar"]) if part))
+        lines=["","",""]
+        if calendar and calendar["progress"]:
+            lines[0]=tr("Progress: {progress}",progress=calendar["progress"])
+        for line,(days,(coins,exp)) in enumerate(sorted(calendar["rewards"].items())[:2] if calendar else (),1):
+            lines[line]=tr("{days} days in a row: {coins} coins and {exp} experience",days=days,coins=coins,exp=exp)
+        self.rewards.set("\n".join(lines))
 
     def refresh(self):
         for part in self.PARTS:
