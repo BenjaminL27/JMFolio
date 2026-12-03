@@ -145,35 +145,130 @@ def screen_at(widget, x, y):
     return left, top, left + widget.winfo_vrootwidth(), top + widget.winfo_vrootheight()
 
 
-def on_screen(widget, x, y, width, height):
-    """x, y moved as little as it takes for a window of width by height there to be on one screen, the one
-    most of it would be on."""
-    left, top, right, bottom = screen_at(widget, x + width // 2, y + height // 2)
-    return max(left, min(x, right - width)), max(top, min(y, bottom - height))
-
-
-def middle_of(window, width, height, over=None):
-    """Where the frame of window goes for a window of width by height to be in the middle of over's window,
-    as (x, y) on the screen. Without over, or while it is not on screen, it is the middle of the first
-    screen, a little above. The place is kept on the screen."""
-    if over is not None and over.winfo_viewable():
-        over = over.winfo_toplevel()
-        x = over.winfo_x() + (over.winfo_width() - width) // 2
-        y = over.winfo_y() + (over.winfo_height() - height) // 2
+def screen_middle(window, width, height, near=None):
+    """Where the frame of window goes for a window whose contents are width by height to be in the middle of
+    the screen: of the screen near's window is on, or of the first screen while near is not on screen. The
+    room the system's frame takes around the contents is taken to be what it is around near's window. A
+    window larger than the screen starts at the screen's top left corner."""
+    border = title = 0
+    if near is not None and near.winfo_viewable():
+        near = near.winfo_toplevel()
+        point = (near.winfo_x() + near.winfo_width() // 2, near.winfo_y() + near.winfo_height() // 2)
+        border, title = max(0, near.winfo_rootx() - near.winfo_x()), max(0, near.winfo_rooty() - near.winfo_y())
     else:
-        x = (window.winfo_screenwidth() - width) // 2
-        y = (window.winfo_screenheight() - height) // 3
-    return on_screen(window, x, y, width, height)
+        point = (window.winfo_screenwidth() // 2, window.winfo_screenheight() // 2)
+    left, top, right, bottom = screen_at(window, *point)
+    outer_width, outer_height = width + 2 * border, height + title + border
+    return max(left, left + (right - left - outer_width) // 2), max(top, top + (bottom - top - outer_height) // 2)
+
+
+# The main window, by which center_system_dialogs finds the screen for the system's dialogs.
+_system_dialogs = {"root": None}
+
+
+def center_system_dialogs(root):
+    """On Windows the system draws the message boxes and the file dialogs, and puts a file dialog at the corner of
+    the main window. Here each of tkinter's message boxes and file dialogs is made to open in the middle of the
+    screen root, the main window, is on, as JMFolio's own windows do (see Window): while one is open, a hook of
+    this thread sees the dialog's window when the system is about to show it, with the size it has taken then,
+    and moves it there first. Elsewhere this does nothing."""
+    _system_dialogs["root"] = root
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user, kernel = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+        result = ctypes.c_ssize_t
+        procedure_type = ctypes.WINFUNCTYPE(result, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+        class Message(ctypes.Structure):
+            # CWPRETSTRUCT: a message the window's own procedure has just handled.
+            _fields_ = [("result", result), ("lparam", wintypes.LPARAM), ("wparam", wintypes.WPARAM),
+                        ("message", wintypes.UINT), ("hwnd", wintypes.HWND)]
+
+        user.SetWindowsHookExW.restype = wintypes.HHOOK
+        user.SetWindowsHookExW.argtypes = [ctypes.c_int, procedure_type, wintypes.HINSTANCE, wintypes.DWORD]
+        user.CallNextHookEx.restype = result
+        user.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        user.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+        user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user.GetAncestor.restype = wintypes.HWND
+        user.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                      wintypes.UINT]
+        kernel.GetCurrentThreadId.restype = wintypes.DWORD
+    except (AttributeError, OSError):
+        return
+
+    def centered(function):
+        def call(*arguments, **options):
+            # The screen is found before the dialog opens: while it is open, Tk is busy with it.
+            main = _system_dialogs["root"]
+            try:
+                if main.winfo_viewable():
+                    point = (main.winfo_x() + main.winfo_width() // 2, main.winfo_y() + main.winfo_height() // 2)
+                else:
+                    point = (main.winfo_screenwidth() // 2, main.winfo_screenheight() // 2)
+                left, top, right, bottom = screen_at(main, *point)
+            except (AttributeError, tk.TclError):
+                return function(*arguments, **options)
+            moved = set()
+
+            def watch(code, wparam, lparam):
+                try:
+                    message = ctypes.cast(lparam, ctypes.POINTER(Message)).contents
+                    # WM_SHOWWINDOW, with wParam 1 when the window is about to be shown.
+                    if code == 0 and message.message == 0x0018 and message.wparam and message.hwnd not in moved:
+                        hwnd = message.hwnd
+                        name = ctypes.create_unicode_buffer(16)
+                        user.GetClassNameW(hwnd, name, 16)
+                        # A dialog's own window, not one inside it: GA_ROOT, 2, gives back the window itself.
+                        if name.value == "#32770" and user.GetAncestor(hwnd, 2) == hwnd:
+                            moved.add(hwnd)
+                            box = wintypes.RECT()
+                            user.GetWindowRect(hwnd, ctypes.byref(box))
+                            width, height = box.right - box.left, box.bottom - box.top
+                            # SWP_NOSIZE, SWP_NOZORDER and SWP_NOACTIVATE: only the place changes.
+                            user.SetWindowPos(hwnd, None, max(left, left + (right - left - width) // 2),
+                                              max(top, top + (bottom - top - height) // 2), 0, 0, 0x0001 | 0x0004 | 0x0010)
+                except Exception:
+                    # A dialog that is not moved still opens.
+                    pass
+                return user.CallNextHookEx(None, code, wparam, lparam)
+
+            procedure = procedure_type(watch)
+            # 12 is WH_CALLWNDPROCRET, for this thread alone: Tk shows its dialogs on the thread that asks for them.
+            hook = user.SetWindowsHookExW(12, procedure, None, kernel.GetCurrentThreadId())
+            try:
+                return function(*arguments, **options)
+            finally:
+                if hook:
+                    user.UnhookWindowsHookEx(hook)
+
+        call.centered = function
+        return call
+
+    for module, names in ((messagebox, ("showinfo", "showwarning", "showerror", "askquestion", "askokcancel", "askyesno",
+                                        "askyesnocancel", "askretrycancel")),
+                          (filedialog, ("askopenfilename", "askopenfilenames", "asksaveasfilename", "askdirectory",
+                                        "askopenfile", "askopenfiles", "asksaveasfile"))):
+        for name in names:
+            current = getattr(module, name, None)
+            if callable(current) and not hasattr(current, "centered"):
+                setattr(module, name, centered(current))
 
 
 class Window(tk.Toplevel):
-    """A window of JMFolio's own beside the main one. Unless its code gives it a place, it opens in the middle
-    of the window it belongs to, which is the main window as a rule, and not where the system puts a new
-    window: in the corner of the screen."""
+    """A window of JMFolio's own. Unless its code gives it a place, it opens in the middle of the screen the
+    main window is on, and not where the system puts a new window: in the corner of the screen. Every window
+    JMFolio opens is one, a new one too, so that all of them open there."""
 
     def __init__(self, master=None, *arguments, **options):
         super().__init__(master, *arguments, **options)
         self.asked_size = None
+        self.placed = False
         # Tk shows a new window when the program next has nothing to do, after everything else that waits for
         # that moment. This does, so the window has its place before it is seen.
         self.after_idle(self.settle)
@@ -187,15 +282,22 @@ class Window(tk.Toplevel):
 
     geometry = wm_geometry
 
+    def wm_deiconify(self):
+        # Shown before the program had its moment to place it: it is placed first.
+        self.settle()
+        return super().wm_deiconify()
+
+    deiconify = wm_deiconify
+
     def settle(self):
-        """Go to the middle of the master's window, unless the window was given a place, is hidden, or is on
-        screen already."""
+        """Go to the middle of the screen, once, unless the window's code gave it a place."""
         try:
-            if self.wm_positionfrom() or self.winfo_ismapped() or self.wm_state() != "normal" or self.wm_overrideredirect():
+            if self.placed or self.wm_positionfrom() or self.wm_overrideredirect():
                 return
+            self.placed = True
             self.update_idletasks()
             width, height = self.asked_size or (self.winfo_reqwidth(), self.winfo_reqheight())
-            super().wm_geometry("+%d+%d" % middle_of(self, width, height, self.master))
+            super().wm_geometry("+%d+%d" % screen_middle(self, width, height, self.master))
         except tk.TclError:
             # Closed meanwhile.
             pass
@@ -499,8 +601,7 @@ def choose_first_library(parent, default=None):
     dialog.bind("<Return>", use)
     dialog.bind("<Escape>", lambda _: dialog.destroy())
     dialog.update_idletasks()
-    dialog.geometry(f"+{(dialog.winfo_screenwidth() - dialog.winfo_reqwidth()) // 2}"
-                    f"+{(dialog.winfo_screenheight() - dialog.winfo_reqheight()) // 3}")
+    dialog.geometry("+%d+%d" % screen_middle(dialog, dialog.winfo_reqwidth(), dialog.winfo_reqheight()))
     # It is the first thing JMFolio shows: in front of whatever else is on the screen, and with the keyboard.
     dialog.lift()
     try:
@@ -519,9 +620,9 @@ def choose_first_library(parent, default=None):
     return result[0] if result else None
 
 
-def ask_text(parent, title, prompt, initial=""):
+def ask_text(parent, title, prompt, initial="", secret=False):
     """The entered text, or None when the dialog is canceled."""
-    return _ask(parent, title, prompt, initial, lambda text: text)
+    return _ask(parent, title, prompt, initial, lambda text: text, secret)
 
 
 def ask_number(parent, title, prompt, minimum, maximum, initial=None):
@@ -537,7 +638,7 @@ def ask_number(parent, title, prompt, minimum, maximum, initial=None):
     return _ask(parent, title, prompt, "" if initial is None else str(initial), convert)
 
 
-def _ask(parent, title, prompt, initial, convert):
+def _ask(parent, title, prompt, initial, convert, secret=False):
     dialog = tk.Toplevel(parent)
     dialog.withdraw()
     dialog.title(title)
@@ -547,7 +648,8 @@ def _ask(parent, title, prompt, initial, convert):
     frame = ttk.Frame(dialog, padding=14)
     frame.pack(fill="both", expand=True)
     WrapLabel(frame, 440, text=prompt, justify="left").pack(anchor="w")
-    entry = ttk.Entry(frame, width=42)
+    # A secret, such as a passphrase, shows as dots.
+    entry = ttk.Entry(frame, width=42, show="•" if secret else "")
     entry.insert(0, initial)
     entry.select_range(0, "end")
     entry.pack(fill="x", pady=(8, 12))
@@ -576,7 +678,7 @@ def _ask(parent, title, prompt, initial, convert):
     dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
     # In the middle of the parent's window, or of the screen when the parent is hidden.
     dialog.update_idletasks()
-    dialog.geometry("+%d+%d" % middle_of(dialog, dialog.winfo_reqwidth(), dialog.winfo_reqheight(), parent))
+    dialog.geometry("+%d+%d" % screen_middle(dialog, dialog.winfo_reqwidth(), dialog.winfo_reqheight(), parent))
     dialog.deiconify()
     try:
         dialog.wait_visibility()

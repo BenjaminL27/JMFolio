@@ -10,7 +10,7 @@ import types
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import jm_source
 # The exceptions of the jmcomic this jm_source was loaded with; other tests load components of their own.
@@ -196,6 +196,132 @@ class JmSourceTests(unittest.TestCase):
                 request.side_effect = ConnectionError("offline")
                 with self.assertRaises(jm_source.Unreachable):
                     source.favorites()
+
+    @contextmanager
+    def account_requests(self, user_id="7"):
+        """A session restored with a login, and the stand-in for the requests of its shared client."""
+        with patch.object(jmcomic.JmModuleConfig, "FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN", False):
+            source = jm_source.Source()
+            source.restore_session(dict(username="reader", cookies={"AVS": "test-session"}, user_id=user_id))
+            client = source.client()
+            source.client = lambda: client
+            with patch.object(client, "req_api") as request:
+                yield source, client, request
+
+    @staticmethod
+    def reply(data, code=200):
+        """An answer of the site: decoded data under JSON code, with the HTTP status that goes with it."""
+        answer = MagicMock()
+        answer.http_code = 401 if code == 401 else 200
+        answer.is_success = code == 200
+        answer.json.return_value = {"code": code}
+        answer.res_data = data
+        return answer
+
+    def test_the_account_is_read_with_the_login_alone_and_a_new_session_cookie_is_kept(self):
+        with self.assertRaises(jm_source.LoggedOut):
+            jm_source.Source().account()
+        with self.account_requests() as (source, client, request):
+            request.return_value = self.reply({"uid": "7", "username": "reader", "coin": "1,234", "level_name": "Beginner",
+                                               "level": 2, "nextLevelExp": 500, "exp": "320", "expPercent": 64.5,
+                                               "album_favorites": 87, "album_favorites_max": 400, "s": "renewed"})
+            found = source.account()
+            self.assertEqual(found, {"username": "reader", "level": 2, "level_name": "Beginner", "exp": 320, "next_exp": 500,
+                                     "exp_percent": 64.5, "coins": 1234, "favorites": 87, "favorites_max": 400})
+            self.assertIs(source.profile, found)
+            # No account name and no password: the login of the session is all the site needs.
+            self.assertEqual((request.call_args.args, request.call_args.kwargs), (("/login",), {"get": False, "require_success": False}))
+            self.assertEqual(source.session_data()["cookies"], {"AVS": "renewed"})
+            self.assertEqual(client.get_meta_data("cookies"), {"AVS": "renewed"})
+            request.return_value = self.reply({"username": "reader"})
+            self.assertEqual(source.account()["coins"], None)
+            request.return_value = self.reply({"message": "something else"})
+            with self.assertRaises(jm_source.Unreachable):
+                source.account()
+            request.return_value = self.reply(None, code=401)
+            with self.assertRaises(jm_source.LoggedOut):
+                source.account()
+            request.side_effect = ConnectionError("offline")
+            with self.assertRaises(jm_source.Unreachable):
+                source.account()
+            source.logout()
+            self.assertIsNone(source.profile)
+
+    def test_the_answer_to_a_login_describes_the_account(self):
+        # A client without a session asks the site for one when it is made; the test asks the site nothing.
+        config = jmcomic.JmModuleConfig
+        with patch.object(config, "FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN", False), patch.object(config, "FLAG_API_CLIENT_REQUIRE_COOKIES", False):
+            source = jm_source.Source()
+            client = source.client()
+            source.client = lambda: client
+            with patch.object(client, "login", return_value=self.reply({"username": "reader", "coin": 5, "level": 1})):
+                source.login("reader", "secret")
+            self.assertEqual((source.profile["username"], source.profile["coins"], source.profile["level"]), ("reader", 5, 1))
+
+    def test_the_check_in_calendar_and_the_check_in(self):
+        calendar = {"daily_id": 72, "event_name": " September check-in ", "currentProgress": "14.3%", "three_days_coin": "150",
+                    "three_days_exp": "150", "seven_days_coin": "350", "seven_days_exp": "350",
+                    "record": [[{"date": "01", "signed": False, "bonus": False}, {"date": "02", "signed": True, "bonus": False}],
+                               [{"date": "03", "signed": None, "bonus": True}, {"date": "", "signed": None}], []]}
+        with self.account_requests() as (source, client, request):
+            request.return_value = self.reply(calendar)
+            self.assertEqual(source.calendar(), {
+                "id": "72", "event": "September check-in", "progress": "14.3%", "rewards": {3: (150, 150), 7: (350, 350)},
+                "weeks": [[{"day": 1, "signed": False, "bonus": False}, {"day": 2, "signed": True, "bonus": False}],
+                          [{"day": 3, "signed": None, "bonus": True}]]})
+            self.assertEqual((request.call_args.args, request.call_args.kwargs),
+                             ((client.API_DAILY,), {"require_success": False, "params": {"user_id": "7"}}))
+            # The check-in names the calendar; without its id, the calendar is read first.
+            request.return_value = self.reply({"msg": "Jcoin:10 EXP:10"})
+            self.assertEqual(source.check_in("72"), {"state": "done", "coins": 10, "exp": 10, "message": "Jcoin:10 EXP:10"})
+            self.assertEqual((request.call_args.args, request.call_args.kwargs),
+                             ((client.API_DAILY_CHK,), {"get": False, "require_success": False, "data": {"user_id": "7", "daily_id": "72"}}))
+            request.return_value = None
+            request.side_effect = [self.reply(calendar), self.reply({"msg": "今天已经签到过了"})]
+            self.assertEqual(source.check_in()["state"], "already")
+            self.assertEqual([call.args[0] for call in request.call_args_list[-2:]], [client.API_DAILY, client.API_DAILY_CHK])
+            request.side_effect = None
+            request.return_value = self.reply({"msg": "The event is over"})
+            with self.assertRaises(jm_source.CheckInFailed) as raised:
+                source.check_in("72")
+            self.assertEqual(str(raised.exception), "The event is over")
+            request.return_value = self.reply(None, code=401)
+            for call in (source.calendar, lambda: source.check_in("72")):
+                with self.assertRaises(jm_source.LoggedOut):
+                    call()
+        # A login saved without the account's number has to be made again.
+        with self.account_requests(user_id="") as (source, client, request):
+            with self.assertRaises(jm_source.LoggedOut):
+                source.calendar()
+            request.assert_not_called()
+
+    def test_the_site_day_is_the_day_in_china(self):
+        from datetime import datetime, timezone
+        self.assertEqual(str(jm_source.site_day(datetime(2026, 12, 2, 15, 59, tzinfo=timezone.utc))), "2026-12-02")
+        self.assertEqual(str(jm_source.site_day(datetime(2026, 12, 2, 16, 0, tzinfo=timezone.utc))), "2026-12-03")
+
+    def test_the_accounts_page_is_found_through_the_permanent_address_once(self):
+        self.addCleanup(jm_source._website.update, address="")
+        jm_source._website["address"] = ""
+        source = jm_source.Source()
+        with self.assertRaises(jm_source.LoggedOut):
+            source.website()
+        source.user = "读者 one"
+        with patch.object(jmcomic.JmModuleConfig, "get_html_url", return_value="https://18comic.invalid/some/where") as found:
+            self.assertEqual(source.website(), "https://18comic.invalid/user/%E8%AF%BB%E8%80%85%20one")
+            self.assertEqual(source.website(), "https://18comic.invalid/user/%E8%AF%BB%E8%80%85%20one")
+        found.assert_called_once()
+        # The request has the time limit of every other one.
+        postman = found.call_args.args[0]
+        self.assertIsNone(postman.get_meta_data("timeout"))
+        self.assertIn("curl_options", postman.get_meta_data())
+        jm_source._website["address"] = ""
+        for answer in (ConnectionError("offline"), "nowhere"):
+            with self.subTest(answer=answer), patch.object(jmcomic.JmModuleConfig, "get_html_url", side_effect=[answer]
+                                                           if isinstance(answer, Exception) else None, return_value=answer):
+                with self.assertRaises(jm_source.Unreachable):
+                    source.website()
+        self.assertTrue(jm_source.permanent_website().startswith("https://"))
 
     def test_errors_become_kinds_jmfolio_can_explain(self):
         context = {}

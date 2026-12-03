@@ -4,7 +4,7 @@ from threading import Thread
 import hashlib
 import sqlite3
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
+from tkinter import ttk, filedialog, messagebox
 
 import dialogs
 from i18n import tr
@@ -67,8 +67,8 @@ class Cloud:
             except Exception:
                 pass
         if prompt:
-            return simpledialog.askstring(tr("Connection passphrase"), tr("Unlock the R2 connection file."),
-                                          show="*", parent=self.window or self.root)
+            return dialogs.ask_text(self.window or self.root, tr("Connection passphrase"), tr("Unlock the R2 connection file."),
+                                    secret=True)
         return None
 
     def labels(self):
@@ -273,9 +273,9 @@ class Cloud:
             if password is None:
                 return
             values = unpack(raw, password)
-            password = simpledialog.askstring(tr("Export connection…"),
-                         tr("Anyone with this file can use its R2 permissions. Set a passphrase, or leave it empty."),
-                         show="*", parent=self.window)
+            password = dialogs.ask_text(self.window, tr("Export connection…"),
+                                        tr("Anyone with this file can use its R2 permissions. Set a passphrase, or leave it empty."),
+                                        secret=True)
             if password is None:
                 return
             dest = filedialog.asksaveasfilename(parent=self.window, defaultextension=EXT,

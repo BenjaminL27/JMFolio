@@ -8,11 +8,12 @@ error kinds below into messages.
 Writes go only to the folder each download is given. jmcomic's logging is turned off, and it follows
 the system proxy settings.
 """
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 # Imported here, not when first used: each copy of this module, the built-in one or a component's,
 # stays with the jmcomic it was loaded with.
@@ -28,7 +29,7 @@ except ImportError as error:
 else:
     MISSING = ""
 
-INTERFACE = 4
+INTERFACE = 5
 # A request gives up when the site does not connect within this many seconds, or sends nothing for as long.
 NO_RESPONSE_LIMIT = 10
 # Tries of one request, the first one included.
@@ -47,6 +48,11 @@ FAVORITE_ORDERS = ("added", "updated")
 # first time a run asks a server for a chapter, and that server has the list the next time. So the same server
 # is asked again after each of these pauses, in seconds, before the other servers are asked, each once.
 EMPTY_LIST_PAUSES = (0.5, 1.0)
+# The site's day, for its daily check-in: by the time of the site, taken to be UTC+8 (China and Taiwan), which
+# is not the computer's own day everywhere.
+SITE_TIME = timezone(timedelta(hours=8))
+# What the site says when the account has been checked in today, in its two ways of writing Chinese.
+ALREADY_CHECKED_IN = ("今天已經簽到過了", "今天已经签到过了", "已完成打卡", "已經簽到", "已经签到")
 
 
 class JmError(Exception):
@@ -73,6 +79,10 @@ class LoginFailed(JmError):
 
 class LoggedOut(JmError):
     """The site does not take the session for a logged-in account: no login was made, or it has expired."""
+
+
+class CheckInFailed(JmError):
+    """The site would not check the account in. The message is the site's own words."""
 
 
 class NoPages(JmError):
@@ -171,6 +181,76 @@ def day_of(stamp):
         return datetime.fromtimestamp(seconds).strftime("%Y-%m-%d") if seconds > 0 else ""
     except (TypeError, ValueError, OverflowError, OSError):
         return ""
+
+
+def number(value):
+    """An integer from what the site gives, a number or digits in a string, or None for anything else."""
+    try:
+        return int(str(value).strip().replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def describe_account(data):
+    """The details of the account that is logged in, as the site gives them at login, as plain values. A
+    number the site leaves out is None."""
+    try:
+        percent = float(str(data.get("expPercent")).strip().rstrip("%"))
+    except (TypeError, ValueError):
+        percent = None
+    return {"username": str(data.get("username") or "").strip(), "level": number(data.get("level")),
+            "level_name": str(data.get("level_name") or "").strip(), "exp": number(data.get("exp")),
+            "next_exp": number(data.get("nextLevelExp")), "exp_percent": percent, "coins": number(data.get("coin")),
+            "favorites": number(data.get("album_favorites")), "favorites_max": number(data.get("album_favorites_max"))}
+
+
+def site_day(now=None):
+    """Today on the site, which its daily check-in counts by, as a date."""
+    return (now or datetime.now(timezone.utc)).astimezone(SITE_TIME).date()
+
+
+def describe_calendar(data):
+    """This month's check-in as the site gives it, as plain values: its id, which the check-in names, the
+    event's name, the progress toward the rewards as the site writes it, the rewards as {days: (coins, exp)}
+    for 3 and 7 days in a row, and the days by week as [[{"day", "signed", "bonus"}]], where signed is True
+    for a day checked in, False for one missed and None for one to come, as the site gives them."""
+    weeks = []
+    for week in data.get("record") or []:
+        days = []
+        for entry in week if isinstance(week, list) else []:
+            day = number(entry.get("date")) if isinstance(entry, dict) else None
+            if day is not None and 1 <= day <= 31:
+                signed = entry.get("signed")
+                days.append({"day": day, "signed": signed if signed is None else bool(signed), "bonus": bool(entry.get("bonus"))})
+        if days:
+            weeks.append(days)
+    rewards = {}
+    for days, name in ((3, "three"), (7, "seven")):
+        coins, exp = number(data.get(f"{name}_days_coin")), number(data.get(f"{name}_days_exp"))
+        if coins is not None or exp is not None:
+            rewards[days] = (coins or 0, exp or 0)
+    return {"id": str(data.get("daily_id") or ""), "event": str(data.get("event_name") or "").strip(),
+            "progress": str(data.get("currentProgress") or "").strip(), "rewards": rewards, "weeks": weeks}
+
+
+def check_in_result(message):
+    """What the site's answer to a check-in says: ("done", coins, exp) when the account was checked in now,
+    with the rewards it names, ("already", 0, 0) when it had been today, None for anything else."""
+    if any(words in message for words in ALREADY_CHECKED_IN):
+        return "already", 0, 0
+    coins, exp = re.search(r"Jcoin\s*[:：]\s*(\d+)", message, re.I), re.search(r"EXP\s*[:：]\s*(\d+)", message, re.I)
+    if coins or exp or "成功" in message:
+        return "done", int(coins.group(1)) if coins else 0, int(exp.group(1)) if exp else 0
+    return None
+
+
+# The website's address in use, found once in a run through the site's permanent address (see Source.website).
+_website = {"address": ""}
+
+
+def permanent_website():
+    """The site's permanent address, which leads a browser to the website's current one; "" without jmcomic."""
+    return getattr(getattr(jmcomic, "JmModuleConfig", None), "JM_REDIRECT_URL", "") if jmcomic is not None else ""
 
 
 def describe(album):
@@ -290,6 +370,8 @@ class Source:
     def __init__(self, image_threads=4):
         self.image_threads = image_threads
         self.user = None
+        # The account's details as describe_account gives them, from the login or from account(); None until then.
+        self.profile = None
         self._auth = {}
         self._lock = threading.Lock()
         self._option = None
@@ -408,7 +490,111 @@ class Source:
     @staticmethod
     def _refused(reply):
         """Whether the site answered an account request by saying that nobody is logged in."""
-        return reply.http_code in (200, 401) and str(reply.json().get("code")) == "401"
+        if reply.http_code == 401:
+            return True
+        try:
+            return reply.http_code == 200 and str(reply.json().get("code")) == "401"
+        except Exception:
+            return False
+
+    def _account_client(self):
+        """The session's client and the account's number, for a request about the account that is logged in."""
+        if not self.user:
+            raise LoggedOut("no account is logged in")
+        client = self.client()
+        user_id = str(self._auth.get("user_id") or getattr(client, "_user_id", "") or "")
+        if not user_id:
+            # A login saved without the account's number cannot be checked in: a new login gives it.
+            raise LoggedOut("this login has no account number")
+        return client, user_id
+
+    def account(self):
+        """The details of the account that is logged in, read anew, as describe_account gives them. The site
+        gives them for the session's login alone, at the address of the login, without the password. A new
+        session cookie that comes with them is taken into the session (see session_data). Raises LoggedOut
+        when nobody is logged in or the site does not take the session's login."""
+        try:
+            client, _ = self._account_client()
+            reply = client.req_api("/login", get=False, require_success=False)
+            if self._refused(reply):
+                raise LoggedOut("the site does not accept this session's login")
+            data = reply.res_data
+            if not isinstance(data, dict) or not data.get("username"):
+                raise Unreachable("The site's answer holds no account.")
+            renewed = str(data.get("s") or "")
+            cookies = dict(client.get_meta_data("cookies") or {})
+            if renewed and cookies.get("AVS") != renewed:
+                cookies["AVS"] = renewed
+                client["cookies"] = cookies
+                with self._lock:
+                    self._auth = {**self._auth, "cookies": cookies}
+            self.profile = describe_account(data)
+            return self.profile
+        except JmError:
+            raise
+        except Exception as error:
+            raise translate(error) from error
+
+    def calendar(self):
+        """This month's check-in of the account that is logged in, as describe_calendar gives it. Raises
+        LoggedOut as account() does."""
+        try:
+            client, user_id = self._account_client()
+            reply = client.req_api(client.API_DAILY, require_success=False, params={"user_id": user_id})
+            if self._refused(reply):
+                raise LoggedOut("the site does not accept this session's login")
+            data = reply.res_data
+            if not isinstance(data, dict) or not data.get("daily_id"):
+                raise Unreachable("The site's answer holds no check-in.")
+            return describe_calendar(data)
+        except JmError:
+            raise
+        except Exception as error:
+            raise translate(error) from error
+
+    def check_in(self, calendar_id=None):
+        """Check the account that is logged in in for today, on the check-in calendar_id names, or on this
+        month's. Returns {"state", "coins", "exp", "message"}: state is "done" when it was checked in now,
+        with the rewards the site names, and "already" when it had been today; message is the site's words.
+        Raises CheckInFailed with the site's words when it says something else, and LoggedOut as account() does."""
+        try:
+            client, user_id = self._account_client()
+            calendar_id = calendar_id or self.calendar()["id"]
+            reply = client.req_api(client.API_DAILY_CHK, get=False, require_success=False,
+                                   data={"user_id": user_id, "daily_id": calendar_id})
+            if self._refused(reply):
+                raise LoggedOut("the site does not accept this session's login")
+            data = reply.res_data
+            message = str(data.get("msg") or "").strip() if isinstance(data, dict) else ""
+            found = check_in_result(message)
+            if found is None and isinstance(data, dict) and data.get("status") == "ok":
+                found = ("done", 0, 0)
+            if found is None:
+                raise CheckInFailed(message or str(data))
+            state, coins, exp = found
+            return {"state": state, "coins": coins, "exp": exp, "message": message}
+        except JmError:
+            raise
+        except Exception as error:
+            raise translate(error) from error
+
+    def website(self):
+        """The address of the logged-in account's own page on JMComic's website. The website moves between
+        addresses, so its address in use is asked of the site's permanent address, once in a run. Raises
+        Unreachable when it cannot be found; permanent_website() leads a browser there all the same."""
+        if not self.user:
+            raise LoggedOut("no account is logged in")
+        try:
+            if not _website["address"]:
+                found = jmcomic.JmModuleConfig.get_html_url(jmcomic.JmModuleConfig.new_postman(**request_limits()))
+                if not urlsplit(str(found)).hostname:
+                    raise Unreachable(f"The site's permanent address led to {found!r}.")
+                _website["address"] = f"{urlsplit(found).scheme or 'https'}://{urlsplit(found).netloc}"
+            return f"{_website['address']}/user/{quote(self.user, safe='')}"
+        except JmError:
+            raise
+        except Exception as error:
+            raise translate(error) from error
 
     def favorites(self, page=1, order="added", folder="0"):
         """A page of the favorites of the account that is logged in: the comics as search() gives them, the
@@ -460,7 +646,7 @@ class Source:
     def login(self, username, password):
         client = self.client()
         try:
-            client.login(username, password)
+            reply = client.login(username, password)
         except jm_exception.RequestRetryAllFailException as error:
             raise Unreachable(str(error)) from error
         except jm_exception.JmcomicException as error:
@@ -471,6 +657,11 @@ class Source:
         self.user = username
         self._auth = dict(username=username, cookies=dict(client.get_meta_data("cookies") or {}),
                           user_id=str(getattr(client, "_user_id", "") or ""))
+        # The site describes the account in its answer to the login: no request is needed to show it.
+        try:
+            self.profile = describe_account(reply.res_data)
+        except Exception:
+            self.profile = None
         return username
 
     def session_data(self):
@@ -482,6 +673,7 @@ class Source:
             self._auth = dict(record)
             self.user = record["username"]
             self._option = None
+        self.profile = None
 
     def check_session(self):
         """A read-only account request. Only JM's explicit unauthenticated reply expires a login."""
@@ -511,6 +703,7 @@ class Source:
             self._option = None
             self._auth = {}
         self.user = None
+        self.profile = None
 
     def test_catalog(self):
         """Read the public list that Explore opens first, using this session's shared client."""
