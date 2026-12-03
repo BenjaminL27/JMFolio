@@ -2,6 +2,7 @@ from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter, OrderedDict
+import base64
 import datetime, webbrowser
 import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, traceback, zipfile, zlib
 from app_paths import (FROZEN, LINUX_WINDOW_CLASS, RELEASES_URL, VERSION, default_library, install_linux_launcher,
@@ -34,6 +35,9 @@ from library_files import (SCREENSHOT, TRASH, chapters_of, clear_deleted, comic_
 from listing_ocr import clean_title, comparable, verify_listing_metadata
 import components
 import library_sync
+import r2_library
+import r2_ui
+from r2_verify import verify_cloud
 import menus
 import theme
 import updater
@@ -511,7 +515,7 @@ def say(text,kind="",*,notice=True):
         status_popup=True
 def book(key):
     row=db.execute("SELECT meta FROM books WHERE id=?",(key,)).fetchone()
-    return json.loads(row[0]) if row else {}
+    return {**cloud.books.get(key, {}).get("meta", {}), **(json.loads(row[0]) if row else {})}
 def save(key,meta):
     # A new comic records when it was added; an existing one counts as updated only when its details change.
     now=timestamp()
@@ -995,9 +999,53 @@ def apply_listing(key, screenshot, listing):
     return changes
 
 
-def verify_selected(whole=False):
-    """Verify and update details: bring the selected comics' details up to what JMComic has, or else to their screenshots."""
-    keys = [row[0] for row in db.execute("SELECT id FROM books ORDER BY rowid")] if whole else selected_keys()
+def verify_selected(whole=False, *, fresh=False, local_only=False, requested=None):
+    """Check each distinct book once, after obtaining a complete cloud catalog for a whole-library check."""
+    requested = selected_keys() if requested is None else requested
+    if cloud.identifier and (whole or requested) and not fresh and not local_only:
+        if cloud.pending or switch_pending or tasks.library_checks is not None:
+            return
+        target, revision = cloud.identifier, cloud.revision
+        store, previous = cloud.store, dict(cloud.books)
+        def complete(catalog, error):
+            if target != cloud.identifier or switch_pending or tasks.stopping:
+                return
+            if error:
+                cloud.verified = False
+                refresh(announce=False)
+                if messagebox.askyesno(tr("Cloud unverified"), tr("{reason}\n\nCheck only the local library now?",reason=error),parent=root):
+                    verify_selected(whole=whole, local_only=True, requested=requested)
+                return
+            if revision != cloud.revision:
+                say(tr("The library changed. Refresh the cloud catalog again."),"stopped")
+                return
+            cloud.books = catalog
+            if whole:
+                cloud.verified = True
+            cloud.revision += 1
+            cloud.cache()
+            verify_selected(whole=whole, fresh=True, requested=requested)
+        def latest():
+            if whole:
+                return store.catalog(previous)
+            for key in requested:
+                doc,_ = store.record(key)
+                if r2_library.has_book(doc):
+                    previous[key]=doc
+                else:
+                    previous.pop(key,None)
+            return previous
+        if store:
+            cloud.background(latest, complete)
+        else:
+            complete(None,tr("Reconnect to the same cloud library and retry."))
+        return
+    if whole:
+        keys = [row[0] for row in db.execute("SELECT id FROM books ORDER BY rowid")]
+        if not local_only:
+            keys = list(dict.fromkeys((*keys, *cloud.books)))
+    else:
+        keys = [k for k in requested if not local_only or db.execute("SELECT 1 FROM books WHERE id=?",(k,)).fetchone()]
     if not keys or switch_pending or root.grab_current() is not None:
         return
     if whole or len(keys)>1:
@@ -1007,7 +1055,7 @@ def verify_selected(whole=False):
         explanation=tr("JM details and matching ZIPs will be updated. Old ZIPs go to Recently Deleted. Notes and reading progress are kept.")
         if not messagebox.askyesno(title,question+"\n\n"+explanation,parent=root,default="no"):
             return
-    queued = tasks.verify(keys,whole=whole)
+    queued = tasks.verify(keys,whole=whole,local_only=local_only)
     if whole:
         return
     say(tr("Verifying the details of {count} comics · see the task list", count=queued) if queued != 1 else
@@ -1222,7 +1270,7 @@ def ingest(paths, picture=None):
     advance()
 
 def choose(parent=None):
-    paths=filedialog.askopenfilenames(parent=parent or root,filetypes=[(tr("Catalog files"),"*.zip *.xlsx *.png *.jpg *.jpeg *.webp"),(tr("All files"),"*.*")])
+    paths=filedialog.askopenfilenames(parent=parent or root,filetypes=[(tr("Catalog files"),"*.zip *.xlsx *.png *.jpg *.jpeg *.webp *.jmfolio-r2"),(tr("All files"),"*.*")])
     if paths:
         preview.add(paths)
 
@@ -1323,6 +1371,13 @@ class ImportPreview:
 
     def add(self,paths,key=None):
         """List paths and read them. key is the JM number of a comic the ZIPs are meant for."""
+        paths = list(map(Path, paths))
+        for path in paths:
+            if path.suffix.lower() == r2_library.EXT:
+                cloud.import_file(path)
+        paths = [path for path in paths if path.suffix.lower() != r2_library.EXT]
+        if not paths:
+            return
         if self.window is None or not self.window.winfo_exists():
             self.build()
         known={row["path"] for row in self.rows.values()}
@@ -1493,6 +1548,11 @@ class ImportPreview:
         self.batch=self.chosen()
         if not self.batch:
             return
+        self.destination="local"
+        if any(self.rows[i]["path"].suffix.lower()==".zip" for i in self.batch):
+            self.destination=r2_ui.destination(self.window, cloud.writable)
+            if not self.destination:
+                return
         self.batch_replace=self.replace_existing.get()
         self.batch_covers=Counter()
         self.cover_summary.pack_forget()
@@ -1528,6 +1588,21 @@ class ImportPreview:
             self.import_excel(iid,CatalogImport(row["prepared"],self.batch_replace))
             return
         try:
+            if row["path"].suffix.lower()==".zip" and self.destination in ("cloud","both"):
+                path = row["path"]
+                key = row["key"] or canon(path.stem)
+                if not key:
+                    raise ValueError(tr("Confirm JM number"))
+                pages,digest = row["prepared"]
+                if self.destination=="both":
+                    apply_import(path,row["prepared"],confirmed=key)
+                # Take the user back to this row exactly once, including after cancellation or a retry.
+                def settled(error=None):
+                    if row["state"]=="importing":
+                        self.finish_row(iid,"",error=error)
+                entries=[(path,digest,pages,None,path.name)]
+                upload_files(key,entries,public_fields(book(key)),done=settled,failed=settled)
+                return
             note=apply_import(row["path"],row["prepared"],confirmed=row["key"] or None)
         except Exception as error:
             self.finish_row(iid,error=error)
@@ -1591,18 +1666,23 @@ def export(keys=None):
 def write_workbook(target,keys=None):
     # Headers and tag coverage follow the interface language; importing reads either language.
     w=Workbook(); s=w.active; s.title=tr("Catalog"); s.append([field_name(k) for k in HEAD])
-    rows=db.execute("SELECT id,meta,cover FROM books ORDER BY id").fetchall()
+    local = {key: (json.loads(meta), cover) for key, meta, cover in db.execute("SELECT id,meta,cover FROM books")}
+    selected = set(local) | set(cloud.books)
     if keys is not None:
-        wanted=set(keys)
-        rows=[row for row in rows if row[0] in wanted]
-    for n,(key,m,cover) in enumerate(rows,2):
-        data=json.loads(m); data["JM number"]=key
+        selected.intersection_update(keys)
+    for n,key in enumerate(sorted(selected),2):
+        meta, cover = local.get(key, ({}, None))
+        remote = cloud.books.get(key, {})
+        data = {**remote.get("meta",{}), **meta, "JM number":key}
         if "Tag coverage" in data: data["Tag coverage"]=coverage_label(data["Tag coverage"])
         s.append([data.get(k,"") for k in HEAD])
         for cell in s[n]:
             if cell.data_type=='f': cell.data_type='s'
-        if cover and library_file(library,cover).is_file():
-            im=ExcelImage(library_file(library,cover)); factor=min(106/im.width,106/im.height)
+        image = library_file(library,cover) if cover else None
+        if image is None or not image.is_file():
+            image = BytesIO(base64.b64decode(remote["cover"])) if remote.get("cover") else None
+        if image:
+            im=ExcelImage(image); factor=min(106/im.width,106/im.height)
             im.width=round(im.width*factor); im.height=round(im.height*factor)
             s.add_image(im,"D"+str(n)); s.row_dimensions[n].height=84
     s.freeze_panes="A2"; s.auto_filter.ref=s.dimensions
@@ -1639,17 +1719,19 @@ def refresh(*_,announce=True):
     q=query.get().strip().casefold()
     sort_data.clear(); tag_counts.clear()
     total=0
-    for key,m,rowid,added,read_at,cover in db.execute(
+    local_rows = {row[0]: row[1:] for row in db.execute(
             "SELECT b.id,b.meta,b.rowid,b.added,max(e.read_at),b.cover FROM books b "
-            "LEFT JOIN editions e ON b.id=e.id GROUP BY b.id ORDER BY b.id"):
-        data=json.loads(m)
+            "LEFT JOIN editions e ON b.id=e.id GROUP BY b.id ORDER BY b.id")}
+    for key in dict.fromkeys((*local_rows, *cloud.books)):
+        m,rowid,added,read_at,cover = local_rows.get(key, ("{}",0,None,None,None))
+        data = {**cloud.books.get(key, {}).get("meta", {}), **json.loads(m)}
         total+=1
         if q not in (key+" "+" ".join(map(str,data.values()))).casefold(): continue
         tags=split_tags(data.get("Tags")) or {NO_TAGS:""}
         if any(name not in tags for name in tag_filter): continue
         for name,spelling in tags.items():
             tag_counts.setdefault(name,[spelling,0])[1]+=1
-        tree.insert("","end",iid=key,values=(key,data.get("Clean title") or key,data.get("Author",""),row_status(key)))
+        tree.insert("","end",iid=key,values=(key,data.get("Clean title") or key,data.get("Author",""),row_status(key),cloud_location(key)))
         # The cards show the cover and the tags too. "updated" is the comic's own date, not the library's.
         sort_data[key]={"added":added,"updated":comic_day(data),"read":read_at,"rowid":rowid,"cover":cover,
                         "tags":"、".join(spelling for spelling in tags.values() if spelling)}
@@ -1749,6 +1831,13 @@ def detail(*_):
                 with Image.open(path) as im:
                     im.thumbnail((theme.px(SIDE_COVER[0]),theme.px(SIDE_COVER[1])))
                     return ImageTk.PhotoImage(im)
+    if cover is None and cloud.books.get(key, {}).get("cover"):
+        cloud_doc = cloud.books[key]
+        cover = ("r2", cloud.identifier, key, cloud_doc.get("etag"))
+        def load_cover():
+            with Image.open(BytesIO(base64.b64decode(cloud_doc["cover"]))) as image:
+                image.thumbnail(tuple(theme.px(n) for n in SIDE_COVER))
+                return ImageTk.PhotoImage(image.copy())
     listed=m.get("Pages","")
     ep=db.execute("SELECT pages FROM editions WHERE id=? ORDER BY rowid DESC LIMIT 1",(key,)).fetchone()
     if ep and str(listed).isdigit() and int(listed)!=len(json.loads(ep[0])):m["Pages"]=tr("{listed} listed · {archived} in the ZIP",listed=listed,archived=len(json.loads(ep[0])))
@@ -1765,13 +1854,18 @@ def detail(*_):
             links=[(start+first,start+last,name) for first,last,name in tag_spans(m[k])]
         text+=f"{label}\n{m[k]}"
     added,updated,read_at=db.execute("SELECT b.added,b.updated,max(e.read_at) FROM books b LEFT JOIN editions e ON b.id=e.id "
-                                     "WHERE b.id=? GROUP BY b.id",(key,)).fetchone()
+                                     "WHERE b.id=? GROUP BY b.id",(key,)).fetchone() or (None,None,None)
     # The comic's own dates first, as its listing gives them: "Date updated" sorts by these. Then the library's.
     dates=[tr("{field}: {new}",field=field_name(field),new=m[field]) for field in ("Listed","Updated") if m.get(field)]
     if added: dates.append(tr("Added on {date}",date=local_date(added)))
     if updated: dates.append(tr("Details last changed on {date}",date=local_date(updated)))
     if read_at: dates.append(tr("Last read on {date}",date=local_date(read_at)))
-    details.set("\n\n".join(part for part in (text,"\n".join(dates)) if part))
+    versions = cloud.books.get(key, {}).get("editions", {})
+    local_hashes = availability["hashes"].get(key, set())
+    edition_lines = [f"{item['name']} · {tr('Local and cloud') if h in local_hashes else tr('Cloud only')}"
+                     for h, item in versions.items()]
+    edition_lines.extend(f"{edition_label(p,h)} · {tr('Local only')}" for h,p,_,_ in readable_editions(key) if h not in versions)
+    details.set("\n\n".join(part for part in (text,"\n".join(edition_lines),"\n".join(dates)) if part))
     show_info(key,details.get(),cover,load_cover,links=links)
 def local_date(stamp):
     """A stored UTC time as a date in the computer's time zone."""
@@ -1795,6 +1889,8 @@ def edit():
 def delete_entry(event=None):
     key = current()
     if not key or import_running or switch_pending or root.grab_current() is not None:
+        return "break"
+    if not db.execute("SELECT 1 FROM books WHERE id=?", (key,)).fetchone():
         return "break"
     if any(entry == key for entry, _ in readers):
         messagebox.showinfo(tr("Comic is open"), tr("Close its reader window before moving it to Recently Deleted."),
@@ -1834,6 +1930,9 @@ def trash_one(key):
 def delete_entries(keys):
     """Move several comics to Recently Deleted after one confirmation, and report what happened."""
     if not keys or import_running or switch_pending or root.grab_current() is not None:
+        return
+    keys = [k for k in keys if db.execute("SELECT 1 FROM books WHERE id=?", (k,)).fetchone()]
+    if not keys:
         return
     queued = [key for key in keys if tasks.pending(key)]
     if queued:
@@ -2459,9 +2558,12 @@ availability={"changes":None,"keys":{}}
 def readable():
     if availability["changes"]!=db.total_changes:
         found={}
-        for key,stored in db.execute("SELECT id,path FROM editions"):
-            found[key]=found.get(key) or library_file(library,stored).is_file()
-        availability.update(changes=db.total_changes,keys=found)
+        hashes={}
+        for key,digest,stored in db.execute("SELECT id,hash,path FROM editions"):
+            if library_file(library,stored).is_file():
+                found[key]=True
+                hashes.setdefault(key,set()).add(digest)
+        availability.update(changes=db.total_changes,keys=found,hashes=hashes)
     return availability["keys"]
 
 def forget_readable():
@@ -2485,7 +2587,7 @@ class Tasks:
     each kind at a time, for the library that was open when they were queued. The task list, the details
     beside the list and JM results read the same tasks."""
 
-    KINDS=("download","verify")
+    KINDS=("download","verify","cloud")
 
     def __init__(self):
         # id -> task, in the order they were added. A task is a dict: kind, key, title, state (waiting,
@@ -2536,12 +2638,33 @@ class Tasks:
         """Try a failed or canceled task again."""
         if task["state"] not in ("failed","cancelled"):
             return
-        if task["kind"]=="download":
+        if task["kind"]=="cloud":
+            task["state"]="waiting"
+            self.start_next()
+            show_tasks()
+        elif task["kind"]=="download":
             self.paused=""
-            self.download([task["key"]])
+            if task.get("target") and task["target"]!=cloud.identifier:
+                say(tr("Reconnect to the same cloud library and retry."),"failed")
+                return
+            if task.get("local_saved"):
+                saved = next((e for e in library_sync.editions_for(db,library,task["key"])
+                              if e.fingerprint == task["local_saved"] and e.path.is_file()), None)
+                if saved:
+                    if not cloud.writable:
+                        say(tr("Connect with cloud write access to upload."),"failed")
+                        return
+                    entries=[(saved.path,saved.fingerprint,saved.pages,saved.manifest,edition_label(str(saved.path),saved.fingerprint))]
+                    upload_files(task["key"],entries,public_fields(book(task["key"])))
+                    self.remove([task])
+                    return
+            self.download([task["key"]],task.get("destination","local"))
         elif task["kind"]=="verify":
             self.paused=""
-            self.verify([task["key"]])
+            if task.get("target") and task["target"]!=cloud.identifier:
+                say(tr("Reconnect to the same cloud library and retry."),"failed")
+                return
+            self.verify([task["key"]],local_only=task.get("local_only",False))
         elif task["kind"]=="problem" and task["retry"] is not None:
             try:
                 task["retry"]()
@@ -2582,15 +2705,19 @@ class Tasks:
 
     def pending(self,key):
         """Whether a task of key still waits or runs: such a comic cannot be deleted."""
-        return any(task["key"]==key and task["state"] in ("waiting","running") for task in self.rows.values())
+        return any(task["key"]==key and task["state"] in ("waiting","running","cancelling") for task in self.rows.values())
 
     def busy(self):
         return any(task["state"] in ("waiting","running","cancelling") for task in self.rows.values())
 
-    def download(self,keys):
+    def download(self,keys,destination=None):
         """Queue downloads of keys. Comics that can be read already, and those queued or downloading, are skipped.
         Returns how many were queued."""
         if self.stopping:
+            return 0
+        if destination is None:
+            destination = r2_ui.destination(root, cloud.writable)
+        if not destination:
             return 0
         queued=0
         first=None
@@ -2598,6 +2725,7 @@ class Tasks:
             if readable().get(key) or self.state(key) in ("waiting","running"):
                 continue
             task=self.new("download",key)
+            task.update(destination=destination, target=cloud.identifier if destination!="local" else "")
             first=first or task
             queued+=1
         if queued:
@@ -2609,7 +2737,7 @@ class Tasks:
             task_list.show(first)
         return queued
 
-    def verify(self,keys,*,whole=False):
+    def verify(self,keys,*,whole=False,local_only=False):
         """Queue checks of the details of keys; comics whose check waits or runs are skipped. Returns how many
         were queued."""
         if self.stopping:
@@ -2628,6 +2756,8 @@ class Tasks:
                     first=first or self.library_checks[key]
                 continue
             task=self.new("verify",key)
+            task["local_only"]=local_only
+            task["target"]=cloud.identifier
             task["quiet"]=whole or (self.library_checks is not None and key in self.library_checks)
             if task["quiet"]:
                 self.library_checks[key]=task
@@ -2669,7 +2799,7 @@ class Tasks:
 
     def earlier(self,task):
         """Whether the comic has an earlier task that is not over: a comic gets one thing done at a time."""
-        return any(other["key"]==task["key"] and other["id"]<task["id"] and other["state"] in ("waiting","running")
+        return any(other["key"]==task["key"] and other["id"]<task["id"] and other["state"] in ("waiting","running","cancelling")
                    for other in self.rows.values())
 
     def start_next(self):
@@ -2680,7 +2810,7 @@ class Tasks:
                 continue
             # While the site cannot be reached, only what does not need it starts.
             task=next((task for task in self.waiting(kind) if not self.earlier(task)
-                       and (not self.paused or task["screenshots only"])),None)
+                       and (not self.paused or kind=="cloud" or task["screenshots only"])),None)
             if task is not None:
                 getattr(self,"run_"+kind)(task)
         self.tick()
@@ -2724,6 +2854,64 @@ class Tasks:
                 raise VerifyProblem(tr("The downloaded ZIP did not pass its page check."))
         return dict(details=details,zip=archive,prepared=prepare_import(archive),pages=len(pages))
 
+
+    def cloud_job(self, key, label, work, done, failed=None, *, show=True):
+        # Several editions of the same book can be queued. Every operation keeps its own row and target.
+        self.last += 1
+        task = {"id": self.last, "kind": "cloud", "key": key, "title": comic_title(key), "state": "waiting",
+                "operation": label, "work": work, "done": done, "failed": failed, "target": cloud.identifier,
+                "report": None, "error": None, "screenshots only": False, "since": 0, "control": None}
+        self.rows[self.last] = self.newest[("cloud",key)] = task
+        self.start_next()
+        if show:
+            task_list.show(task)
+        show_tasks()
+        return task
+
+    def run_cloud(self, task):
+        task.update(state="running", error=None, report=None, control=jm_source.new_control())
+        self.running["cloud"] = task
+        result = {}
+        def check():
+            if task["control"].is_cancelled:
+                raise jm_source.Cancelled()
+        def progress(done, total):
+            check()
+            task["report"] = (done, total)
+        def work():
+            try:
+                if not cloud.store or cloud.identifier != task["target"]:
+                    raise ValueError(tr("Reconnect to the same cloud library and retry."))
+                folder = result["folder"] = Path(tempfile.mkdtemp(dir=temp_dir, prefix="r2-"))
+                result["value"] = task["work"](cloud.store, folder, check, progress)
+            except Exception as error:
+                result["error"] = error
+        worker = threading.Thread(target=work, daemon=True)
+        self.workers.add(worker)
+        worker.start()
+        def finish():
+            if worker.is_alive():
+                root.after(100, finish)
+                return
+            self.workers.discard(worker)
+            self.running["cloud"] = None
+            try:
+                if "error" in result:
+                    raise result["error"]
+                task["done"](result["value"])
+                task["state"] = "done"
+            except Exception as error:
+                task.update(state="cancelled" if isinstance(error, jm_source.Cancelled) else "failed", error=error)
+                if task["failed"]:
+                    task["failed"](error)
+            finally:
+                if result.get("folder"):
+                    shutil.rmtree(result["folder"], ignore_errors=True)
+            refresh(announce=False)
+            self.start_next()
+            show_tasks()
+        root.after(100, finish)
+
     def run_download(self,task):
         key=task["key"]
         task.update(state="running",report={"step":"details","pages":0,"total":0},since=time.monotonic(),error=None,
@@ -2732,10 +2920,30 @@ class Tasks:
         task["control"]=jm_source.new_control()
         session=JM
         result={}
+        remote=cloud.store if task.get("destination") in ("both","cloud") else None
+        public_meta = public_fields(book(key))
         def work():
             try:
                 folder=result["folder"]=Path(tempfile.mkdtemp(prefix=f"jm-{key}-",dir=temp_dir))
                 result.update(self.prepare_download(task,session,folder))
+                if task.get("destination") in ("both","cloud"):
+                    if not remote or task["target"]!=cloud.identifier:
+                        raise ValueError(tr("Reconnect to the same cloud library and retry."))
+                    def check():
+                        if task["control"].is_cancelled:
+                            raise jm_source.Cancelled()
+                    pages,digest=result["prepared"]
+                    data={**result["details"],"updated":result["details"].get("updated") or task["updated"]}
+                    try:
+                        result["cloud"]=remote.publish(key,result["zip"],digest,key+".zip",
+                            fill_details(public_meta,catalog_fields(data,len(pages))),cloud_cover(result["zip"],pages),check,
+                            manifest=data["manifest"])
+                    except jm_source.Cancelled:
+                        raise
+                    except Exception as error:
+                        if task.get("destination") != "both":
+                            raise
+                        result["cloud_error"] = error
             except Exception as error:
                 result["error"]=error
         worker=threading.Thread(target=work,daemon=True)
@@ -2762,8 +2970,14 @@ class Tasks:
             # The comic is saved with its details only now, after every page arrived. JMComic's details of one
             # comic do not say when it was updated; the list it was chosen from did.
             details={**result["details"],"updated":result["details"].get("updated") or task["updated"]}
-            apply_import(result["zip"],result["prepared"],confirmed=key,details=catalog_fields(details,result["pages"]),
-                         manifest=details["manifest"])
+            if result.get("cloud"):
+                cloud.updated(key,result["cloud"])
+            if task.get("destination")!="cloud":
+                apply_import(result["zip"],result["prepared"],confirmed=key,details=catalog_fields(details,result["pages"]),
+                             manifest=details["manifest"])
+            if "cloud_error" in result:
+                task["local_saved"] = result["prepared"][1]
+                raise ValueError(tr("Saved locally; cloud upload failed: {reason}",reason=result["cloud_error"]))
             task["state"]="done"
             self.summary["added"].append(key)
         except jm_source.Cancelled:
@@ -2861,6 +3075,25 @@ class Tasks:
                 result.update(screenshot=screenshot,listing=imports.submit(prepare_import,screenshot).result()[2])
             except Exception as error:
                 result["error"]=error
+
+        if key in cloud.books and not task.get("local_only") and not task["screenshots only"]:
+            remote, writable = cloud.store, cloud.writable
+            editions = [e for e in editions if e.path.is_file()]
+            tracked = next((e for e in editions if e.manifest), None)
+            def work():
+                try:
+                    if not remote:
+                        raise ValueError(tr("Reconnect to the same cloud library and retry."))
+                    folder = result["folder"] = Path(tempfile.mkdtemp(dir=temp_dir, prefix="verify-r2-"))
+                    result["states"] = [library_sync.file_state(e.path) for e in editions]
+                    result.update(verify_cloud(remote, key, editions, session, folder,
+                                  lambda: self.prepare_download(task, session, folder), index_zip,
+                                  catalog_fields, writable, check, control))
+                    if result.get("notice"):
+                        task["archive"] = result["notice"]
+                except Exception as error:
+                    result["error"] = error
+
         worker=threading.Thread(target=work,daemon=True)
         self.workers.add(worker)
         worker.start()
@@ -2934,16 +3167,26 @@ class Tasks:
                 raise VerifyProblem(tr("{key} is no longer in the library.",key=key))
             if "error" in result:
                 raise result["error"]
+            if "doc" in result:
+                cloud.updated(key,result["doc"])
+                task["archive"]=result["archive_status"]
             if "details" in result:
                 if editions:
-                    if (library_sync.editions_for(db,library,key)!=editions or
+                    live=library_sync.editions_for(db,library,key)
+                    if "doc" in result:
+                        live=[e for e in live if e.path.is_file()]
+                    if (live!=editions or
                             result["states"]!=[library_sync.file_state(edition.path) for edition in editions]):
                         raise VerifyProblem(tr("The library files changed during the check. Try again."))
                     if "download" in result:
                         task["archive"],task["archive_changed"]=self.install_verified(task,result,tracked)
                     else:
                         task["archive"]=result["archive_status"]
-                task.update(source="jm",changes=apply_jm_details(key,result["details"],result.get("cover")))
+                listed=db.execute("SELECT 1 FROM books WHERE id=?",(key,)).fetchone()
+                changed=apply_jm_details(key,result["details"],result.get("cover")) if listed or "doc" not in result else []
+                task.update(source="jm",changes=changed)
+                if result.get("notice"):
+                    task["archive"]=result["notice"]
             else:
                 task.update(source="screenshot",changes=apply_listing(key,result["screenshot"],result["listing"]))
             task["state"]="done"
@@ -2983,6 +3226,8 @@ class Tasks:
     def cancel(self,task):
         if task["state"]=="waiting":
             task["state"]="cancelled"
+            if task["kind"]=="cloud" and task["failed"]:
+                task["failed"](jm_source.Cancelled())
             if task["kind"]=="download":
                 self.summary["cancelled"].append(task["key"])
             elif self.library_checks is not None and self.library_checks.get(task["key"]) is task:
@@ -2992,7 +3237,7 @@ class Tasks:
             task["control"].cancel()
             # A request that is under way cannot be interrupted and may take a while to come back. The next
             # comic does not wait for it; this one is cleaned up when its thread ends.
-            if self.running[task["kind"]] is task:
+            if task["kind"]!="cloud" and self.running[task["kind"]] is task:
                 self.running[task["kind"]]=None
             self.start_next()
         if not self.busy():
@@ -3002,7 +3247,10 @@ class Tasks:
     def cancel_waiting(self):
         for task in self.waiting():
             task["state"]="cancelled"
-            self.summary["cancelled"].append(task["key"])
+            if task["kind"]=="cloud" and task["failed"]:
+                task["failed"](jm_source.Cancelled())
+            if task["kind"]=="download":
+                self.summary["cancelled"].append(task["key"])
         self.paused=""
         show_tasks()
 
@@ -3016,12 +3264,18 @@ class Tasks:
         """Queue the failed comics again, and continue a paused queue."""
         self.paused=""
         failed=[task for task in list(self.rows.values()) if task["state"]=="failed"]
-        self.download([task["key"] for task in failed if task["kind"]=="download"])
-        self.verify([task["key"] for task in failed if task["kind"]=="verify"])
+        for task in failed:
+            if task["kind"] in ("download","cloud"):
+                self.retry(task)
+        for task in failed:
+            if task["kind"]=="verify":
+                self.retry(task)
         self.start_next()
         show_tasks()
 
 tasks=Tasks()
+cloud=r2_ui.Cloud(root, library, lambda: refresh(announce=False), lambda: tasks.busy() or switch_pending or import_running,
+                  lambda: import_bucket_archives())
 # How a task ended, by its state: the word that starts its status wherever it is shown, and the role of the
 # color the word and the task's row in the task list have.
 RESULTS={"done":("Succeeded","success"),"cancelled":("Canceled","warning"),"failed":("Failed","error")}
@@ -3096,6 +3350,13 @@ def task_status(task,positions=None):
     """What a task is doing or how it ended, in one line. A task that is over starts with the word for how it
     ended: Succeeded, Canceled or Failed (see RESULTS). The same words go wherever the task is shown."""
     state=task["state"]
+    if task["kind"]=="cloud":
+        if state in RESULTS:
+            return tr(RESULTS[state][0]) + (f" · {task['error']}" if task.get('error') else "")
+        if state=="running" and task["report"]:
+            done,total=task["report"]
+            return f"{done / 1048576:.1f} / {total / 1048576:.1f} MiB"
+        return tr("Canceling…") if state=="cancelling" else task["operation"]
     if state=="waiting":
         position=(positions[task["id"]] if positions is not None else tasks.waiting(task["kind"]).index(task)+1)
         return tr("Waiting, number {position} in line",position=position)
@@ -3147,7 +3408,7 @@ def task_detail(task):
     return text
 
 def task_operation(task):
-    return task["operation"] if task["kind"]=="problem" else tr("Verify and update details") if task["kind"]=="verify" else tr("Download")
+    return task["operation"] if task["kind"] in ("problem","cloud") else tr("Verify and update details") if task["kind"]=="verify" else tr("Download")
 
 def task_item(task):
     """The comic or file of a task, for the list."""
@@ -3174,6 +3435,10 @@ def task_explanation(task):
 def task_choices(task):
     """What can be done about a task, as (text, command) pairs."""
     state=task["state"]
+    if task["kind"]=="cloud":
+        if state in ("waiting","running"):
+            return [(tr("Cancel"),lambda:tasks.cancel(task))]
+        return [(tr("Try again"),lambda:tasks.retry(task))] if state in ("failed","cancelled") else []
     if task["kind"]=="problem":
         return [(tr("Try again"),lambda:tasks.retry(task))] if state=="failed" and task["retry"] is not None else []
     if state in ("running","waiting"):
@@ -3199,14 +3464,25 @@ def task_counts():
         counts["running" if task["state"]=="cancelling" else task["state"]]+=1
     return counts
 
+def cloud_task_status(key):
+    active=tasks.running["cloud"]
+    task=active if active and active["key"]==key else tasks.of(key,"cloud")
+    if task and task["state"] in ("waiting","running","cancelling"):
+        words=task_status(task)
+        return words if words==task["operation"] else task["operation"]+" · "+words
+    return ""
+
 def row_status(key):
     """The status column of a library comic."""
+    cloud_status=cloud_task_status(key)
+    if cloud_status:
+        return cloud_status
     state=tasks.state(key)
     if state=="running":
         return tr("Downloading…")
     if state=="waiting":
         return tr("Waiting to download")
-    if readable().get(key):
+    if readable().get(key) or cloud.books.get(key, {}).get("editions") and cloud.verified:
         return tr("Ready")
     return tr("Download failed") if state=="failed" else tr("No file")
 
@@ -3413,16 +3689,17 @@ class TaskList:
             ("running","{count} running"),("waiting","{count} waiting"),("failed","{count} failed"),
             ("done","{count} finished"),("cancelled","{count} canceled")) if counts[state]))
         running=next((t for t in tasks.running.values() if t and t["state"]=="running" and
-                      t["report"]["step"] in ("details","chapter","pages","packing")),None)
+                      t.get("report") and (t["kind"]=="cloud" or t["report"]["step"] in ("details","chapter","pages","packing"))),None)
         if running is not None and running["state"]=="running":
             report=running["report"]
             self.running.set(f"{running['key']} · {task_status(running)}")
-            self.bar.configure(maximum=max(report.get("total",0),1),value=report.get("pages",0))
+            amount,total = report if running["kind"]=="cloud" else (report.get("pages",0),report.get("total",0))
+            self.bar.configure(maximum=max(total,1),value=amount)
             if not self.progress.winfo_manager():
                 self.progress.pack(side="bottom",fill="x",before=self.frame)
         else:
             self.progress.pack_forget()
-        held=[task for kind in tasks.KINDS for task in tasks.waiting(kind) if not task["screenshots only"]]
+        held=[task for kind in ("download","verify") for task in tasks.waiting(kind) if not task["screenshots only"]]
         if tasks.paused and held:
             self.paused.set(tr("Waiting tasks do not start: {reason}",reason=tasks.paused))
             if not self.banner.winfo_manager():
@@ -3503,7 +3780,7 @@ def finish_tasks(then):
     stop, then run then(). Returns False when the user keeps them, or is already waiting."""
     if tasks.stopping:
         return False
-    unfinished=[task for task in tasks.rows.values() if task["state"] in ("waiting","running")]
+    unfinished=[task for task in tasks.rows.values() if task["state"] in ("waiting","running","cancelling")]
     if not unfinished:
         then()
         return True
@@ -3549,6 +3826,8 @@ def read(key=None):
     key=key or current()
     if not key or import_running:return
     editions=readable_editions(key)
+    if not editions and cloud.books.get(key,{}).get("editions"):
+        return read_online(key[2:])
     if not editions and not has_edition(key):
         if tasks.state(key) in ("running","waiting"):
             messagebox.showinfo(tr("Still downloading"),tr("{key} is still downloading. You can read it when the download has finished.",key=key),parent=root)
@@ -3636,6 +3915,45 @@ online_opening=set()
 online_volumes=set()
 # Pages fetched ahead of the one being read.
 PAGES_AHEAD=3
+
+
+cloud_volumes = set()
+
+
+class CloudVolume(LibraryVolume):
+    """A checked temporary ZIP. Its reading position belongs to this device and this edition."""
+    def __init__(self, key, digest, path, pages, identity, metadata, manifest):
+        self.metadata, self.manifest = metadata, manifest
+        db.execute("CREATE TABLE IF NOT EXISTS r2_reading(connection TEXT,id TEXT,hash TEXT,position INTEGER,PRIMARY KEY(connection,id,hash))")
+        self.connection = cloud.identifier
+        row = db.execute("SELECT position FROM r2_reading WHERE connection=? AND id=? AND hash=?",
+                         (self.connection, key, digest)).fetchone()
+        super().__init__(key, digest, path, pages, row[0] if row else 0)
+        self.title += " · " + tr("Read from cloud")
+        self.id = identity
+        self.jobs = []
+        cloud_volumes.add(self)
+
+    def page(self, index, size, with_dimensions):
+        job = super().page(index, size, with_dimensions)
+        self.jobs = [f for f in self.jobs if not f.done()]
+        self.jobs.append(job)
+        return job
+    def moved(self, position):
+        if position != self.saved:
+            with db:
+                db.execute("INSERT OR REPLACE INTO r2_reading VALUES(?,?,?,?)",
+                           (self.connection, self.key, self.fingerprint, position))
+            self.saved = position
+    def closed(self):
+        cloud_volumes.discard(self)
+        def clean(_=None):
+            if all(f.done() for f in self.jobs):
+                self.path.unlink(missing_ok=True)
+        for job in self.jobs:
+            job.add_done_callback(clean)
+        clean()
+
 
 class PageError(Exception):
     """A page that cannot be shown. Its text is for the reader's window."""
@@ -3821,7 +4139,225 @@ class OnlineVolume:
         self.pool.shutdown(wait=True)
         shutil.rmtree(self.folder,ignore_errors=True)
 
+
+
+def import_bucket_archives():
+    store, generation = cloud.store, cloud.generation
+    if not store or not cloud.writable:
+        cloud.report(tr("Connect with cloud write access to upload."))
+        return
+    cloud.report(tr("Looking for ZIPs in the selected bucket folder…"))
+    def scan():
+        result = []
+        for obj in store.objects(""):
+            relative = obj["Key"][len(store.prefix):]
+            if relative.lower().endswith(".zip") and not relative.startswith(("files/", "books/", "probes/")):
+                result.append(obj["Key"])
+        return result
+    def preview_rows(paths, error):
+        if generation != cloud.generation:
+            return
+        if error or not paths:
+            cloud.report(str(error) if error else tr("No ZIPs found in this bucket folder."))
+            return
+        window = dialogs.Window(root)
+        window.title(tr("Import existing bucket ZIPs…"))
+        window.transient(cloud.window or root)
+        frame = ttk.Frame(window, padding=10)
+        frame.pack(fill="both", expand=True)
+        listing = tk.Listbox(frame, selectmode="extended", width=65, height=12, exportselection=False)
+        listing.pack(fill="both", expand=True)
+        for path in paths:
+            listing.insert("end", path)
+        def submit():
+            if generation != cloud.generation:
+                window.destroy()
+                return
+            chosen = []
+            for i in listing.curselection():
+                obj = paths[i]
+                found = re.search(r"(?i)JM([0-9]+)", Path(obj).stem)
+                key = canon(found[0]) if found else canon(Path(obj).stem)
+                if not key:
+                    value = ask_text(window, tr("Confirm JM number"), tr("Which JM number is this ZIP?\n{name}", name=obj))
+                    if not value:
+                        return
+                    key = canon(value)
+                    if not key:
+                        messagebox.showerror(tr("Confirm JM number"), tr("A JM number is digits only, such as 350234 or JM350234."), parent=window)
+                        return
+                chosen.append((obj,key,public_fields(book(key))))
+            window.destroy()
+            for obj,key,meta in chosen:
+                def work(remote, folder, check, progress, obj=obj, key=key, meta=meta):
+                    staging = folder / "archive.zip"
+                    with staging.open("wb") as target:
+                        digest, _ = remote.stream(obj, target, check, progress)
+                    pages = index_zip(staging)
+                    return remote.publish(key,staging,digest,Path(obj).name,meta,cloud_cover(staging,pages),check,progress=progress)
+                tasks.cloud_job(key,tr("Import existing bucket ZIPs…"),work,lambda doc,k=key:cloud.updated(k,doc))
+        ttk.Button(frame,text=tr("Select all"),command=lambda:listing.selection_set(0,"end")).pack(side="left")
+        ttk.Button(frame,text=tr("Import selected"),command=submit).pack(side="right")
+    cloud.background(scan,preview_rows)
+
+
+def cloud_location(key):
+    readable()
+    local = availability["hashes"].get(key, set())
+    doc = cloud.books.get(key, {})
+    return r2_library.location(local, set(doc.get("editions", {})), in_library(key), cloud.identifier, cloud.verified)
+
+
+def public_fields(meta):
+    # Personal notes, reader progress, paths, credentials and the JM login stay on the device.
+    return {k: v for k, v in meta.items() if k in HEAD and k not in ("Notes", "Cover", "JM number") and v}
+
+
+def cloud_cover(path, pages):
+    try:
+        return base64.b64encode(cover_jpeg(page_image(path, pages[0], (240, 320)))).decode("ascii")
+    except (OSError, ValueError, zipfile.BadZipFile, IndexError):
+        return ""
+
+
+def upload_files(key, entries, meta, *, done=None, failed=None):
+    if not cloud.store or not cloud.writable:
+        raise ValueError(tr("Connect with cloud write access to upload."))
+    cover = current_cover(db, library, key)
+    def work(store, folder, check, progress):
+        doc = None
+        picture = None
+        for path, digest, pages, manifest, label in entries:
+            check()
+            if file_digest(path, check) != digest:
+                raise ValueError(tr("The ZIP changed. Select it again."))
+            if not picture:
+                if cover and cover.is_file():
+                    with Image.open(cover) as image:
+                        picture = base64.b64encode(cover_jpeg(image)).decode("ascii")
+                else:
+                    picture = cloud_cover(path, pages)
+            doc = store.publish(key, path, digest, label, meta, picture, check, manifest=manifest, progress=progress)
+        return doc
+    def finish(doc):
+        cloud.updated(key, doc)
+        if done:
+            done()
+    return tasks.cloud_job(key, tr("Upload to cloud"), work, finish, failed)
+
+
+def upload_selected(keys):
+    if not cloud.writable:
+        cloud.show()
+        return
+    for key in keys:
+        editions = library_sync.editions_for(db, library, key)
+        entries = [(e.path, e.fingerprint, e.pages, e.manifest, edition_label(str(e.path), e.fingerprint))
+                   for e in editions if e.path.is_file()]
+        if entries:
+            upload_files(key, entries, public_fields(book(key)))
+
+
+def choose_cloud_edition(doc):
+    versions = list(doc["editions"].items())
+    if len(versions) == 1:
+        return versions[0]
+    if versions:
+        choices = "\n".join(f"{i}. {e['name']} · {h[:10]}" for i, (h, e) in enumerate(versions, 1))
+        number = ask_number(root, tr("Choose edition"), choices, 1, len(versions), 1)
+        if number:
+            return versions[number-1]
+    return None
+
+
+def receive_cloud(key, doc, *, reading=False, edition=None):
+    selected = edition or choose_cloud_edition(doc)
+    if not selected:
+        return
+    digest, item = selected
+    identity = ("r2:" + cloud.identifier + ":" + key, digest)
+    if reading and identity in readers:
+        readers[identity].lift()
+        return
+    def work(store, folder, check, progress):
+        path = folder / "book.zip"
+        store.fetch(key, digest, item, path, check, progress)
+        return path, index_zip(path)
+    def finish(result):
+        path, pages = result
+        if reading:
+            if identity in readers:
+                readers[identity].lift()
+                return
+            fd, filename = tempfile.mkstemp(suffix=".zip", dir=temp_dir, prefix="reading-r2-")
+            os.close(fd)
+            target = Path(filename)
+            path.replace(target)
+            try:
+                open_reader(CloudVolume(key, digest, target, pages, identity, doc["meta"], item.get("manifest")))
+            except Exception:
+                target.unlink(missing_ok=True)
+                raise
+        else:
+            apply_import(path, (pages, digest), confirmed=key, details=doc["meta"], manifest=item.get("manifest"))
+    def failure(error):
+        if reading and not isinstance(error, jm_source.Cancelled) and not tasks.stopping:
+            cloud_read_error(key, error)
+    tasks.cloud_job(key, tr("Read from cloud") if reading else tr("Save to this device"), work, finish, failure,
+                    show=not reading)
+
+
+
+def remove_local_copies(key):
+    editions = readable_editions(key)
+    if not editions or tasks.pending(key):
+        return
+    if any((key, h) in readers for h, _, _, _ in editions):
+        messagebox.showinfo(tr("Comic is open"),tr("Close its reader window before moving it to Recently Deleted."),parent=root)
+        return
+    if not messagebox.askyesno(tr("Remove local copies…"), tr("Move the local ZIPs of {key} to Recently Deleted? The cloud editions are kept.",key=key),
+                               parent=root,default="no"):
+        return
+    for h, _, _, _ in editions:
+        try:
+            trash_file(db,library,key,fingerprint=h)
+        except (ValueError,OSError,sqlite3.Error) as error:
+            messagebox.showerror(tr("Remove local copies…"),str(error),parent=root)
+            break
+    refresh(announce=False)
+
+
+def remove_cloud_book(key):
+    doc = cloud.books.get(key)
+    if not doc or not cloud.writable:
+        return
+    if not messagebox.askyesno(tr("Delete cloud copy…"), tr("Delete all cloud editions of {key} from R2 for everyone using this bucket? Local ZIPs are kept.", key=key),
+                               parent=root, default="no"):
+        return
+    def work(store, folder, check, progress):
+        check()
+        return store.remove(key, doc)
+    tasks.cloud_job(key, tr("Delete cloud copy…"), work, lambda new: cloud.updated(key, new))
+
+
+def cloud_read_error(key, error):
+    choice = r2_ui.choose_action(root, tr("Could not read from R2"),
+                                 (("retry", tr("Retry R2")), ("jm", tr("Read from JMComic"))), str(error))
+    if choice == "retry":
+        if cloud.store:
+            read_online(key[2:])
+        elif cloud.identifier:
+            cloud.connect(cloud.identifier, after=lambda: read_online(key[2:]))
+    elif choice == "jm":
+        read_jm_online(key[2:])
+
+
 def read_online(number):
+    key = "JM" + str(number)
+    cloud.resolve_online(key, lambda doc: receive_cloud(key,doc,reading=True), lambda: read_jm_online(number),
+                         lambda error: cloud_read_error(key,error), lambda: not switch_pending and not tasks.stopping)
+
+def read_jm_online(number):
     """Open the reader on JM comic number without downloading it. The comic's details and its first page
     list are read first; what goes wrong then is said in a dialog, and no reader opens."""
     number=str(number)
@@ -3864,7 +4400,7 @@ def read_online(number):
             say(tr("Could not open {key} to read online",key=key),"failed")
             if messagebox.askretrycancel(tr("Could not read online"),
                                          tr("JMComic returned an empty page list for {key}. Try again?",key=key),parent=root):
-                read_online(number)
+                read_jm_online(number)
             return
         except Exception as error:
             if session is JM and isinstance(error,jm_source.Unreachable):
@@ -3874,7 +4410,7 @@ def read_online(number):
                 # It may be a comic that only accounts may see.
                 if messagebox.askyesno(tr("Could not read online"),f"{key}\n\n{jm_message(error)}\n\n"+
                                        tr("Log in to JMComic and try again?"),parent=root):
-                    log_in(then=lambda:read_online(number))
+                    log_in(then=lambda:read_jm_online(number))
             else:
                 messagebox.showerror(tr("Could not read online"),f"{key}\n\n{page_problem(error)}",parent=root)
             return
@@ -4415,6 +4951,18 @@ def open_reader(volume):
     ttk.Button(tools_bar,style="Reader.TButton",text=tr("Fit to window"),command=lambda:set_zoom(1.0)).pack(side="left",padx=8)
     screen_button=ttk.Button(tools_bar,style="Reader.TButton",text=tr("Full screen"),command=toggle_fullscreen)
     screen_button.pack(side="right")
+    if isinstance(volume, CloudVolume):
+        def keep_cloud_volume():
+            if volume.fingerprint not in availability["hashes"].get(volume.key,set()):
+                apply_import(volume.path, (volume.names,volume.fingerprint), confirmed=volume.key,
+                             details=volume.metadata)
+                if volume.manifest:
+                    with db:
+                        track_edition(db, volume.key, volume.fingerprint, volume.manifest)
+                refresh(announce=False)
+            keep.configure(state="disabled")
+        keep=ttk.Button(tools_bar,style="Reader.TButton",text=tr("Save to this device"),command=keep_cloud_volume)
+        keep.pack(side="right",padx=(8,8))
     if volume.online:
         # What is read online is not in the library; from here it can be downloaded into it.
         download_button=ttk.Button(tools_bar,style="Reader.TButton",text=tr("Download to library"),
@@ -4464,7 +5012,7 @@ def open_reader(volume):
     viewport.focus_set()
 
 # Column headings by column id.
-COLUMN_LABELS={"JM":"JM number","Title":"Title","Author":"Author","Status":"Status"}
+COLUMN_LABELS={"JM":"JM number","Title":"Title","Author":"Author","Status":"Status","Location":tr("Storage location")}
 # Orders offered next to the search box. The three dates are not columns: when the comic was added to the
 # library and last read come from the catalog, and "Date updated" is the comic's own date, the day its listing
 # was updated or else the day it was listed (see comic_day). Comics without the date stay at the end.
@@ -4549,7 +5097,7 @@ def change_zoom():
 def card_about(row):
     """What a card says about a row of the list, a library comic or a JM search result. A result has no
     tags until it is looked up, so its card shows the category the search gave."""
-    about={"title":tree.set(row,"Title"),"author":tree.set(row,"Author"),"number":tree.set(row,"JM"),"status":tree.set(row,"Status")}
+    about={"title":tree.set(row,"Title"),"author":tree.set(row,"Author"),"number":tree.set(row,"JM"),"status":tree.set(row,"Status"),"location":tree.set(row,"Location")}
     if row.startswith("jm:"):
         about.update(tags=jm_results.get("index",{}).get(row[3:],{}).get("category",""),usual=False)
     else:
@@ -4579,6 +5127,10 @@ def card_picture(row,box):
         except OSError:
             stamp=None
         if stamp is None:
+            doc = cloud.books.get(row, {})
+            if doc.get("cover"):
+                identity = ("r2",cloud.identifier,row,doc.get("etag"))
+                return thumbnails.get(identity,lambda:Image.open(BytesIO(base64.b64decode(doc["cover"]))),box),""
             return None,tr("No cover picture")
         # A replaced cover is another file, or the same one with another time or size.
         key=(str(path),stamp.st_mtime_ns,stamp.st_size)
@@ -4784,11 +5336,14 @@ def in_use(results):
     return results is explore_results or results is favorite_results
 
 def in_library(key):
-    return db.execute("SELECT 1 FROM books WHERE id=?",(key,)).fetchone() is not None
+    return key in cloud.books or db.execute("SELECT 1 FROM books WHERE id=?",(key,)).fetchone() is not None
 
 def result_status(key):
     """The status column of a comic of JMComic, in Explore's results or in My favorites: where its download
     is, or whether the library has it, and has its file."""
+    cloud_status=cloud_task_status(key)
+    if cloud_status:
+        return cloud_status
     state=tasks.state(key)
     if state=="running":
         return tr("Downloading…")
@@ -4800,7 +5355,7 @@ def result_status(key):
     if state=="failed":
         return tr("Download failed")
     # The library may have a comic's details alone: it says No file there too, and the comic cannot be read from it yet.
-    return tr("No file") if listed else tr("On JMComic")
+    return tr("Ready") if cloud.books.get(key, {}).get("editions") and cloud.verified else tr("No file") if listed else tr("On JMComic")
 
 def set_search_mode():
     """Show the chosen tab. What is typed in the search box stays."""
@@ -5287,6 +5842,7 @@ def show_jm_results():
         tree.insert("","end",iid="jm:"+item["number"],values=("JM"+item["number"],item["title"],item["author"],""))
     for item in items:
         tree.set("jm:"+item["number"],"Status",result_status("JM"+item["number"]))
+        tree.set("jm:"+item["number"],"Location",cloud_location("JM"+item["number"]))
     if chosen and all(tree.exists(row) for row in chosen):
         # The list was filled again with the same comic in it.
         tree.selection_set(chosen)
@@ -5585,7 +6141,8 @@ def update_download_panel():
         if state not in ("running","waiting"):
             choices.append((tr("Import ZIP…"),lambda:import_zip_for(key)))
         # Without the ZIP it can still be read, a page at a time from JMComic.
-        choices.append((tr("Read online"),lambda:read_online(key[2:])))
+        if cloud.books.get(key,{}).get("editions"):
+            choices = [(tr("Save to this device"),lambda:receive_cloud(key,cloud.books[key]))]
         doing=task_text(key)
         download_text.set(doing or (tr("This comic's file is no longer in the library folder.") if has_edition(key) else
                                     tr("This comic is not saved on this computer yet.")))
@@ -5615,9 +6172,17 @@ def update_result_actions(number):
     else:
         choices=download_choices_for(key,tr("Download and add"))
     # What has its ZIP is read from the library; anything else can be read online without downloading it.
-    choices.append((tr("Read"),lambda:read(key)) if readable().get(key) else (tr("Read online"),lambda:read_online(number)))
+    if readable().get(key):
+        choices.append((tr("Read"),lambda:read(key)))
+        choices.append((tr("Upload to cloud"),lambda:upload_selected([key])))
+    elif cloud.books.get(key,{}).get("editions"):
+        choices=[(tr("Show in library"),lambda:go_to_library(key)),(tr("Save to this device"),lambda:receive_cloud(key,cloud.books[key]))]
+    choices.append((tr("Read online"),lambda:read_online(number)))
     offer(result_actions,result_choices,choices)
     for button,(text,_) in zip(result_choices,choices):
+        if text==tr("Upload to cloud") and not cloud.writable:
+            button.configure(state="disabled")
+            continue
         button.configure(state="disabled" if text not in (tr("Show in library"),tr("Cancel this download"),tr("Test connection…"),
                                                            tr("Read"),tr("Read online"))
                          and (switch_pending or tasks.stopping) else "normal")
@@ -5660,6 +6225,7 @@ def show_result_detail(number):
     update_result_actions(number)
 
 def show_multi_detail(keys):
+    multi_upload.configure(state="normal" if cloud.writable and any(readable().get(k) for k in keys) else "disabled")
     can_read=sum(1 for key in keys if readable().get(key))
     queued=sum(1 for key in keys if tasks.state(key) in ("waiting","running"))
     missing=len(keys)-can_read-queued
@@ -5682,7 +6248,20 @@ def download_selected():
     keys=selected_keys()
     can_read=sum(1 for key in keys if readable().get(key))
     already=sum(1 for key in keys if not readable().get(key) and tasks.state(key) in ("waiting","running"))
-    queued=tasks.download(keys)
+    destination = r2_ui.destination(root, cloud.writable)
+    if destination is None:
+        return
+    jm_keys = []
+    queued = 0
+    for key in keys:
+        versions = cloud.books.get(key, {}).get("editions", {})
+        if not versions:
+            jm_keys.append(key)
+        elif destination != "cloud" and not readable().get(key):
+            for edition in versions.items():
+                receive_cloud(key,cloud.books[key],edition=edition)
+                queued += 1
+    queued += tasks.download(jm_keys,destination)
     say(tr("Queued {count} downloads · skipped {readable} that can be read and {queued} already queued",
                   count=queued,readable=can_read,queued=already))
 
@@ -5886,7 +6465,7 @@ def check_jm_connection(*, at_startup):
             connection["probed_session"] = session
         # An explicit retry can still open a specific comic if only the catalog endpoint is down.
         for number in waiting:
-            read_online(number)
+            read_jm_online(number)
     root.after(100, finish)
 
 def test_connection():
@@ -6058,14 +6637,24 @@ def set_actions():
     selected=current()
     for button in selection_buttons:
         button.configure(state="normal" if selected and not busy else "disabled")
+    local = bool(selected and readable().get(selected))
+    remote = bool(cloud.books.get(selected,{}).get("editions"))
+    upload_button.configure(state="normal" if local and cloud.writable and not busy else "disabled")
+    selection_buttons[4].configure(text=tr("Remove local copies…") if local and remote else tr("Move to Recently Deleted"),
+                                   command=(lambda:remove_local_copies(current())) if local and remote else delete_entry)
+    cloud_delete.configure(state="normal" if remote and cloud.writable and not busy else "disabled")
+    if selected and not db.execute("SELECT 1 FROM books WHERE id=?",(selected,)).fetchone():
+        for button in (selection_buttons[3], selection_buttons[4]):
+            button.configure(state="disabled")
     # Read says where it will start; a comic read before continues at its saved page.
     editions=readable_editions(selected) if selected else []
     position=editions[0][3] if editions else 0
     read_button.configure(text=tr("Continue · page {page}",page=position+1) if position else tr("Read"),
-                          state="normal" if editions and not busy else "disabled")
+                          state="normal" if (editions or remote) and not busy else "disabled")
     if selected and readable().get(selected)!=bool(editions):
-        readable()[selected]=bool(editions)
+        forget_readable()
         tree.set(selected,"Status",row_status(selected))
+        tree.set(selected,"Location",cloud_location(selected))
     # Review recognition appears only when there is something to review.
     pending=ocr_reviews.get(selected,(None,{}))[1] if selected else {}
     if pending:
@@ -6123,6 +6712,7 @@ library_menu.add_command(label=tr("Recently Deleted…"),command=recently_delete
 library_menu.add_command(label=tr("Task list…"),command=lambda:task_list.show(front=True))
 library_menu.add_command(label=tr("Download settings…"),command=download_settings)
 library_menu.add_separator()
+library_menu.add_command(label=tr("Connect to database…"),command=cloud.show)
 library_menu.add_command(label=tr("Show in folder"),command=lambda:open_folder(library))
 MENU_SWITCH,MENU_EXPORT,MENU_TRASH=0,1,2
 # View: how the list looks, and the zoom of the whole interface, from half the usual size to twice.
@@ -6293,6 +6883,14 @@ for action,func in [("Read",read),("Edit details…",edit),("Verify and update d
     button.pack(fill="x",pady=2)
     selection_buttons.append(button)
 read_button=selection_buttons[0]
+online_button=ttk.Button(single_panel,text=tr("Read online"),command=lambda:read_online(current()[2:]) if current() else None)
+online_button.pack(fill="x",pady=2)
+selection_buttons.append(online_button)
+upload_button=ttk.Button(single_panel,text=tr("Upload to cloud"),command=lambda:upload_selected(selected_keys()))
+upload_button.pack(fill="x",pady=2)
+hint(upload_button,why=lambda:tr("Connect with cloud write access to upload.") if not cloud.writable else selection_reason())
+cloud_delete=ttk.Button(single_panel,text=tr("Delete cloud copy…"),command=lambda:remove_cloud_book(current()))
+cloud_delete.pack(fill="x",pady=2)
 review_button=ttk.Button(single_panel,command=review_ocr)
 # For a comic without a readable ZIP: Download to library and Import ZIP…; while it downloads, its progress.
 download_box=ttk.Frame(single_panel)
@@ -6308,6 +6906,8 @@ WrapLabel(multi_panel,SIDE_WIDTH-20,textvariable=multi_text,justify="left").pack
 # Each batch action takes the selection of the moment it is clicked.
 multi_download=ttk.Button(multi_panel,command=lambda:download_selected())
 multi_download.pack(fill="x",pady=2)
+multi_upload=ttk.Button(multi_panel,text=tr("Upload selected to cloud"),command=lambda:upload_selected(selected_keys()))
+multi_upload.pack(fill="x",pady=2)
 multi_verify=ttk.Button(multi_panel,command=verify_selected)
 multi_verify.pack(fill="x",pady=2)
 multi_export=ttk.Button(multi_panel,text=tr("Export selected to Excel…"),command=lambda:export(selected_keys()))
@@ -6316,7 +6916,7 @@ multi_trash=ttk.Button(multi_panel,text=tr("Move selected to Recently Deleted"),
 multi_trash.pack(fill="x",pady=2)
 result_panel=ttk.Frame(side)
 result_actions=ttk.Frame(result_panel); result_actions.pack(fill="x")
-result_choices=[ttk.Button(result_actions) for _ in range(5)]
+result_choices=[ttk.Button(result_actions) for _ in range(8)]
 result_state=tk.StringVar(); result_details=tk.StringVar()
 WrapLabel(result_panel,SIDE_WIDTH-20,textvariable=result_state,justify="left").pack(anchor="w",pady=(6,0))
 # Read-only text: it can be selected and copied, and the wheel scrolls it. details and result_details keep
@@ -6430,7 +7030,7 @@ ttk.Label(favorite_bar,textvariable=favorite_text).pack(side="left")
 tree=Catalog(body,columns=(*COLUMN_LABELS,"check"),displaycolumns=tuple(COLUMN_LABELS),show="headings",selectmode="extended")
 scroll=ttk.Scrollbar(body,command=tree.yview); scroll.pack(side="right",fill="y"); tree.configure(yscrollcommand=list_scrolled)
 # The window's width goes to the title and the author; the JM number and the status keep theirs.
-for c,w,narrowest in zip(COLUMN_LABELS,(100,270,125,85),(90,120,60,76)):
+for c,w,narrowest in zip(COLUMN_LABELS,(100,225,112,85,126),(80,90,50,70,98)):
     tree.heading(c,text=tr(COLUMN_LABELS[c]),command=lambda name=c:sort_catalog(name))
     tree.column(c,width=theme.px(w),minwidth=theme.px(narrowest),stretch=c in ("Title","Author"))
 list_boxes=Checkboxes(tree)
@@ -6733,7 +7333,7 @@ def library_check_reason():
         return busy_reason() or waiting_reason()
     if tasks.library_checks is not None:
         return tr("A library check is already running. See the task list for its progress.")
-    if not db.execute("SELECT 1 FROM books LIMIT 1").fetchone():
+    if not cloud.books and not db.execute("SELECT 1 FROM books LIMIT 1").fetchone():
         return tr("Add a comic to this library first.")
     return ""
 
@@ -7088,6 +7688,43 @@ def run_self_test():
             raise RuntimeError(f"The tags of the library were not counted: {sorted(tag_counts)}")
         return f"{len(theme.PALETTES)} appearances, {len(VIEWS)} views, {len(tag_counts)} tags"
 
+    def r2_support():
+        # Exercise the SDK's packaged service model and the credential cipher without contacting R2.
+        sample = {"name":"Self-test","endpoint":"https://"+"0"*32+".r2.cloudflarestorage.com","bucket":"books",
+                  "prefix":"JMFolio","access":"test","secret":"test"}
+        record = r2_library.pack(sample, "test")
+        client = r2_library.Store(r2_library.unpack(record, "test")).client
+        try:
+            members = client.meta.service_model.operation_model("PutObject").input_shape.members
+            if not {"IfMatch", "IfNoneMatch"} <= set(members):
+                raise RuntimeError("R2 conditional writes are unavailable")
+        finally:
+            client.close()
+        # Draw a cloud-only book through the actual catalog and its two canvas views.
+        key = "JM99876543210"
+        previous = cloud.books
+        doc = r2_library.empty_book(key)
+        doc["meta"] = {"Clean title":"R2 self-test"}
+        doc["editions"]["a"*64] = {"name":"edition", "object":"0"*32, "size":1}
+        old_view = view_mode
+        try:
+            cloud.books = {**previous, key:doc}
+            refresh(announce=False)
+            tree.selection_set(key)
+            detail()
+            if tree.set(key,"Location") != tr("Cloud only") or card_about(key)["location"] != tr("Cloud only"):
+                raise RuntimeError("Cloud-only storage location not shown")
+            for mode in VIEWS:
+                set_view(mode)
+                root.update_idletasks()
+                if not tree.exists(key):
+                    raise RuntimeError("Cloud book disappeared when switching views")
+        finally:
+            cloud.books = previous
+            set_view(old_view)
+            refresh(announce=False)
+        return "R2 client, credentials and storage location in three views"
+
     def temp_is_empty():
         leftovers = sorted(path.name for path in temp_dir.iterdir())
         if leftovers:
@@ -7097,7 +7734,7 @@ def run_self_test():
     checks = {}
     for name, step in (("import", import_archive), ("ocr", recognize), ("export", export_workbook),
                        ("excel", excel_round_trip), ("files", manage_edition), ("drop", drop_file),
-                       ("update", update_flow), ("jm", jm_pipeline), ("chinese", chinese_text),
+                       ("update", update_flow), ("r2", r2_support), ("jm", jm_pipeline), ("chinese", chinese_text),
                        ("interface", appearances_and_views), ("switch", switch_handshake), ("temp", temp_is_empty)):
         try:
             checks[name] = {"ok": True, "detail": step()}
@@ -7124,6 +7761,8 @@ if SELF_TEST_CHILD:
         sys.stdout.buffer.flush()
     except OSError:
         pass
+if not (SELF_TEST or SELF_TEST_CHILD):
+    root.after_idle(cloud.restore)
 if SELF_TEST:
     root.after(100, run_self_test)
 if SELF_TEST_CHILD:
@@ -7141,6 +7780,8 @@ for volume in list(online_volumes):
     volume.shut=True
     volume.pool.shutdown(wait=False,cancel_futures=True)
     shutil.rmtree(volume.folder,ignore_errors=True)
+for volume in list(cloud_volumes):
+    volume.closed()
 pool.shutdown(wait=False,cancel_futures=True)
 db.close()
 library_lock.release()

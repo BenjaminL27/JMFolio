@@ -14,6 +14,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 # Distributions whose code or bundled libraries end up in the package.
 PACKAGES = {
+    "boto3": "Apache-2.0",
+    "botocore": "Apache-2.0",
+    "s3transfer": "Apache-2.0",
+    "jmespath": "MIT",
+    "keyring": "MIT",
     "pillow": "MIT-CMU (bundled image libraries are listed in the same file)",
     "openpyxl": "MIT",
     "et_xmlfile": "MIT",
@@ -29,6 +34,29 @@ PACKAGES = {
     "certifi": "MPL-2.0 (the certificate list)",
 }
 WORDS = ("LICEN", "COPYING", "NOTICE", "AUTHORS", "COPYRIGHT")
+
+
+
+def cloud_dependencies():
+    """Installed runtime dependencies of the S3 SDK and the platform's keyring backend."""
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+    pending = ["boto3", "keyring"]
+    known = {canonicalize_name(p) for p in PACKAGES}
+    visited, extra = set(), {}
+    while pending:
+        name = canonicalize_name(pending.pop())
+        if name in visited:
+            continue
+        visited.add(name)
+        dist = metadata.distribution(name)
+        if name not in known:
+            extra[name] = dist.metadata.get("License-Expression") or "See the bundled distribution license"
+        for raw in dist.requires or ():
+            requirement = Requirement(raw)
+            if requirement.marker is None or requirement.marker.evaluate({"extra": ""}):
+                pending.append(requirement.name)
+    return extra
 
 
 def license_files(distribution):
@@ -120,7 +148,7 @@ def collect(destination, version):
     tcl_version, tcl_files = tcl_tk_license(destination)
     rows.append(("Tcl/Tk", tcl_version, "Tcl/Tk license (BSD-style)", tcl_files or
                  ["license text not found in the build environment; see https://www.tcl-lang.org/software/tcltk/license.html"]))
-    for name, license_name in PACKAGES.items():
+    for name, license_name in {**PACKAGES, **cloud_dependencies()}.items():
         package_version, files = copy_distribution(name, destination)
         rows.append((name, package_version, license_name, files))
     rows.append(("TkDnD (in tkinterdnd2)", "", "Tcl-style BSD license", tkdnd_license(destination)))

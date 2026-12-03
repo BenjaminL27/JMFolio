@@ -17,6 +17,10 @@ Recently Deleted/
 discovery.json
 discovery-cache.json
 
+# R2 access credentials and per-device cloud catalogs
+*.jmfolio-r2
+Connections/
+
 # Personal imports, exports, screenshots and release archives
 *.zip
 *.cbz

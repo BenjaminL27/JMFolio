@@ -33,6 +33,8 @@ if sys.platform == "darwin":
 elif sys.platform.startswith("linux"):
     datas.append((str(ROOT / "installer" / "JMFolio.desktop.in"), "installer"))
 
+keyring_backend = {"win32": "Windows", "darwin": "macOS"}.get(sys.platform, "SecretService")
+
 a = Analysis(
     [str(ROOT / "folio.py")],
     pathex=[str(ROOT)],
@@ -40,7 +42,7 @@ a = Analysis(
     datas=datas,
     # pycryptodome loads the module of each curve by name, which the analysis cannot see; the
     # update check needs the Ed25519 one. components.py imports jm_source by name.
-    hiddenimports=["tesserocr", "Crypto.PublicKey._edwards", "jm_source", "PIL._tkinter_finder"],
+    hiddenimports=["tesserocr", "Crypto.PublicKey._edwards", "jm_source", "PIL._tkinter_finder", "keyring.backends." + keyring_backend],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
