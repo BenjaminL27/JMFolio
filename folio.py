@@ -2391,6 +2391,8 @@ def jm_message(error):
         return tr("The account name or password was not accepted.")
     if isinstance(error,jm_source.LoggedOut):
         return tr("Your JMComic login expired. Log in again.")
+    if isinstance(error,jm_source.NoPages):
+        return tr("JMComic returned an empty page list. Try again in a moment.")
     if isinstance(error,jm_source.Cancelled):
         return tr("Canceled")
     if isinstance(error,jm_source.Incomplete):
@@ -3857,6 +3859,13 @@ def read_online(number):
         online_opening.discard(number)
         try:
             reading,lengths=future.result()
+        except jm_source.NoPages:
+            # The page list of the first chapter was asked for again, and of every server, and stayed empty.
+            say(tr("Could not open {key} to read online",key=key),"failed")
+            if messagebox.askretrycancel(tr("Could not read online"),
+                                         tr("JMComic returned an empty page list for {key}. Try again?",key=key),parent=root):
+                read_online(number)
+            return
         except Exception as error:
             if session is JM and isinstance(error,jm_source.Unreachable):
                 connection["probed_session"] = None
@@ -3868,12 +3877,6 @@ def read_online(number):
                     log_in(then=lambda:read_online(number))
             else:
                 messagebox.showerror(tr("Could not read online"),f"{key}\n\n{page_problem(error)}",parent=root)
-            return
-        if not sum(lengths):
-            say(tr("Could not open {key} to read online",key=key),"failed")
-            if messagebox.askretrycancel(tr("Could not read online"),
-                                         tr("JMComic returned an empty page list for {key}. Try again?",key=key),parent=root):
-                read_online(number)
             return
         say(tr("Reading {key} online. It is not in your library.",key=key))
         open_reader(OnlineVolume(number,reading,lengths))

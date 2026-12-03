@@ -11,6 +11,7 @@ the system proxy settings.
 from datetime import datetime
 from pathlib import Path
 import threading
+import time
 from urllib.parse import urlsplit
 
 # Imported here, not when first used: each copy of this module, the built-in one or a component's,
@@ -42,6 +43,10 @@ BROWSE = ("day", "week", "month", "latest")
 # The orders the site offers for an account's favorites: by when a comic was put among them, which is the
 # site's own order, or by when the comic was last updated.
 FAVORITE_ORDERS = ("added", "updated")
+# JMComic sometimes answers a chapter with an empty page list though the chapter has pages: as it was seen, the
+# first time a run asks a server for a chapter, and that server has the list the next time. So the same server
+# is asked again after each of these pauses, in seconds, before the other servers are asked, each once.
+EMPTY_LIST_PAUSES = (0.5, 1.0)
 
 
 class JmError(Exception):
@@ -68,6 +73,11 @@ class LoginFailed(JmError):
 
 class LoggedOut(JmError):
     """The site does not take the session for a logged-in account: no login was made, or it has expired."""
+
+
+class NoPages(JmError):
+    """The site gave an empty page list for a chapter, also when asked again and on its other servers."""
+    step = "chapter"
 
 
 class Cancelled(JmError):
@@ -202,9 +212,10 @@ class Reading:
     Chapters and pages count from 0. Several threads may use it.
     """
 
-    def __init__(self, client, album, reconnect=None):
+    def __init__(self, client, album, complete=None):
         self._client, self._album = client, album
-        self._reconnect = reconnect
+        # Asks again for a page list that came empty (see Source.page_list).
+        self._complete = complete or (lambda client, photo, album: (photo, client))
         self.details = describe(album)
         self.chapters = len(album)
         self.titles = [str(entry[2] or "").strip() if len(entry) > 2 else ""
@@ -215,29 +226,29 @@ class Reading:
         self._locks = {}
 
     def _photo(self, chapter):
-        """The chapter with its page list, read from the site the first time it is asked for."""
+        """The chapter with its page list, read from the site the first time it is asked for. A list that
+        stays empty raises NoPages and is asked for anew the next time: a chapter is never taken to have no
+        pages, which would leave it out of the comic."""
         with self._lock:
             lock = self._locks.setdefault(chapter, threading.Lock())
         with lock:
             if chapter in self._photos:
                 return self._photos[chapter]
             photo = self._album[chapter]
-            self._client.check_photo(photo)
+            client = self._client
+            # check_photo takes an empty list for an answer; _complete asks again.
+            client.check_photo(photo)
+            photo, client = self._complete(client, photo, self._album)
             if not photo.page_arr:
-                # check_photo accepts an empty list as complete. Ask for this chapter explicitly.
-                with self._lock:
-                    if self._reconnect is not None:
-                        self._client = self._reconnect(self._client)
-                        self._reconnect = None
-                photo = self._client.get_photo_detail(photo.photo_id, fetch_album=False)
-                photo.from_album = self._album
-            if photo.page_arr:
-                self._photos[chapter] = photo
+                raise NoPages(f"chapter {chapter + 1} of {self.details['number']} came with an empty page list")
+            # The server that had the list is asked for the chapters and the pages that follow.
+            self._client = client
+            self._photos[chapter] = photo
             return photo
 
     def pages(self, chapter):
         try:
-            return len(self._photo(chapter).page_arr or ())
+            return len(self._photo(chapter).page_arr)
         except Exception as error:
             raise translate(error) from error
 
@@ -282,7 +293,8 @@ class Source:
         self._auth = {}
         self._lock = threading.Lock()
         self._option = None
-        self._reading_retries = 0
+        # The server that last had a chapter's page list where the first one asked had none.
+        self._full_lists = None
 
     def _settings(self, folder, image_threads=None):
         return {
@@ -294,7 +306,7 @@ class Source:
             "client": {"cache": False, "retry_times": TRIES - 1, "postman": {"meta_data": request_limits()}},
         }
 
-    def client(self, retry_from=None):
+    def client(self):
         if jmcomic is None:
             raise Unavailable(MISSING)
         with self._lock:
@@ -302,19 +314,48 @@ class Source:
                 jmcomic.JmModuleConfig.disable_jm_log()
                 # The session's option is never used to download, so its folder is never created.
                 self._option = jmcomic.JmOption.construct(self._settings(Path.cwd() / "jmfolio-unused"))
-            if retry_from is None:
-                return self._option.build_jm_client()
-            option = self._option
-            domains = retry_from.get_domain_list()
-            if len(domains) > 1:
-                # A second click can try the next server if the first two both returned an empty list.
-                start = 1 + self._reading_retries % (len(domains) - 1)
-                domains = domains[start:] + domains[:start]
-                self._reading_retries += 1
-        # Keep the login and leave the shared client available for searches and downloads.
-        client = option.new_jm_client(cache=False, cookies=retry_from.get_meta_data("cookies"))
-        client.set_domain_list(domains)
-        return client
+            return self._option.build_jm_client()
+
+    def _elsewhere(self, client):
+        """Clients with client's login that each ask another of its servers first. The server that last had a
+        page list where the first one had none comes first. The shared client stays as it is, for searches
+        and downloads."""
+        domains = list(client.get_domain_list())
+        with self._lock:
+            option, proven = self._option, self._full_lists
+        others = domains[1:]
+        if proven in others:
+            others.remove(proven)
+            others.insert(0, proven)
+        for domain in others:
+            other = option.new_jm_client(cache=False, cookies=client.get_meta_data("cookies"))
+            other.set_domain_list([domain] + [each for each in domains if each != domain])
+            yield other
+
+    def page_list(self, client, photo, album):
+        """photo, a chapter of album that client was asked for, with its page list: asked for again where the
+        list came empty (see EMPTY_LIST_PAUSES), of the same server and then of the others. Returns the
+        chapter, whose list is still empty when every answer was, and the client that got the list, which
+        is the one to ask next."""
+        def ask(using):
+            fresh = using.get_photo_detail(photo.photo_id, fetch_album=False)
+            fresh.from_album = album
+            return fresh
+
+        for pause in EMPTY_LIST_PAUSES:
+            if photo.page_arr:
+                return photo, client
+            time.sleep(pause)
+            photo = ask(client)
+        if photo.page_arr:
+            return photo, client
+        for other in self._elsewhere(client):
+            photo = ask(other)
+            if photo.page_arr:
+                with self._lock:
+                    self._full_lists = other.get_domain_list()[0]
+                return photo, other
+        return photo, client
 
     def lookup(self, number):
         try:
@@ -412,7 +453,7 @@ class Source:
             # A chapter's own number leads to the whole comic, which is read under its own number.
             if str(album.album_id) != str(number):
                 raise NotFound(f"JM{number} is part of JM{album.album_id}")
-            return Reading(client, album, self.client)
+            return Reading(client, album, self.page_list)
         except Exception as error:
             raise translate(error) from error
 
@@ -504,7 +545,7 @@ class Source:
         the OSError itself.
         """
         client = self.client()
-        reconnect = self.client
+        complete = self.page_list
         option = jmcomic.JmOption.construct(self._settings(folder, image_threads))
         control = control if control is not None else new_control()
         state = {"step": "details", "pages": 0, "total": 0, "chapter": 0, "chapters": 0}
@@ -552,10 +593,12 @@ class Source:
 
             def before_photo(self, photo):
                 if not photo.page_arr:
-                    # As in the online reader, an empty chapter can be a transient JM reply.
-                    replacement = reconnect(client).get_photo_detail(photo.photo_id, fetch_album=False)
-                    replacement.from_album = photo.from_album
-                    photo.__dict__.update(replacement.__dict__)
+                    # As in the online reader: an empty list is asked for again before it counts.
+                    found, _ = complete(client, photo, photo.from_album)
+                    if found is not photo:
+                        photo.__dict__.update(found.__dict__)
+                    if not photo.page_arr:
+                        raise NoPages(f"chapter {photo.photo_id} of {number} came with an empty page list")
                 with lock:
                     chapters[str(photo.photo_id)] = chapter_record(photo)
                     state["chapter"] += 1
