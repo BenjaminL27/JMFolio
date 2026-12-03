@@ -255,6 +255,7 @@ ZH = {
     "All favorites": "全部收藏",
     "Show one of the account's folders of favorites, or all favorites.": "只看账号的某一个收藏夹，或者全部收藏。",
     "Load the rest": "继续载入",
+    "Could not load this favorites page. Your login was kept. Try again later.": "这页收藏未能载入，已保留登录状态。请稍后重试。",
     "Try the page that failed again. Scrolling down goes on from there.": "重新取刚才失败的那一页，之后往下滚动继续载入。",
     "Load all": "载入全部",
     "Stop loading": "停止载入",

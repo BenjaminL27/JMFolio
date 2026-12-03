@@ -218,6 +218,51 @@ class JmSourceTests(unittest.TestCase):
         answer.res_data = data
         return answer
 
+    def test_refused_favorites_page_reuses_the_confirmed_login_and_retries_the_same_page(self):
+        pin_jmcomic(self)
+        with self.account_requests(user_id="") as (source, client, request):
+            request.side_effect = [self.reply(None, 401), self.reply({"username": "reader", "s": "renewed"}),
+                                   self.reply({"list": [{"id": "42", "name": "Book"}], "total": 21})]
+            pages = Client([1])
+            with tempfile.TemporaryDirectory() as folder, patch.multiple(client, get_album_detail=pages.get_album_detail,
+                    check_photo=pages.check_photo, download_by_image_detail=pages.download_by_image_detail):
+                for number in ("40", "41"):
+                    source.download(number, Path(folder) / number, image_threads=1)
+                books, total, _ = source.favorites(2, "updated", "9")
+                _, files = source.download(books[0]["number"], Path(folder) / "42", image_threads=1)
+                self.assertEqual(files[0].read_bytes(), b"page 1-1")
+            self.assertEqual(([book["number"] for book in books], total), (["42"], 21))
+            self.assertEqual([call.args[0] for call in request.call_args_list], [client.API_FAVORITE, "/login", client.API_FAVORITE])
+            self.assertEqual(request.call_args_list[0], request.call_args_list[2])
+            self.assertEqual(request.call_args.kwargs["params"], {"page": 2, "folder_id": "9", "o": "mp"})
+            self.assertEqual(client.get_meta_data("cookies"), source.session_data()["cookies"])
+            self.assertEqual(source.session_data()["cookies"]["AVS"], "renewed")
+
+    def test_a_refused_favorites_page_only_expires_a_login_the_account_also_refuses(self):
+        denied = self.reply(None, 401)
+        account = self.reply({"username": "reader"})
+        gateway = self.reply(None, 401)
+        gateway.json.return_value = {"error": "unauthorized"}
+        jm_denied = self.reply(None, 401)
+        jm_denied.http_code = 200
+        with self.account_requests() as (source, client, request):
+            for responses, expected in (([denied, account, denied], jm_source.Unreachable),
+                                        ([denied, ConnectionError("offline")], jm_source.Unreachable),
+                                        ([denied, gateway], jm_source.Unreachable),
+                                        ([denied, jm_denied], jm_source.LoggedOut)):
+                with self.subTest(expected=expected, count=len(responses)):
+                    request.reset_mock()
+                    request.side_effect = responses
+                    with self.assertRaises(expected):
+                        source.favorites()
+                    self.assertEqual(request.call_count, len(responses))
+                    self.assertEqual(source.user, "reader")
+            request.side_effect = [denied, account]
+            self.assertTrue(source.check_session())
+            request.side_effect = [denied, ConnectionError("offline")]
+            with self.assertRaises(jm_source.Unreachable):
+                source.check_session()
+
     def test_the_account_is_read_with_the_login_alone_and_a_new_session_cookie_is_kept(self):
         with self.assertRaises(jm_source.LoggedOut):
             jm_source.Source().account()

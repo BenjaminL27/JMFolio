@@ -400,6 +400,7 @@ class Source:
         self.profile = None
         self._auth = {}
         self._lock = threading.Lock()
+        self._profile_lock = threading.Lock()
         self._option = None
         # The server that last had a chapter's page list where the first one asked had none.
         self._full_lists = None
@@ -514,12 +515,12 @@ class Source:
         return [cls._result(number, info) for number, info in found.content], int(found.total or 0)
 
     @staticmethod
-    def _refused(reply):
-        """Whether the site answered an account request by saying that nobody is logged in."""
-        if reply.http_code == 401:
+    def _refused(reply, *, require_jm_code=False):
+        """A 401 on an account request. Require JM's own response code before expiring a verified login."""
+        if reply.http_code == 401 and not require_jm_code:
             return True
         try:
-            return reply.http_code == 200 and str(reply.json().get("code")) == "401"
+            return reply.http_code in (200, 401) and str(reply.json().get("code")) == "401"
         except Exception:
             return False
 
@@ -540,22 +541,30 @@ class Source:
         session cookie that comes with them is taken into the session (see session_data). Raises LoggedOut
         when nobody is logged in or the site does not take the session's login."""
         try:
-            client, _ = self._account_client()
-            reply = client.req_api("/login", get=False, require_success=False)
-            if self._refused(reply):
-                raise LoggedOut("the site does not accept this session's login")
-            data = reply.res_data
-            if not isinstance(data, dict) or not data.get("username"):
-                raise Unreachable("The site's answer holds no account.")
-            renewed = str(data.get("s") or "")
-            cookies = dict(client.get_meta_data("cookies") or {})
-            if renewed and cookies.get("AVS") != renewed:
-                cookies["AVS"] = renewed
-                client["cookies"] = cookies
+            # A profile read can rotate AVS. Serialize these reads so a concurrent check uses the latest cookie.
+            with self._profile_lock:
+                if not self.user:
+                    raise LoggedOut("no account is logged in")
+                client = self.client()
+                reply = client.req_api("/login", get=False, require_success=False)
+                if self._refused(reply, require_jm_code=True):
+                    raise LoggedOut("the site does not accept this session's login")
+                if not reply.is_success:
+                    raise Unreachable("The account request could not be verified.")
+                data = reply.res_data
+                if not isinstance(data, dict) or not data.get("username"):
+                    raise Unreachable("The site's answer holds no account.")
+                renewed = str(data.get("s") or "")
                 with self._lock:
-                    self._auth = {**self._auth, "cookies": cookies}
-            self.profile = describe_account(data)
-            return self.profile
+                    if not self.user:
+                        raise LoggedOut("no account is logged in")
+                    cookies = dict(client.get_meta_data("cookies") or {})
+                    if renewed and cookies.get("AVS") != renewed:
+                        cookies["AVS"] = renewed
+                        client["cookies"] = cookies
+                        self._auth = {**self._auth, "cookies": cookies}
+                    self.profile = describe_account(data)
+                    return self.profile
         except JmError:
             raise
         except Exception as error:
@@ -636,10 +645,14 @@ class Source:
             client = self.client()
             constants = jmcomic.JmMagicConstants
             by = constants.ORDER_FF_UPDATE_TIME if order == "updated" else constants.ORDER_FF_FAVORITE_TIME
-            reply = client.req_api(client.API_FAVORITE, require_success=False,
-                                   params={"page": page, "folder_id": str(folder), "o": by})
+            params = {"page": page, "folder_id": str(folder), "o": by}
+            reply = client.req_api(client.API_FAVORITE, require_success=False, params=params)
             if self._refused(reply):
-                raise LoggedOut("the site does not accept this session's login")
+                # A refusal of this page alone must not discard the user's login. The profile also renews AVS.
+                self.account()
+                reply = client.req_api(client.API_FAVORITE, require_success=False, params=params)
+                if self._refused(reply):
+                    raise Unreachable("The site refused the favorites page for a verified account.")
             data = reply.res_data
             if not isinstance(data, dict) or not isinstance(data.get("list"), list):
                 raise Unreachable("The site's answer holds no list of favorites.")
@@ -714,14 +727,17 @@ class Source:
         self.profile = None
 
     def check_session(self):
-        """A read-only account request. Only JM's explicit unauthenticated reply expires a login."""
+        """Check the saved login. Confirm a refused favorites request against the account itself."""
         try:
             client = self.client()
             reply = client.req_api(client.API_FAVORITE, require_success=False, params={"page": 1, "folder_id": "0"})
             if self._refused(reply):
-                return False
+                self.account()
+                return True
             if reply.is_success and isinstance(reply.res_data, dict) and "list" in reply.res_data:
                 return True
+        except LoggedOut:
+            return False
         except Exception:
             pass
         raise Unreachable("The saved login could not be checked.")
@@ -740,8 +756,8 @@ class Source:
         with self._lock:
             self._option = None
             self._auth = {}
-        self.user = None
-        self.profile = None
+            self.user = None
+            self.profile = None
 
     def test_catalog(self):
         """Read the public list that Explore opens first, using this session's shared client."""

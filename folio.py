@@ -5675,6 +5675,7 @@ def load_favorites(results,place):
     """Fetch the next page of the favorites of place, a folder and an order, into results."""
     folder,order=place
     page,run,session=results["page"]+1,favorite_view["run"],JM
+    login=session.session_data()
     before=len(results["items"])
     got={}
     results["error"]=""
@@ -5700,8 +5701,10 @@ def load_favorites(results,place):
             near_the_end()
     def failed(error):
         favorite_view["all"]=False
-        if isinstance(error,jm_source.LoggedOut):
-            login_expired(session)
+        if isinstance(error,jm_source.LoggedOut) and login_expired(session,login):
+            return
+        if isinstance(error,(jm_source.LoggedOut,jm_source.Unreachable)):
+            results["error"]=tr("Could not load this favorites page. Your login was kept. Try again later.")
     load_results(work,page,done,results,failed,wanted)
 
 def near_the_end():
@@ -5803,6 +5806,8 @@ def load_results(work,page,done=None,results=None,failed=None,wanted=None):
             root.after(100,finish)
             return
         jm_futures.discard(future)
+        if results is favorite_results and session is JM:
+            keep_session(session)
         if not in_use(results) or (wanted is not None and not wanted()):
             return
         results["busy"]=False
@@ -6289,10 +6294,10 @@ def update_login_button():
             search_mode.set("jm")
             set_search_mode()
 
-def login_expired(session):
-    """JMComic does not take session's login any more: forget it, as logging out does, and say so."""
-    if session is not JM:
-        return
+def login_expired(session,login):
+    """Forget the refused login only if it is still in use when the background check finishes."""
+    if session is not JM or login!=session.session_data():
+        return False
     try:
         write_session(library,None)
     except OSError as error:
@@ -6301,10 +6306,12 @@ def login_expired(session):
     use_jm_session(jm_source.Source())
     say(tr("Your JMComic login expired. Log in again."),"stopped")
     try_new_component()
+    return True
 
 def check_saved_login(session):
     if session is not JM or not session.user:
         return
+    login=session.session_data()
     future=jm_call(session.check_session)
     def finish():
         if not future.done():
@@ -6319,8 +6326,10 @@ def check_saved_login(session):
             # An offline launch keeps the session and retries without blocking the local library.
             root.after(60000,lambda:check_saved_login(session))
             return
-        if not valid:
-            login_expired(session)
+        if valid:
+            keep_session(session)
+        else:
+            login_expired(session,login)
     root.after(150,finish)
 
 def use_jm_session(session):
@@ -6762,6 +6771,7 @@ class AccountWindow:
         """The site did not take the login for a request about the account. Whether it has expired is asked the
         way the start of JMFolio asks it; only then is the login forgotten."""
         self.problem[part]=tr("Checking the login…")
+        login=session.session_data()
         future=jm_call(session.check_session)
         def finish():
             if not future.done():
@@ -6775,9 +6785,9 @@ class AccountWindow:
             except jm_source.JmError as error:
                 self.problem[part]=jm_message(error)
             else:
-                if not valid:
-                    login_expired(session)
+                if not valid and login_expired(session,login):
                     return
+                keep_session(session)
                 self.problem[part]=tr("JMComic did not take this request. Click Refresh to try again later, or log out and log in again.")
             self.fill()
         root.after(150,finish)
