@@ -8,7 +8,7 @@ error kinds below into messages.
 Writes go only to the folder each download is given. jmcomic's logging is turned off, and it follows
 the system proxy settings.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import re
 import threading
@@ -29,7 +29,7 @@ except ImportError as error:
 else:
     MISSING = ""
 
-INTERFACE = 5
+INTERFACE = 6
 # A request gives up when the site does not connect within this many seconds, or sends nothing for as long.
 NO_RESPONSE_LIMIT = 10
 # Tries of one request, the first one included.
@@ -53,6 +53,8 @@ EMPTY_LIST_PAUSES = (0.5, 1.0)
 SITE_TIME = timezone(timedelta(hours=8))
 # What the site says when the account has been checked in today, in its two ways of writing Chinese.
 ALREADY_CHECKED_IN = ("今天已經簽到過了", "今天已经签到过了", "已完成打卡", "已經簽到", "已经签到")
+# The months as the site writes them in the day of a comment, such as "Mar 24, 2025".
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
 
 class JmError(Exception):
@@ -244,6 +246,28 @@ def check_in_result(message):
     return None
 
 
+def comment_day(text):
+    """The day a comment was written as YYYY-MM-DD, from the site's "Mar 24, 2025" or seconds since 1970; anything
+    else as the site writes it."""
+    text = str(text or "").strip()
+    found = re.fullmatch(r"([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2}),?\s+(\d{4})", text)
+    if found and found[1].lower() in MONTHS:
+        try:
+            return date(int(found[3]), MONTHS.index(found[1].lower()) + 1, int(found[2])).isoformat()
+        except ValueError:
+            return text
+    return (day_of(text) or text) if text.isdigit() and len(text) >= 9 else text
+
+
+def describe_comment(comment):
+    """A jmcomic comment on a comic as plain values: its id, the name its writer shows, its day (see comment_day),
+    its likes, None where the site leaves them out, its text without the site's markup, whether its writer marked it
+    as giving the story away, and its replies the same way, in the site's order."""
+    return {"id": str(comment.comment_id or ""), "name": str(comment.nickname or comment.username or "").strip(),
+            "day": comment_day(comment.created_at), "likes": comment.likes, "text": str(comment.content or "").strip(),
+            "spoiler": bool(comment.is_spoiler), "replies": [describe_comment(reply) for reply in comment.replies or []]}
+
+
 # The website's address in use, found once in a run through the site's permanent address (see Source.website).
 _website = {"address": ""}
 
@@ -270,6 +294,8 @@ def describe(album):
         # As the site gives them: digits, or a rounded figure such as 1K.
         "likes": str(getattr(album, "likes", "") or "").strip(),
         "views": str(getattr(album, "views", "") or "").strip(),
+        # The number of comments the site counts, None where it does not say.
+        "comments": number(getattr(album, "comment_count", None)),
     }
 
 
@@ -627,6 +653,18 @@ class Source:
             return results, total, folders
         except JmError:
             raise
+        except Exception as error:
+            raise translate(error) from error
+
+    def comments(self, number, page=1):
+        """A page of the comments on comic number, newest first as the site gives them, and how many comments
+        the site counts for the comic, replies left out, None where it does not say: ([comment], total), each
+        comment as describe_comment gives it. The site gives 10 comments to a page, each with its replies.
+        Reading them needs no login."""
+        try:
+            found = self.client().album_pagination(str(number), page=page)
+            total = found.total if isinstance(found.total, int) else None
+            return [describe_comment(each) for each in found.content], total
         except Exception as error:
             raise translate(error) from error
 

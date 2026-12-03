@@ -106,6 +106,8 @@ root.minsize(820,520)
 # The side with the buttons and the details of what is selected, and the cover shown there.
 SIDE_WIDTH=360
 SIDE_COVER=(320,340)
+# The text in the side's panels wraps at this width: the side less its padding and the place of its scroll bar.
+PANEL_WRAP=SIDE_WIDTH-40
 # The last library is remembered next to the program, so deleting the program folder
 # and the library leaves nothing behind. None means this copy saves no pointer.
 POINTER = pointer_file()
@@ -4948,6 +4950,16 @@ def open_reader(volume):
     ttk.Button(tools_bar,style="Reader.TButton",text=tr("Fit to window"),command=lambda:set_zoom(1.0)).pack(side="left",padx=8)
     screen_button=ttk.Button(tools_bar,style="Reader.TButton",text=tr("Full screen"),command=toggle_fullscreen)
     screen_button.pack(side="right")
+    def comments_title():
+        title=comic_title(volume.key)
+        if not title and volume.online:
+            title=volume.reading.details.get("title","")
+            title=clean_title(title) or title
+        return title
+    comments_button=ttk.Button(tools_bar,style="Reader.TButton",text=tr("Comments"),
+                               command=lambda:show_comments(volume.key[2:],comments_title()))
+    comments_button.pack(side="right",padx=(8,0))
+    hint(comments_button)
     if isinstance(volume, CloudVolume):
         def keep_cloud_volume():
             if volume.fingerprint not in availability["hashes"].get(volume.key,set()):
@@ -6069,16 +6081,16 @@ def show_panel(panel):
     """The buttons of one library comic, of several, or of a JM result, above the details."""
     for each in (single_panel,multi_panel,result_panel):
         if each is not panel:
-            each.pack_forget()
+            each.grid_remove()
         elif not each.winfo_manager():
-            each.pack(fill="x",before=info_frame)
+            each.grid(row=0,column=0,sticky="ew")
 
 def show_info(key,text,cover=None,load_cover=None,note="",links=()):
     """Fill the area below the buttons with a cover, or note in its place, and text.
 
     cover names the picture and load_cover() gives its PhotoImage. links are the tags in text, as
     (start, end, key): each can be clicked. The same content again changes nothing, so a refresh does
-    not scroll the area back; the details of another key start at the top.
+    not scroll the side back; the side of another key starts at the top, at its buttons.
     """
     signature=(key,text,cover,note,tuple(links),tuple(tag_filter))
     if signature==info["shown"]:
@@ -6091,11 +6103,12 @@ def show_info(key,text,cover=None,load_cover=None,note="",links=()):
             note=tr("Cover unavailable")
     top=info_text.yview()[0] if key is not None and key==info["key"] else 0.0
     info_text.configure(state="normal")
-    info_text.delete("1.0","end")
+    # Up to the last newline: a deletion that takes it takes the newline before the mark instead.
+    info_text.delete("details","end-1c")
     if photo is not None:
         info_text.image_create("end",image=photo)
         info_text.insert("end","\n")
-        info_text.tag_add("cover","1.0","2.0")
+        info_text.tag_add("cover","details","end-1c")
     elif note:
         info_text.insert("end",note+"\n","cover")
     position=0
@@ -6173,13 +6186,14 @@ def update_result_actions(number):
     elif cloud.books.get(key,{}).get("editions"):
         choices=[(tr("Show in library"),lambda:go_to_library(key)),(tr("Save to this device"),lambda:receive_cloud(key,cloud.books[key]))]
     choices.append((tr("Read online"),lambda:read_online(number)))
+    choices.append((tr("Comments"),lambda:show_comments(number,comic_title(key))))
     offer(result_actions,result_choices,choices)
     for button,(text,_) in zip(result_choices,choices):
         if text==tr("Upload to cloud") and not cloud.writable:
             button.configure(state="disabled")
             continue
         button.configure(state="disabled" if text not in (tr("Show in library"),tr("Cancel this download"),tr("Test connection…"),
-                                                           tr("Read"),tr("Read online"))
+                                                           tr("Read"),tr("Read online"),tr("Comments"))
                          and (switch_pending or tasks.stopping) else "normal")
     result_state.set(task_text(key))
 
@@ -6203,8 +6217,9 @@ def show_result_detail(number):
                             (field_name("Updated"),found.get("updated") or item.get("updated",""))):
             if value:
                 lines.append(f"{label}\n{value}")
-        # Rounded figures, as the site gives them.
-        popularity=[tr(text,count=found[field]) for text,field in (("Likes {count}","likes"),("Views {count}","views")) if found.get(field)]
+        # Rounded figures, as the site gives them, and the number of comments.
+        popularity=[tr(text,count=found[field]) for text,field in (("Likes {count}","likes"),("Views {count}","views"),
+                                                                   ("Comments {count}","comments")) if found.get(field)]
         if popularity:
             lines.append(" · ".join(popularity))
     result_details.set("\n\n".join(lines))
@@ -6838,6 +6853,265 @@ class AccountWindow:
 
 account_window=AccountWindow()
 
+class CommentsWindow:
+    """The comments on one JM comic as JMComic has them, newest first, each with its replies. A page of ten is read
+    when the list ends less than a screenful below what is seen, one request at a time. Read only: the text can be
+    selected and copied. A comment its writer marked as giving the story away shows when clicked. What was read
+    stays for the run, until Refresh reads it anew."""
+
+    def __init__(self,number,title):
+        self.number,self.title=str(number),title
+        self.window=None
+        self.check=self.popup=None
+        # The comments that give the story away which were clicked to show, by id, and the ones still hidden in the
+        # text, by their tag, with their words.
+        self.revealed,self.hidden=set(),{}
+        self.reset()
+
+    def reset(self):
+        """Nothing read yet."""
+        self.comments,self.ids,self.total,self.page=[],set(),None,0
+        self.busy,self.problem,self.ended,self.shown=False,"",False,0
+
+    def open(self):
+        return self.window is not None and self.window.winfo_exists()
+
+    def more_to_read(self):
+        """Whether the site has comments not read yet: until a page brings none that is new, or as many as the
+        site counts have come."""
+        return not self.ended and (self.total is None or len(self.comments)<self.total)
+
+    def show(self):
+        """Open the window, or bring it to the front. The first page is read if nothing has been."""
+        if not self.open():
+            self.build()
+        if not self.comments and not self.ended and not self.busy:
+            self.read()
+        self.fill()
+        self.window.deiconify()
+        self.window.lift()
+        self.window.focus_set()
+
+    def close(self):
+        if self.open():
+            self.window.destroy()
+        self.window=None
+
+    def build(self):
+        window=self.window=dialogs.Window(root)
+        window.title(tr("Comments · {key} {title}",key="JM"+self.number,title=self.title[:60]).strip())
+        window.geometry(f"{theme.px(560)}x{theme.px(640)}")
+        window.minsize(theme.px(360),theme.px(280))
+        window.protocol("WM_DELETE_WINDOW",self.close)
+        window.bind("<Escape>",lambda _:self.close())
+        self.shown,self.hidden=0,{}
+        frame=ttk.Frame(window,padding=12)
+        frame.pack(fill="both",expand=True)
+        top=ttk.Frame(frame)
+        top.pack(fill="x")
+        self.summary=tk.StringVar(master=window)
+        ttk.Label(top,textvariable=self.summary).pack(side="left")
+        self.refresh_button=ttk.Button(top,text=tr("Refresh"),command=self.refresh)
+        self.refresh_button.pack(side="right")
+        hint(self.refresh_button,tr("Read the comments from JMComic again, from the newest."),lambda:tr("Reading comments from JMComic…"))
+        bottom=ttk.Frame(frame)
+        bottom.pack(side="bottom",fill="x")
+        self.state_text=tk.StringVar(master=window)
+        self.state_label=WrapLabel(bottom,330,textvariable=self.state_text,justify="left")
+        self.state_label.pack(side="left")
+        ttk.Button(bottom,text=tr("Close"),command=self.close).pack(side="right")
+        self.retry_button=ttk.Button(bottom,text=tr("Try again"),command=self.read)
+        area=ttk.Frame(frame)
+        area.pack(fill="both",expand=True,pady=8)
+        text=self.text=tk.Text(area,wrap="word",width=1,height=1,relief="flat",borderwidth=0,highlightthickness=0,padx=10,
+                               pady=4,spacing2=2,font="TkDefaultFont",takefocus=False,state="disabled")
+        self.bar=ttk.Scrollbar(area,command=text.yview)
+        text.configure(yscrollcommand=self.scrolled)
+        self.bar.pack(side="right",fill="y")
+        text.pack(side="left",fill="both",expand=True)
+        self.bold=tkfont.nametofont("TkDefaultFont").copy()
+        self.bold.configure(weight="bold")
+        text.tag_configure("name",font=self.bold)
+        # A comment's first line stands apart from the comment above; a reply's less, and replies are set in.
+        text.tag_configure("first",spacing1=theme.px(14))
+        text.tag_configure("reply-first",spacing1=theme.px(8))
+        text.tag_configure("reply",lmargin1=theme.px(24),lmargin2=theme.px(24))
+        self.colors()
+        text.tag_bind("spoiler","<Enter>",lambda _:text.configure(cursor="hand2"))
+        text.tag_bind("spoiler","<Leave>",lambda _:text.configure(cursor="xterm"))
+        text.tag_bind("spoiler","<ButtonRelease-1>",self.reveal)
+        menu=tk.Menu(text,tearoff=False)
+        menu.add_command(label=tr("Copy"),command=lambda:text.event_generate("<<Copy>>"))
+        menu.add_command(label=tr("Select all"),command=self.select_all)
+        def context(event):
+            text.focus_set()
+            menu.entryconfigure(0,state="normal" if text.tag_ranges("sel") else "disabled")
+            self.popup=menus.popup(menu,event.x_root,event.y_root)
+            return "break"
+        # Tk gives a read-only text the focus on a click on Windows only; without it the selection does not show.
+        text.bind("<Button-1>",lambda _:text.focus_set(),add="+")
+        for key_event in (f"<{MOD}-a>",f"<{MOD}-A>"):
+            text.bind(key_event,self.select_all)
+        for button_event in ("<Button-3>",)+(("<Button-2>","<Control-Button-1>") if WINDOWING=="aqua" else ()):
+            text.bind(button_event,context)
+
+    def colors(self):
+        """The colors of parts of the text, which are not options of the widget, in the palette in use."""
+        self.text.tag_configure("meta",foreground=theme.color("muted"))
+        self.text.tag_configure("spoiler",foreground=theme.color("accent"),underline=True)
+
+    def select_all(self,_=None):
+        self.text.tag_add("sel","1.0","end-1c")
+        return "break"
+
+    def read(self):
+        """Read the next page from the site in the background."""
+        if self.busy:
+            return
+        session,page=JM,self.page+1
+        self.busy,self.problem=True,""
+        self.fill()
+        future=jm_call(session.comments,self.number,page)
+        def finish():
+            if not future.done():
+                root.after(150,finish)
+                return
+            jm_futures.discard(future)
+            self.busy=False
+            try:
+                comments,total=future.result()
+            except Exception as error:
+                self.problem=jm_message(error)
+            else:
+                self.page=page
+                if total is not None:
+                    self.total=total
+                # A comment posted meanwhile moves the others to the next page: what came already comes once.
+                fresh=[each for each in comments if not each["id"] or each["id"] not in self.ids]
+                self.ids.update(each["id"] for each in fresh)
+                self.comments+=fresh
+                self.ended=not fresh
+            self.fill()
+        root.after(150,finish)
+
+    def refresh(self):
+        """Read the comments anew, from the newest."""
+        if not self.busy:
+            self.reset()
+            self.read()
+
+    def add(self,comment,reply=False):
+        """Put comment, and its replies after it, at the end of the text."""
+        text,margin=self.text,(("reply",) if reply else ())
+        text.insert("end",comment["name"] or "—",("name","reply-first" if reply else "first")+margin)
+        meta=" · ".join(each for each in (comment["day"],tr("Likes {count}",count=comment["likes"]) if comment["likes"] else "") if each)
+        if meta:
+            text.insert("end","   "+meta,("meta",)+margin)
+        text.insert("end","\n",margin)
+        key=comment["id"] or str(id(comment))
+        words=comment["text"] or tr("(no text)")
+        if comment["spoiler"] and key not in self.revealed:
+            tag="spoiler:"+key
+            self.hidden[tag]=(words,margin)
+            text.insert("end",tr("This comment gives the story away. Click to show it."),("spoiler",tag)+margin)
+        else:
+            text.insert("end",words,margin)
+        text.insert("end","\n",margin)
+        for each in comment["replies"]:
+            self.add(each,True)
+
+    def reveal(self,event):
+        """Show the comment whose notice was clicked; not at the end of dragging a selection over it."""
+        if self.text.tag_ranges("sel"):
+            return
+        tag=next((each for each in self.text.tag_names(f"@{event.x},{event.y}") if each.startswith("spoiler:")),None)
+        if tag not in self.hidden:
+            return
+        words,margin=self.hidden.pop(tag)
+        start,end=(str(index) for index in self.text.tag_ranges(tag)[:2])
+        self.text.configure(state="normal",cursor="xterm")
+        self.text.delete(start,end)
+        self.text.insert(start,words,margin)
+        self.text.configure(state="disabled")
+        self.revealed.add(tag[len("spoiler:"):])
+
+    def fill(self):
+        """Show what has been read that the text does not show yet, and how far the reading is."""
+        if not self.open():
+            return
+        text=self.text
+        text.configure(state="normal")
+        if self.shown==0:
+            text.delete("1.0","end")
+            self.hidden={}
+        for comment in self.comments[self.shown:]:
+            self.add(comment)
+        self.shown=len(self.comments)
+        text.configure(state="disabled")
+        count=len(self.comments)
+        if not count:
+            self.summary.set("")
+        elif self.total is not None and count<self.total:
+            self.summary.set(tr("{total} comments, {shown} shown",total=self.total,shown=count))
+        else:
+            self.summary.set(tr("{count} comments",count=max(count,self.total or 0)))
+        kind=""
+        if self.busy:
+            state=tr("Reading comments from JMComic…")
+        elif self.problem:
+            state,kind=tr("Could not read the comments: {reason}",reason=self.problem),"failed"
+        elif self.more_to_read():
+            state=tr("Scroll down for more.")
+        else:
+            state=tr("That is every comment.") if count else tr("No one has commented on this comic yet.")
+        self.state_text.set(state)
+        self.state_label.configure(foreground=theme.color(STATUS_COLORS[kind]) if kind else "")
+        if self.problem and not self.busy:
+            self.retry_button.pack(side="right",padx=(0,6))
+        else:
+            self.retry_button.pack_forget()
+        self.refresh_button.configure(state="disabled" if self.busy else "normal")
+        self.near_the_end()
+
+    def scrolled(self,first,last):
+        self.bar.set(first,last)
+        self.near_the_end()
+
+    def near_the_end(self):
+        """Look in a moment whether the next page is needed: when the text was scrolled or grew, and when a page
+        has arrived."""
+        if self.check is None and self.open():
+            self.check=self.window.after(150,self.more)
+
+    def more(self):
+        """Read the next page when the list ends less than a screenful below what is seen. Not after a page failed:
+        Try again reads it."""
+        self.check=None
+        if not self.open() or self.busy or self.problem or not self.more_to_read():
+            return
+        first,last=self.text.yview()
+        if 1-last<last-first:
+            self.read()
+
+# The comments read in this run, by comic number, each with its window while that is open.
+comment_windows={}
+
+def show_comments(number,title=""):
+    """Open the window of the comments on JM comic number, or bring it to the front."""
+    number=str(number)
+    window=comment_windows.get(number)
+    if window is None:
+        window=comment_windows[number]=CommentsWindow(number,title)
+    elif title:
+        window.title=title
+    window.show()
+
+def recolor_comments():
+    for each in comment_windows.values():
+        if each.open():
+            each.colors()
+theme.listeners.append(recolor_comments)
+
 def keep_session(session):
     """The site may send a new session cookie with the account's details: a login kept in the library keeps the new one."""
     saved=read_session(library)
@@ -6865,6 +7139,7 @@ def button_help(text):
         tr("Import ZIP…"): tr("Choose this comic's ZIP on this computer; it is copied into the library."),
         tr("Read online"): tr("Read this comic from JMComic now, without downloading it. Nothing is added to the library."),
         tr("Read"): tr("Open the reader on this comic."),
+        tr("Comments"): tr("Read what people say about this comic on JMComic. JMFolio only shows the comments; it does not post any."),
         tr("Show in library"): tr("Go to this comic in your library."),
         tr("Cancel this download"): tr("Stop this download. The pages it has fetched are removed."),
         tr("Cancel this check"): tr("Stop checking this comic's details."),
@@ -7196,9 +7471,18 @@ def paste_into_search(event):
 search_box.bind(f"<{MOD}-v>", paste_into_search)
 body=ttk.Frame(root,padding=14); body.pack(fill="both",expand=True)
 side=ttk.Frame(body,width=theme.px(SIDE_WIDTH),padding=8); side.pack(side="right",fill="y"); side.pack_propagate(False)
-# The side shows the buttons of one library comic, of several, or of a JM search result (one of three panels),
-# and below them the cover and the details, which scroll when they do not fit.
-single_panel=ttk.Frame(side)
+# The side is one read-only text that scrolls as a whole when it does not fit: at its top the buttons of one library
+# comic, of several, or of a JM search result (one of three panels, in a frame put into the text), below them the
+# cover and the details. The details can be selected and copied. details and result_details keep the same words for
+# whoever reads them back.
+info_frame=ttk.Frame(side); info_frame.pack(fill="both",expand=True)
+info={"shown":None,"key":None,"photo":None,"menu":None}
+info_text=tk.Text(info_frame,wrap="word",width=1,height=1,relief="flat",borderwidth=0,highlightthickness=0,padx=0,pady=0,
+                  font="TkDefaultFont",background=style.lookup("TFrame","background"),takefocus=False,state="disabled")
+# Over the buttons the pointer is a window's, not the text's.
+panels=ttk.Frame(info_text,padding=(0,0,0,10),cursor="left_ptr" if WINDOWING=="x11" else "arrow")
+panels.columnconfigure(0,weight=1)
+single_panel=ttk.Frame(panels)
 selection_buttons=[]
 for action,func in [("Read",read),("Edit details…",edit),("Verify and update details",verify_selected),("Manage files…",manage_files),("Move to Recently Deleted",delete_entry)]:
     button=ttk.Button(single_panel,text=tr(action),command=func)
@@ -7208,6 +7492,9 @@ read_button=selection_buttons[0]
 online_button=ttk.Button(single_panel,text=tr("Read online"),command=lambda:read_online(current()[2:]) if current() else None)
 online_button.pack(fill="x",pady=2)
 selection_buttons.append(online_button)
+comments_button=ttk.Button(single_panel,text=tr("Comments"),command=lambda:show_comments(current()[2:],comic_title(current())) if current() else None)
+comments_button.pack(fill="x",pady=2)
+selection_buttons.append(comments_button)
 upload_button=ttk.Button(single_panel,text=tr("Upload to cloud"),command=lambda:upload_selected(selected_keys()))
 upload_button.pack(fill="x",pady=2)
 hint(upload_button,why=lambda:tr("Connect with cloud write access to upload.") if not cloud.writable else selection_reason())
@@ -7217,14 +7504,14 @@ review_button=ttk.Button(single_panel,command=review_ocr)
 # For a comic without a readable ZIP: Download to library and Import ZIP…; while it downloads, its progress.
 download_box=ttk.Frame(single_panel)
 download_text=tk.StringVar()
-download_label=WrapLabel(download_box,SIDE_WIDTH-20,textvariable=download_text,justify="left")
+download_label=WrapLabel(download_box,PANEL_WRAP,textvariable=download_text,justify="left")
 download_label.pack(anchor="w",pady=(0,2))
 download_actions=ttk.Frame(download_box); download_actions.pack(fill="x")
 download_choices=[ttk.Button(download_actions) for _ in range(5)]
-single_panel.pack(fill="x")
-multi_panel=ttk.Frame(side)
+single_panel.grid(row=0,column=0,sticky="ew")
+multi_panel=ttk.Frame(panels)
 multi_text=tk.StringVar()
-WrapLabel(multi_panel,SIDE_WIDTH-20,textvariable=multi_text,justify="left").pack(anchor="w",pady=(0,8))
+WrapLabel(multi_panel,PANEL_WRAP,textvariable=multi_text,justify="left").pack(anchor="w",pady=(0,8))
 # Each batch action takes the selection of the moment it is clicked.
 multi_download=ttk.Button(multi_panel,command=lambda:download_selected())
 multi_download.pack(fill="x",pady=2)
@@ -7236,17 +7523,18 @@ multi_export=ttk.Button(multi_panel,text=tr("Export selected to Excel…"),comma
 multi_export.pack(fill="x",pady=2)
 multi_trash=ttk.Button(multi_panel,text=tr("Move selected to Recently Deleted"),command=lambda:delete_entries(selected_keys()))
 multi_trash.pack(fill="x",pady=2)
-result_panel=ttk.Frame(side)
+result_panel=ttk.Frame(panels)
 result_actions=ttk.Frame(result_panel); result_actions.pack(fill="x")
 result_choices=[ttk.Button(result_actions) for _ in range(8)]
 result_state=tk.StringVar(); result_details=tk.StringVar()
-WrapLabel(result_panel,SIDE_WIDTH-20,textvariable=result_state,justify="left").pack(anchor="w",pady=(6,0))
-# Read-only text: it can be selected and copied, and the wheel scrolls it. details and result_details keep
-# the same words for whoever reads them back.
-info_frame=ttk.Frame(side); info_frame.pack(fill="both",expand=True,pady=(10,0))
-info={"shown":None,"key":None,"photo":None,"menu":None}
-info_text=tk.Text(info_frame,wrap="word",width=1,height=1,relief="flat",borderwidth=0,highlightthickness=0,padx=0,pady=0,
-                  font="TkDefaultFont",background=style.lookup("TFrame","background"),takefocus=False,state="disabled")
+WrapLabel(result_panel,PANEL_WRAP,textvariable=result_state,justify="left").pack(anchor="w",pady=(6,0))
+# The panels stay at the top of the text, as wide as it; show_info replaces what follows the mark details.
+info_text.configure(state="normal")
+info_text.window_create("1.0",window=panels)
+info_text.insert("end","\n")
+info_text.mark_set("details","end-1c"); info_text.mark_gravity("details","left")
+info_text.configure(state="disabled")
+info_text.bind("<Configure>",lambda event:panels.columnconfigure(0,minsize=event.width),add="+")
 info_text.tag_configure("cover",justify="center",spacing3=8)
 # A tag in the details filters the library by it when clicked; the ones the filter has are underlined.
 info_text.tag_configure("tag",foreground=theme.color("accent"))
@@ -7281,7 +7569,7 @@ info_bar.grid(row=0,column=1,sticky="ns",padx=(2,0)); info_bar.grid_remove()
 info_frame.columnconfigure(0,weight=1); info_frame.columnconfigure(1,minsize=info_bar.winfo_reqwidth()+2)
 info_frame.rowconfigure(0,weight=1)
 def select_info(_=None):
-    info_text.tag_add("sel","1.0","end-1c")
+    info_text.tag_add("sel","details","end-1c")
     return "break"
 info_menu=tk.Menu(info_text,tearoff=False)
 info_menu.add_command(label=tr("Copy"),command=lambda:info_text.event_generate("<<Copy>>"))
@@ -7298,7 +7586,7 @@ for key_event in (f"<{MOD}-a>",f"<{MOD}-A>"):
     info_text.bind(key_event,select_info)
 for button_event in ("<Button-3>",)+(("<Button-2>","<Control-Button-1>") if WINDOWING=="aqua" else ()):
     info_text.bind(button_event,info_context)
-# The wheel scrolls the details from anywhere in the side panel.
+# The wheel scrolls the side from anywhere on it, over its buttons too.
 root.bind_class("InfoWheel","<MouseWheel>",lambda event:info_text.event_generate("<MouseWheel>",delta=event.delta))
 if tk.TkVersion>=9:
     root.bind_class("InfoWheel","<TouchpadScroll>",lambda event:info_text.event_generate("<TouchpadScroll>",delta=event.delta))
@@ -7311,6 +7599,7 @@ def wheel_scrolls_info(widget):
         if child not in (info_text,info_bar):
             wheel_scrolls_info(child)
 wheel_scrolls_info(side)
+wheel_scrolls_info(panels)
 # Above the list in JM mode.
 result_bar=ttk.Frame(body)
 result_text=tk.StringVar()
