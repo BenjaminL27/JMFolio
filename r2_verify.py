@@ -58,6 +58,7 @@ def verify_cloud(store, key, local, session, folder, download, inspect_zip, fiel
         digest = archive["prepared"][1]
         # An unknown import is personal until its bytes match JM or a later JM release is observed.
         publish = bool(editions and (managed or digest in editions or doc.get("observed") and doc["observed"] != manifest))
+        matching_cloud_zip = not managed and digest in editions
         if not publish and not managed and editions:
             candidates = []
             for h, item in editions.items():
@@ -67,8 +68,15 @@ def verify_cloud(store, key, local, session, folder, download, inspect_zip, fiel
             match = matching_edition(candidates, set(editions), archive["zip"], archive["prepared"][0], digest, check)
             prior, extended = (None, False) if match else earlier_edition(
                 candidates, set(editions), archive["zip"], archive["prepared"][0], check)
-            if match or prior:
-                managed = ((match or prior).fingerprint, editions[(match or prior).fingerprint])
+            if match:
+                # Identical reading pages do not make the ZIP interchangeable: an import can contain
+                # a custom filename or attachments. Track the original bytes just as the local check does.
+                matching_cloud_zip = True
+                digest = match.fingerprint
+                archive = dict(archive, zip=match.path, prepared=(match.pages, digest), pages=len(match.pages))
+                managed = (digest, editions[digest])
+            elif prior:
+                managed = (prior.fingerprint, editions[prior.fingerprint])
             publish = bool(match or prior or extended)
         if publish and writable:
             cover = doc.get("cover", "")
@@ -76,10 +84,10 @@ def verify_cloud(store, key, local, session, folder, download, inspect_zip, fiel
                                 manifest=manifest, previous=managed[0] if managed else None,
                                 repair=bool(managed and managed[0] in damaged))
             result["doc"] = doc
-        elif publish:
+        elif publish and not matching_cloud_zip:
             result["notice"] = tr("JM has an update. Cloud write access is required.")
             archive = None
-            if managed and managed[0] not in damaged:
+            if managed and managed[1].get("manifest") and managed[0] not in damaged:
                 # A read-only connection can reuse the published ZIP, but cannot roll a locally current
                 # JM edition back to the stale cloud revision.
                 latest = not local_jm or local_jm.manifest != manifest

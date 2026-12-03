@@ -195,6 +195,25 @@ class CloudTests(unittest.TestCase):
                               lambda path: ["1.jpg"], lambda d,n: {"Clean title": d["title"]}, writable, self.check, Mock())
         return result, download
 
+
+    def test_first_check_tracks_a_repacked_matching_zip_without_replacing_it(self):
+        path, _ = self.zip("personal", b"page")
+        with zipfile.ZipFile(path,"a") as z:
+            z.writestr("notes.txt","original archive attachment")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.store.publish("JM7",path,digest,"原压缩包",{},None,self.check)
+        stock, h = self.zip("JM",b"page")
+        manifest = [["1",["1.jpg"]]]
+        archive = dict(zip=stock,prepared=(["1.jpg"],h),pages=1,details={"manifest":manifest})
+        result,_ = self.verify([Edition(digest,path,["1.jpg"],None,None)],manifest,archive,writable=False)
+        self.assertNotIn("notice",result)
+        result,_ = self.verify([],manifest,archive)
+        self.assertEqual(list(result["doc"]["editions"]),[digest])
+        self.assertEqual(result["doc"]["editions"][digest]["manifest"],manifest)
+        saved=self.folder/"copy.zip"
+        self.store.fetch("JM7",digest,result["doc"]["editions"][digest],saved,self.check)
+        self.assertEqual(saved.read_bytes(),path.read_bytes())
+
     def test_cloud_updates_only_an_existing_jm_copy(self):
         old = [["1", ["old.jpg"]]]
         new = [["1", ["new.jpg"]]]
