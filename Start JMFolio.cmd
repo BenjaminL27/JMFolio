@@ -52,6 +52,11 @@ if errorlevel 1 (
   ".venv\Scripts\python.exe" -m pip install --only-binary=:all: "tkinterdnd2>=0.7,<1"
   if errorlevel 1 echo Drag and drop setup failed. JMFolio will open; use Import files to add comics.
 )
+".venv\Scripts\python.exe" -c "import boto3, keyring, Crypto" >nul 2>nul
+if errorlevel 1 (
+  ".venv\Scripts\python.exe" -m pip install "boto3>=1.38,<2" "keyring>=25,<27" "pycryptodome>=3.15,<5"
+  if errorlevel 1 echo R2 setup failed. The local library remains available.
+)
 ".venv\Scripts\python.exe" -c "import jmcomic" >nul 2>nul
 if errorlevel 1 (
   ".venv\Scripts\python.exe" -m pip install --only-binary=:all: "jmcomic==2.7.12"

@@ -1,0 +1,388 @@
+"""The saved R2 connections belonging to the open local library."""
+from pathlib import Path
+from threading import Thread
+import hashlib
+import sqlite3
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox, simpledialog
+
+import dialogs
+from i18n import tr
+from library_store import read_settings, write_settings
+from r2_library import Connections, Store, EXT, atomic, envelope, has_book, pack, unpack
+
+
+class Cloud:
+    def __init__(self, root, library, changed, busy, import_archives):
+        self.root, self.library = root, library
+        self.changed, self.busy, self.import_archives = changed, busy, import_archives
+        self.profiles = Connections(library)
+        self.identifier = read_settings(library).get("r2_connection", "")
+        if self.identifier not in self.profiles.saved():
+            self.identifier = ""
+        self.books = self.profiles.cached(self.identifier) if self.identifier else {}
+        self.store = None
+        self.verified = self.writable = False
+        self.generation = self.revision = 0
+        self.window = None
+        self.pending = False
+        self.passwords = {}
+
+    def background(self, work, done):
+        result = {}
+        def run():
+            try:
+                result["value"] = work()
+            except Exception as error:
+                result["error"] = error
+        worker = Thread(target=run, daemon=True)
+        worker.start()
+        def poll():
+            if worker.is_alive():
+                self.root.after(100, poll)
+            else:
+                done(result.get("value"), result.get("error"))
+        self.root.after(50, poll)
+
+    def keyring(self, identifier, action, value=None):
+        import keyring
+        service = "JMFolio R2 " + hashlib.sha256(str(self.library.resolve()).encode()).hexdigest()
+        if action == "get":
+            return keyring.get_password(service, identifier)
+        if action == "set":
+            keyring.set_password(service, identifier, value)
+        elif keyring.get_password(service, identifier) is not None:
+            keyring.delete_password(service, identifier)
+
+    def password(self, raw, identifier="", prompt=True):
+        if "sealed" not in envelope(raw):
+            return ""
+        if identifier:
+            if identifier in self.passwords:
+                return self.passwords[identifier]
+            try:
+                saved = self.keyring(identifier, "get")
+                if saved:
+                    return saved
+            except Exception:
+                pass
+        if prompt:
+            return simpledialog.askstring(tr("Connection passphrase"), tr("Unlock the R2 connection file."),
+                                          show="*", parent=self.window or self.root)
+        return None
+
+    def labels(self):
+        if self.window and self.window.winfo_exists():
+            self.fill()
+
+    def report(self, message, error=False):
+        if self.window and self.window.winfo_exists():
+            self.note.set(message)
+        elif error:
+            messagebox.showwarning(tr("R2 cloud library"), message, parent=self.root)
+
+    def active(self, identifier, store, writable, books):
+        write_settings(self.library, {**read_settings(self.library), "r2_connection": identifier})
+        self.identifier, self.store, self.writable, self.books = identifier, store, writable, books
+        self.verified = store is not None
+        self.generation += 1
+        self.revision += 1
+        self.labels()
+        self.changed()
+
+    def cache(self):
+        if self.identifier:
+            self.profiles.cache(self.identifier, self.books, complete=True)
+
+    def updated(self, key, doc):
+        current = self.books.get(key)
+        if current == doc or (not current and not has_book(doc)):
+            return
+        if has_book(doc):
+            self.books[key] = doc
+        else:
+            self.books.pop(key, None)
+        self.revision += 1
+        self.profiles.cache(self.identifier, {key:doc}, complete=False)
+
+    def connect(self, identifier, *, test=False, quiet=False, after=None):
+        if not identifier or self.pending or (not test and self.busy()):
+            self.report(tr("Wait for the current transfer to finish."))
+            return
+        try:
+            raw = self.profiles.path(identifier).read_bytes()
+            if hashlib.sha256(raw).hexdigest() != identifier:
+                raise ValueError(tr("Invalid R2 connection file."))
+            password = self.password(raw, identifier, not quiet)
+            if password is None:
+                if not quiet:
+                    self.report(tr("Unlock the R2 connection file."))
+                return
+            values = unpack(raw, password)
+        except Exception as error:
+            self.passwords.pop(identifier, None)
+            self.report(str(error), error=not quiet)
+            return
+        previous = dict(self.books) if identifier == self.identifier else self.profiles.cached(identifier)
+        revision = self.revision
+        self.pending = True
+        self.report(tr("Testing the R2 connection…"))
+        def work():
+            store = Store(values)
+            writable = store.probe()
+            return store, writable, None if test else store.catalog(previous)
+        def done(value, error):
+            self.pending = False
+            if error:
+                if identifier == self.identifier:
+                    self.verified = False
+                    self.changed()
+                self.report(str(error), error=not quiet)
+                return
+            store, writable, catalog = value
+            if not test:
+                if self.busy() or revision != self.revision:
+                    self.report(tr("The library changed. Refresh the cloud catalog again."))
+                    return
+                try:
+                    self.active(identifier, store, writable, catalog)
+                    self.cache()
+                except (OSError,sqlite3.Error) as problem:
+                    self.report(str(problem), error=True)
+                    return
+            self.report(tr("Read and write access") if writable else tr("Read-only access"))
+            if after:
+                after()
+        self.background(work, done)
+
+    def resolve_online(self, key, found, missing, failed, alive):
+        """Only a confirmed absence takes the automatic JM route."""
+        if not alive():
+            return
+        if not self.identifier:
+            missing()
+            return
+        if self.pending:
+            identifier = self.identifier
+            self.root.after(150, lambda: self.resolve_online(key,found,missing,failed,alive)
+                            if identifier == self.identifier else None)
+            return
+        if not self.store:
+            failed(tr("Cloud unverified"))
+            return
+        generation, store = self.generation, self.store
+        def done(result, error):
+            if generation != self.generation or not alive():
+                return
+            if error:
+                self.verified = False
+                self.changed()
+                failed(error)
+                return
+            doc, _ = result
+            try:
+                self.updated(key, doc)
+            except (OSError, sqlite3.Error) as problem:
+                self.report(str(problem))
+            self.changed()
+            if has_book(doc) and doc["editions"]:
+                found(doc)
+            else:
+                missing()
+        self.background(lambda: store.record(key), done)
+
+    def restore(self):
+        if self.identifier:
+            self.connect(self.identifier, quiet=True)
+
+    def disconnect(self):
+        if self.pending or self.busy():
+            self.report(tr("Wait for the current transfer to finish."))
+            return
+        self.active("", None, False, {})
+
+    def import_file(self, path=None):
+        self.show()
+        if not path:
+            path = filedialog.askopenfilename(parent=self.window, filetypes=[("JMFolio R2", "*" + EXT)])
+        if not path:
+            return
+        try:
+            with Path(path).open("rb") as stream:
+                raw = stream.read(32769)
+            password = self.password(raw)
+            if password is None:
+                return
+            identifier, values = self.profiles.keep(raw, password)
+            self.remember(identifier, password)
+            self.fill(identifier)
+            if self.identifier and self.identifier != identifier and not messagebox.askyesno(
+                    tr("Switch cloud library"), tr("Connect to {name}?", name=values["name"]), parent=self.window):
+                return
+            self.connect(identifier)
+        except Exception as error:
+            self.report(str(error), error=True)
+
+    def remember(self, identifier, password):
+        if password:
+            self.passwords[identifier] = password
+            if messagebox.askyesno(tr("Connection passphrase"), tr("Remember the passphrase in this device’s keychain?"),
+                                   parent=self.window):
+                try:
+                    self.keyring(identifier, "set", password)
+                except Exception as error:
+                    messagebox.showinfo(tr("Connection passphrase"), str(error), parent=self.window)
+
+    def add(self):
+        window = dialogs.Window(self.window)
+        window.title(tr("New R2 connection"))
+        window.transient(self.window)
+        frame = ttk.Frame(window, padding=12)
+        frame.pack(fill="both", expand=True)
+        fields = {}
+        for i, (key, label) in enumerate((("name", tr("Connection name")), ("endpoint", tr("R2 S3 endpoint")),
+                                           ("bucket", tr("Bucket")), ("prefix", tr("Folder prefix")),
+                                           ("access", tr("Access Key ID")), ("secret", tr("Secret Access Key")),
+                                           ("password", tr("File passphrase (optional)")))):
+            ttk.Label(frame, text=label).grid(row=i, column=0, sticky="w", padx=4, pady=3)
+            field = fields[key] = ttk.Entry(frame, width=48, show="*" if key in ("secret", "password") else "")
+            field.grid(row=i, column=1, sticky="ew", padx=4)
+        fields["prefix"].insert(0, "JMFolio")
+        def save():
+            try:
+                values = {key: f.get() for key, f in fields.items()}
+                password = values.pop("password")
+                raw = pack(values, password)
+                identifier, _ = self.profiles.keep(raw, password)
+            except Exception as error:
+                messagebox.showerror(window.title(), str(error), parent=window)
+                return
+            window.destroy()
+            self.remember(identifier, password)
+            self.fill(identifier)
+            self.connect(identifier)
+        ttk.Button(frame, text=tr("Save and connect"), command=save).grid(row=len(fields), column=1, sticky="e", pady=6)
+        window.grab_set()
+
+    def export(self, identifier):
+        if not identifier:
+            return
+        try:
+            raw = self.profiles.path(identifier).read_bytes()
+            password = self.password(raw, identifier)
+            if password is None:
+                return
+            values = unpack(raw, password)
+            password = simpledialog.askstring(tr("Export connection…"),
+                         tr("Anyone with this file can use its R2 permissions. Set a passphrase, or leave it empty."),
+                         show="*", parent=self.window)
+            if password is None:
+                return
+            dest = filedialog.asksaveasfilename(parent=self.window, defaultextension=EXT,
+                                                filetypes=[("JMFolio R2", "*" + EXT)])
+            if dest:
+                if Path(dest).resolve().is_relative_to(self.profiles.folder.resolve()):
+                    raise ValueError(tr("Choose a location outside the saved connections folder."))
+                atomic(Path(dest), pack(values, password))
+        except Exception as error:
+            self.report(str(error), error=True)
+
+    def remove(self, identifier):
+        if not identifier:
+            return
+        if self.pending or self.busy():
+            self.report(tr("Wait for the current transfer to finish."))
+            return
+        path = self.profiles.path(identifier)
+        if not messagebox.askyesno(tr("Delete local credential file"),
+                tr("Permanently delete this saved credential file?\n{path}\n\nYour local ZIPs, the R2 books and any copies elsewhere are kept.",
+                   path=path), parent=self.window, default="no"):
+            return
+        try:
+            sealed = path.is_file() and "sealed" in envelope(path.read_bytes())
+            self.profiles.forget(identifier)
+            self.passwords.pop(identifier, None)
+            if self.identifier == identifier:
+                self.active("", None, False, {})
+            self.fill()
+            if sealed:
+                try:
+                    self.keyring(identifier, "delete")
+                except ImportError:
+                    pass
+                except Exception as error:
+                    # A system with no keyring cannot have remembered a passphrase here.
+                    if type(error).__name__ != "NoKeyringError":
+                        raise
+            self.report(tr("Local credential file deleted."))
+        except Exception as error:
+            self.report(str(error), error=True)
+
+    def show(self):
+        if self.window and self.window.winfo_exists():
+            self.window.lift()
+            return
+        window = self.window = dialogs.Window(self.root)
+        window.title(tr("Connect to database…") + " · Cloudflare R2")
+        window.transient(self.root)
+        frame = ttk.Frame(window, padding=14)
+        frame.pack(fill="both", expand=True)
+        listing = ttk.Treeview(frame, columns=("name", "state"), show="headings", selectmode="browse", height=5)
+        listing.heading("name", text=tr("Connection name"))
+        listing.heading("state", text=tr("Status"))
+        listing.pack(fill="both", expand=True)
+        self.note = tk.StringVar()
+        def selected():
+            return next(iter(listing.selection()), "")
+        def fill(chosen=None):
+            wanted = chosen or selected() or self.identifier
+            listing.delete(*listing.get_children())
+            for identifier, name in self.profiles.saved().items():
+                state = ""
+                if identifier == self.identifier:
+                    state = tr("Cloud unverified") if not self.verified else (
+                        tr("Read and write access") if self.writable else tr("Read-only access"))
+                listing.insert("", "end", iid=identifier, values=(name, state))
+            if listing.exists(wanted) and wanted:
+                listing.selection_set(wanted)
+        self.fill = fill
+        fill()
+        for row in (((tr("New R2 connection"), self.add), (tr("Import connection…"), self.import_file),
+                     (tr("Export connection…"), lambda: self.export(selected()))),
+                    ((tr("Connect / refresh"), lambda: self.connect(selected())), (tr("Test connection…"), lambda: self.connect(selected(), test=True)),
+                     (tr("Disconnect"), self.disconnect)), ((tr("Import existing bucket ZIPs…"), self.import_archives),
+                     (tr("Delete local credential file"), lambda: self.remove(selected())))):
+            bar = ttk.Frame(frame)
+            bar.pack(fill="x", pady=3)
+            for label, command in row:
+                ttk.Button(bar, text=label, command=command).pack(side="left", padx=2)
+        ttk.Label(frame, textvariable=self.note, wraplength=520).pack(anchor="w", pady=4)
+        listing.bind("<Double-1>", lambda _: self.connect(selected()))
+
+
+def choose_action(root, title, options, message=""):
+    window = dialogs.Window(root)
+    window.transient(root)
+    window.title(title)
+    result = []
+    frame = ttk.Frame(window, padding=12)
+    frame.pack(fill="both", expand=True)
+    if message:
+        ttk.Label(frame, text=message, wraplength=420).pack(anchor="w", pady=(0,8))
+    def choose(value):
+        result.append(value)
+        window.destroy()
+    for value, label in options:
+        ttk.Button(frame, text=label, command=lambda v=value: choose(v)).pack(fill="x", pady=3)
+    ttk.Button(frame,text=tr("Cancel"),command=window.destroy).pack(fill="x",pady=3)
+    window.bind("<Escape>",lambda _: window.destroy())
+    window.grab_set()
+    root.wait_window(window)
+    return next(iter(result), None)
+
+
+def destination(root, writable):
+    if not writable:
+        return "local"
+    return choose_action(root, tr("Save selected ZIPs to"), (
+        ("local", tr("Local only")), ("cloud", tr("Cloud only")), ("both", tr("Local and cloud"))))

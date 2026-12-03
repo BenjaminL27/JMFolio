@@ -137,7 +137,7 @@ def two_lines(text, font, width):
 class CardView:
     """A canvas that shows the rows of table as cards ("cards") or as a grid of covers ("tiles").
 
-    describe(row) gives {"title", "author", "number", "tags", "status", "usual"}: usual says that the status
+    describe(row) gives {"title", "author", "number", "tags", "status", "location", "usual"}: usual says that the status
     is the ordinary one, which a tile leaves out. picture(row, box) gives (photo or None, words to show in
     its place). open_row() is what Return and a double click do, delete() what Delete does, select_all()
     what the select-all shortcut does. The table's selectmode and its column of boxes are followed: one row
@@ -256,7 +256,7 @@ class CardView:
         title, line = self.bold.metrics("linespace"), self.font.metrics("linespace")
         card = max(self.card_cover[1], 2 * title + 2 * line + 10) + 2 * PAD
         tile_wide = self.tile_cover[0] + 2 * PAD
-        tile_high = self.tile_cover[1] + 2 * PAD + 4 + 2 * line + 2 * line + 4
+        tile_high = self.tile_cover[1] + 2 * PAD + 4 + 2 * line + 3 * line + 4
         return card, tile_wide, tile_high, title, line
 
     def arrange(self):
@@ -374,6 +374,8 @@ class CardView:
         top += 2 * title_line + 4
         canvas.create_text(left, top, text=second, anchor="nw", font=self.font, fill=theme.color("accent"))
         canvas.create_text(left, top + line + 4, text=tags, anchor="nw", font=self.font, fill=theme.color("muted"))
+        canvas.create_text(x + wide - 10, y + PAD + 4 + line, text=clip(about["location"], self.font, self.status_width - 20),
+                           anchor="ne", font=self.font, fill=theme.color("accent"))
         canvas.create_text(x + wide - 10, y + PAD + 4, text=clip(about["status"], self.font, self.status_width - 20), anchor="ne",
                            font=self.font, fill=theme.color("muted"))
 
@@ -392,8 +394,10 @@ class CardView:
         top = y + PAD + self.tile_cover[1] + 4
         canvas.create_text(x + PAD, top, text="\n".join(kept[1]), anchor="nw", font=self.font, fill=theme.color("text"))
         canvas.create_text(x + PAD, top + 2 * line, text=kept[2], anchor="nw", font=self.font, fill=theme.color("accent"))
+        canvas.create_text(x + PAD, top + 3 * line, text=clip(about["location"], self.font, room),
+                           anchor="nw", font=self.font, fill=theme.color("accent"))
         if not about["usual"]:
-            canvas.create_text(x + PAD, top + 3 * line, text=clip(about["status"], self.font, room), anchor="nw", font=self.font,
+            canvas.create_text(x + PAD, top + 4 * line, text=clip(about["status"], self.font, room), anchor="nw", font=self.font,
                                fill=theme.color("muted"))
 
     # The pointer and the keys.

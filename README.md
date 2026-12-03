@@ -81,6 +81,14 @@ JMFolio 将漫画和设置保存在书库里，更新文件放在程序文件夹
 
 每次启动时，JMFolio 会在后台连接 JM 目录。此时点击「在线阅读」，连接成功后会接着打开所选作品。连接失败会弹窗提示，本地书库仍可使用。JMFolio 也会在你进入「探索 JMComic」（取榜单，以及卡片和大图标视图里看得见的封面）、打开「我的收藏」（取这个账号的收藏和看得见的封面）、用 JM 搜索（包括选中结果时取它的详情和封面）、在线阅读、下载、校验和更新书库、登录或恢复保存的登录、测试连接或检查软件更新时联网，其他功能都在本机完成。
 
+### Cloudflare R2 云书库
+
+在「书库 → 连接数据库…」填写自己的 R2 S3 地址、存储桶、目录前缀和访问密钥。点「连接／刷新」读取书目，「测试连接…」可验证读写权限。也可以拖入 `.jmfolio-r2` 凭证；程序将副本保存在当前书库的 `Connections` 文件夹，收到的文件可以移动或删除。导出凭证时可以设置口令。给朋友阅读时，可为该桶单独创建只读密钥。删除本机连接会直接删除确认窗口列出的凭证文件，R2 中的作品和其他设备上的凭证仍然可用。
+
+「我的书库」合并本地和云端版本。列表、卡片和大图标都会标明存储位置，探索和收藏也能看到同一信息。选中本地点「上传到云端」，选中云端点「保存到本地」。导入 ZIP 或从 JM 下载时可为整批选择本地、云端或两边。已有 ZIP 的桶可从连接窗口选择「导入桶内已有 ZIP…」，确认后建立书目，原始对象保留。
+
+「在线阅读」先从 R2 读取已保存的版本，整包校验后打开，阅读窗口关闭后清理临时 ZIP；云端没有时从 JM 读。校验书库会检查两边已有的副本，云端有更新时同步给已有本地 JM 版本，仅云端的书仍仅存云端。笔记和阅读位置保存在本机。共享书库中的「删除云端副本…」影响连接该桶的所有设备。
+
 ## 更新
 
 点窗口右下角的「检查更新」。有新版本时 JMFolio 在后台下载，下次启动时自动安装，也可以点「立即重启更新」。更新只替换程序文件，书库（包括程序文件夹里的 `Data`）和书库位置都不变；新版本打不开时会自动换回旧版本。JMFolio 默认在启动后检查一次更新，可以在「检查更新」窗口里关掉。下载 JM 作品用的组件（jmcomic）也随检查更新单独更新，不必等 JMFolio 出新版：新组件下载后，正在下载的那本照常下完，下一本开始用新组件；登录 JM 时等退出登录或下次启动再换。新组件加载失败时继续用原来的。
@@ -97,7 +105,7 @@ JMFolio 使用 [MIT 许可证](LICENSE)。发行包里的 `licenses` 文件夹�
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install Pillow openpyxl tesserocr tkinterdnd2 jmcomic==2.7.12
+.venv/bin/pip install Pillow openpyxl tesserocr tkinterdnd2 jmcomic==2.7.12 "boto3>=1.38,<2" "keyring>=25,<27" pycryptodome
 .venv/bin/python folio.py
 ```
 
@@ -188,6 +196,14 @@ JMFolio keeps your comics and settings in the library and stages software update
 
 JMFolio connects to the JMComic catalog in the background at startup. If you choose **Read online** during the check, the selected comic opens once the connection succeeds. A failed check shows a warning and you can keep using your local library. JMFolio also goes online when you open **Explore JMComic** (for its list, and the covers in view in the card and large icon views), open **My favorites** (for the account's favorites and the covers in view), search JMComic (which includes the details and the cover of a result you select), read online, download, verify or update comics, log in or restore a saved login, test the connection, or check for software updates. Everything else works on your computer.
 
+### Cloudflare R2 cloud library
+
+Choose **Library → Connect to database…** and enter your R2 S3 endpoint, bucket, prefix and access keys. Connect or refresh to load the catalog, or test the connection to check its permissions. Drag in a `.jmfolio-r2` file to import a shared connection. JMFolio keeps its own copy under `Connections` in this library. Exports can have a passphrase. Give readers a separate read-only bucket credential. Deleting the saved connection removes the local file shown in the confirmation; the books in R2 stay available.
+
+Storage labels appear in the list, cards and large icons, including Explore and My favorites. Upload local editions or save a cloud copy using the right panel. ZIP imports and JM downloads can target this device, R2 or both. **Import existing bucket ZIPs…** lets you select existing files to catalog without removing the originals.
+
+**Read online** opens the R2 edition when available, downloading and checking a temporary ZIP that is cleared when the reader closes. It uses JM when the comic is absent from the cloud library. Library checks update existing copies and keep cloud-only books in R2. Notes and reading positions stay local. Deleting a cloud copy affects everyone using that bucket.
+
 ### Updating
 
 Click **Check for updates** at the bottom right. A new version downloads in the background and installs the next time JMFolio starts, or click **Restart and update**. An update replaces only the program files; your library, also one in `Data` in the program folder, and the remembered library stay as they are, and if the new version does not start, the previous one comes back. JMFolio checks once after it starts; turn that off in the **Check for updates** window. The component that downloads from JMComic (jmcomic) also updates through this check, without a new JMFolio: the comic downloading when it arrives finishes as it started, and the next one uses the new component; while you are logged in to JMComic it waits until you log out or JMFolio starts again. If a new component does not load, JMFolio keeps the one it had.
@@ -204,7 +220,7 @@ For developers. On Windows, install 64-bit Python 3.10 or newer with Tk and the 
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install Pillow openpyxl tesserocr tkinterdnd2 jmcomic==2.7.12
+.venv/bin/pip install Pillow openpyxl tesserocr tkinterdnd2 jmcomic==2.7.12 "boto3>=1.38,<2" "keyring>=25,<27" pycryptodome
 .venv/bin/python folio.py
 ```
 

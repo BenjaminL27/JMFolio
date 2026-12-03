@@ -1,0 +1,350 @@
+import hashlib
+from io import BytesIO
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+import zipfile
+
+from library_sync import Edition
+import r2_library as r2
+from r2_verify import verify_cloud
+
+
+VALUES = dict(name="我的书库", endpoint="https://"+"0"*32+".r2.cloudflarestorage.com", bucket="books",
+              prefix="我的/书库", access="example-id", secret="example-secret")
+
+
+class S3Error(Exception):
+    def __init__(self, code):
+        self.response = {"Error": {"Code": code}}
+        super().__init__(code)
+
+
+class Objects:
+    """The S3 operations used by Store, with real conditional writes and opaque ETags."""
+    def __init__(self):
+        self.data = {}
+        self.tags = {}
+        self.readonly = False
+        self.before_put = None
+        self.version = 0
+
+    def head_object(self, Bucket, Key):
+        if Key not in self.data:
+            raise S3Error("NoSuchKey")
+        return dict(ETag=self.tags[Key], ContentLength=len(self.data[Key]))
+
+    def get_object(self, Bucket, Key):
+        head = self.head_object(Bucket, Key)
+        return dict(**head, Body=BytesIO(self.data[Key]))
+
+    def put_object(self, Bucket, Key, Body, IfMatch=None, IfNoneMatch=None, **_):
+        if self.readonly:
+            raise S3Error("AccessDenied")
+        if self.before_put and Key.endswith(".json"):
+            callback, self.before_put = self.before_put, None
+            callback()
+        if IfMatch and IfMatch != self.tags.get(Key) or IfNoneMatch == "*" and Key in self.data:
+            raise S3Error("PreconditionFailed")
+        self.version += 1
+        self.tags[Key] = f'"{self.version}"'
+        self.data[Key] = Body
+        return {"ETag": self.tags[Key]}
+
+    def delete_object(self, Bucket, Key):
+        if self.readonly:
+            raise S3Error("AccessDenied")
+        self.data.pop(Key, None)
+        self.tags.pop(Key, None)
+
+    def list_objects_v2(self, Bucket, Prefix, MaxKeys=None):
+        return dict(Contents=[dict(Key=k, ETag=self.tags[k]) for k in self.data if k.startswith(Prefix)][:MaxKeys])
+
+    def get_paginator(self, method):
+        return self
+
+    def paginate(self, Bucket, Prefix):
+        contents = self.list_objects_v2(Bucket, Prefix)["Contents"]
+        for entry in contents:
+            yield dict(Contents=[entry])
+
+    def upload(self, path, bucket, key, callback, **_):
+        data = path.read_bytes()
+        callback(len(data))
+        self.put_object(bucket, key, data)
+
+
+class CloudTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.client = Objects()
+        self.store = r2.Store(VALUES, self.client)
+        self.check = lambda: None
+        mock = patch("r2_library.transfer", self.client.upload)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def zip(self, label, body):
+        path = self.folder/(label+".zip")
+        with zipfile.ZipFile(path, "w") as out:
+            out.writestr("1.jpg", body)
+        return path, hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def publish(self, label, body, **kw):
+        path, digest = self.zip(label, body)
+        doc = self.store.publish("JM7", path, digest, label, {"Clean title": "云书"}, None, self.check, **kw)
+        return path, digest, doc
+
+
+    def test_sdk_service_model_and_empty_catalog_without_network(self):
+        try:
+            from botocore.stub import Stubber
+            import boto3
+        except ImportError:
+            self.skipTest("boto3 is unavailable in this runtime")
+        store = r2.Store(VALUES)
+        self.addCleanup(store.client.close)
+        with Stubber(store.client) as stub:
+            stub.add_response("list_objects_v2", {"IsTruncated":False},
+                              {"Bucket":VALUES["bucket"], "Prefix":VALUES["prefix"]+"/books/"})
+            self.assertEqual(store.catalog({}), {})
+            stub.assert_no_pending_responses()
+        members = store.client.meta.service_model.operation_model("PutObject").input_shape.members
+        self.assertIn("IfMatch",members)
+        self.assertIn("IfNoneMatch",members)
+
+    def test_portable_copy_survives_original_and_deletion_is_local(self):
+        source = self.folder/"received.jmfolio-r2"
+        raw = r2.pack(VALUES, "口令")
+        source.write_bytes(raw)
+        self.assertNotIn(VALUES["secret"].encode(), raw)
+        profiles = r2.Connections(self.folder/"中文书库")
+        with self.assertRaises(ValueError):
+            profiles.keep(raw, "wrong")
+        ident, values = profiles.keep(source.read_bytes(), "口令")
+        self.assertEqual(profiles.keep(raw, "口令")[0], ident)
+        source.unlink()
+        self.assertEqual(r2.unpack(profiles.path(ident).read_bytes(), "口令"), VALUES)
+        self.assertEqual(profiles.saved(), {ident: VALUES["name"]})
+        other = profiles.keep(r2.pack(dict(VALUES, access="reader")))[0]
+        _, _, doc = self.publish("书", b"data")
+        profiles.cache(ident, {"JM7":doc}, complete=True)
+        self.assertEqual(profiles.cached(ident)["JM7"], doc)
+        profiles.forget(ident)
+        self.assertEqual(list(profiles.saved()), [other])
+        self.assertFalse(profiles.cache_path(ident).exists())
+        self.assertEqual(self.store.record("JM7")[0], doc)
+
+    def test_probe_read_only_and_invalid_destinations(self):
+        self.assertTrue(self.store.probe())
+        self.assertFalse(self.client.data)
+        self.client.readonly = True
+        self.assertFalse(self.store.probe())
+        for endpoint in ("http://example.org", VALUES["endpoint"]+".elsewhere", VALUES["endpoint"]+"/folder"):
+            with self.assertRaises(ValueError):
+                r2.pack(dict(VALUES,endpoint=endpoint))
+        with self.assertRaises(ValueError):
+            r2.Connections(self.folder).path("../secret")
+
+    def test_publish_fetch_dedupe_and_stale_delete(self):
+        _, digest, first = self.publish("一", b"pages")
+        other_device = r2.Store(VALUES, self.client)
+        new = other_device.catalog({})
+        self.assertEqual(new["JM7"], first)
+        out = self.folder/"read.zip"
+        other_device.fetch("JM7", digest, first["editions"][digest], out, self.check)
+        self.assertEqual(hashlib.sha256(out.read_bytes()).hexdigest(), digest)
+        self.store.publish("JM7", out, digest, "same", {}, "", self.check)
+        self.assertEqual(len(list(self.store.objects("files/"))), 1)
+        _, _, second = self.publish("二", b"other")
+        with self.assertRaises(r2.Conflict):
+            self.store.remove("JM7", first)
+        self.store.remove("JM7", second)
+        self.assertEqual(other_device.catalog(new), {})
+        self.assertFalse(list(self.store.objects("files/")))
+
+    def test_simultaneous_publications_merge_without_losing_an_edition(self):
+        self.client.before_put=lambda:self.publish("另一本", b"other")
+        _, _, doc=self.publish("本地", b"main")
+        self.assertEqual(len(doc["editions"]), 2)
+
+    def test_unverified_bytes_do_not_publish_a_book(self):
+        path, digest = self.zip("original", b"good")
+        with self.assertRaises(ValueError):
+            self.store.publish("JM7", path, "a"*64, "wrong", {}, "", self.check)
+        self.assertIsNone(self.store.record("JM7")[0])
+        self.assertTrue(path.is_file())
+
+    def test_location_distinguishes_editions_and_unknown(self):
+        self.assertEqual(r2.location({"a"}, {"b"}, True, True, True), "Different editions")
+        self.assertEqual(r2.location({"a"}, {"a"}, True, True, True), "Local and cloud")
+        self.assertEqual(r2.location(set(), {"b"}, True, True, True), "Cloud only")
+        self.assertEqual(r2.location(set(), set(), False, False, False), "Not in library")
+        self.assertEqual(r2.location({"a"}, set(), True, True, False), "Local · cloud unverified")
+
+    def verify(self, local, manifest, archive, writable=True):
+        reading = Mock(details={"title":"云书"})
+        reading.manifest.return_value = manifest
+        session = Mock()
+        session.open_comic.return_value = reading
+        download = Mock(return_value=archive)
+        result = verify_cloud(self.store, "JM7", local, session, self.folder, download,
+                              lambda path: ["1.jpg"], lambda d,n: {"Clean title": d["title"]}, writable, self.check, Mock())
+        return result, download
+
+    def test_cloud_updates_only_an_existing_jm_copy(self):
+        old = [["1", ["old.jpg"]]]
+        new = [["1", ["new.jpg"]]]
+        path, old_hash, _ = self.publish("old", b"old", manifest=old)
+        updated, new_hash = self.zip("new", b"new")
+        archive = dict(zip=updated, prepared=(["1.jpg"],new_hash), pages=1, details={"manifest":new})
+        result, download = self.verify([], new, archive)
+        self.assertEqual(list(result["doc"]["editions"]),[new_hash])
+        self.assertNotIn("download",result)  # A cloud-only book stays cloud-only.
+        download.assert_called_once()
+        result, download = self.verify([Edition(old_hash,path,["1.jpg"],old,None)],new,archive)
+        download.assert_not_called()
+        self.assertEqual(result["download"]["prepared"],(["1.jpg"],new_hash))
+        self.assertEqual(path.read_bytes()[:2], b"PK")
+
+    def test_readonly_and_personal_copy_survive_a_jm_update(self):
+        old = [["1", ["old.jpg"]]]
+        new = [["1", ["new.jpg"]]]
+        _, digest, doc = self.publish("JM", b"old", manifest=old)
+        personal, h, doc = self.publish("我的汉化版", b"translation")
+        updated, new_hash = self.zip("new", b"new")
+        archive = dict(zip=updated, prepared=(["1.jpg"],new_hash), pages=1, details={"manifest":new})
+        result,_ = self.verify([],new,archive,writable=False)
+        self.assertIn("notice",result)
+        self.assertEqual(set(result["doc"]["editions"]),{digest,h})
+        result,_ = self.verify([Edition(h,personal,["1.jpg"],None,None)],new,archive)
+        self.assertIn(h,result["doc"]["editions"])
+        self.assertTrue(result["baseline_only"])
+        self.assertEqual(hashlib.sha256(personal.read_bytes()).hexdigest(),h)
+
+
+
+    def test_stale_cloud_never_rolls_back_a_current_readonly_local_zip(self):
+        old, new = [["1", ["a"]]], [["1", ["a", "b"]]]
+        self.publish("old", b"old", manifest=old)
+        path, digest = self.zip("current", b"current")
+        archive = dict(zip=path, prepared=(["1.jpg"], digest), pages=1, details={"manifest":new})
+        result, _ = self.verify([Edition(digest, path, ["1.jpg"], new,None)], new, archive,writable=False)
+        self.assertIn("notice",result)
+        self.assertNotIn("download",result)
+
+
+    def test_cancellation_after_upload_keeps_the_source_and_retires_the_unpublished_zip(self):
+        path, digest = self.zip("original", b"saved")
+        def cancel():
+            if self.client.data:
+                raise RuntimeError("cancelled")
+        with self.assertRaisesRegex(RuntimeError,"cancelled"):
+            self.store.publish("JM7", path, digest, "book", {}, "", cancel)
+        self.assertTrue(path.is_file())
+        self.assertIsNone(self.store.record("JM7")[0])
+        self.assertFalse(list(self.store.objects("files/")))
+
+    def test_update_conflict_does_not_publish_a_partial_book(self):
+        _, old, _ = self.publish("original",b"old",manifest=[["1",["a"]]])
+        first, one = self.zip("first", b"first")
+        second, two = self.zip("second", b"second")
+        self.client.before_put = lambda: self.store.publish("JM7", second, two, "second", {}, "", self.check,
+                                                      previous=old,manifest=[["1",["a","b"]]])
+        with self.assertRaises(r2.Conflict):
+            self.store.publish("JM7",first,one,"first",{},"",self.check,previous=old,manifest=[["1",["a","c"]]])
+        self.assertEqual(set(self.store.record("JM7")[0]["editions"]),{two})
+        self.assertEqual(len(list(self.store.objects("files/"))),1)
+
+    def test_cache_updates_one_record_and_a_complete_refresh_removes_absent_books(self):
+        profiles = r2.Connections(self.folder)
+        ident,_ = profiles.keep(r2.pack(VALUES))
+        def book(key, tag):
+            return dict(r2.empty_book(key),etag=tag)
+        profiles.cache(ident, {"JM1":book("JM1","a"),"JM2":book("JM2","b")}, complete=True)
+        profiles.cache(ident, {"JM1":book("JM1","c")}, complete=False)
+        self.assertEqual(set(profiles.cached(ident)), {"JM1","JM2"})
+        profiles.cache(ident, {"JM2":book("JM2","b")}, complete=True)
+        self.assertEqual(set(profiles.cached(ident)), {"JM2"})
+
+
+class ConnectionFlowTests(unittest.TestCase):
+    def setUp(self):
+        from r2_ui import Cloud
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.root = Mock()
+        self.cloud = Cloud(self.root, self.folder, Mock(), lambda: False, Mock())
+        self.cloud.report = Mock()
+        self.cloud.fill = Mock()
+        self.cloud.keyring = Mock(return_value=None)
+
+        def synchronous(work, done):
+            try:
+                value = work()
+            except Exception as error:
+                done(None, error)
+            else:
+                done(value, None)
+        self.cloud.background = synchronous
+        self.identifier = self.cloud.profiles.keep(r2.pack(VALUES))[0]
+
+    def test_reopen_displays_cached_books_offline_and_delete_releases_binding(self):
+        from r2_ui import Cloud
+        store = Mock()
+        doc = r2.empty_book("JM7")
+        store.probe.return_value = True
+        store.catalog.return_value = {"JM7": doc}
+        with patch("r2_ui.Store", return_value=store):
+            self.cloud.connect(self.identifier)
+        reopened = Cloud(self.root, self.folder, Mock(), lambda: False, Mock())
+        self.assertEqual(reopened.identifier, self.identifier)
+        self.assertEqual(reopened.books, {"JM7":doc})
+        self.assertFalse(reopened.verified)
+        with patch("r2_ui.messagebox.askyesno", return_value=True):
+            self.cloud.remove(self.identifier)
+        self.assertFalse(self.cloud.identifier)
+        self.assertFalse(self.cloud.books)
+        self.assertFalse(self.cloud.profiles.path(self.identifier).exists())
+        self.assertTrue((self.folder/"settings.json").is_file())
+
+
+    def test_online_reading_uses_r2_then_confirmed_absence_uses_jm(self):
+        found, jm, failed = Mock(), Mock(), Mock()
+        store = Mock()
+        doc = r2.empty_book("JM7")
+        doc["editions"]["0"*64] = {"name":"test","object":"1"*32,"size":123}
+        self.cloud.active(self.identifier,store,False,{})
+        store.record.return_value = (doc, '"1"')
+        self.cloud.resolve_online("JM7",found,jm,failed,lambda:True)
+        found.assert_called_once_with(doc)
+        jm.assert_not_called()
+        store.record.side_effect = OSError("offline")
+        self.cloud.resolve_online("JM7",found,jm,failed,lambda:True)
+        self.assertEqual(failed.call_count,1)
+        self.assertIn("JM7",self.cloud.books)
+        jm.assert_not_called()
+        store.record.side_effect = None
+        store.record.return_value = (None,None)
+        self.cloud.resolve_online("JM7",found,jm,failed,lambda:True)
+        jm.assert_called_once()
+        self.assertNotIn("JM7",self.cloud.books)
+
+    def test_testing_or_failing_another_profile_keeps_the_active_connection(self):
+        first = Mock()
+        first.probe.return_value = False
+        first.catalog.return_value = {}
+        other_id = self.cloud.profiles.keep(r2.pack(dict(VALUES,name="朋友")))[0]
+        with patch("r2_ui.Store",return_value=first):
+            self.cloud.connect(self.identifier)
+            self.cloud.connect(other_id,test=True)
+        self.assertFalse(self.cloud.writable)
+        self.assertEqual(self.cloud.identifier,self.identifier)
+        with patch("r2_ui.Store",side_effect=OSError("offline")):
+            self.cloud.connect(other_id)
+        self.assertEqual(self.cloud.identifier,self.identifier)
+        self.assertIn(other_id,self.cloud.profiles.saved())
