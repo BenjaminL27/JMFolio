@@ -129,7 +129,7 @@ class Album:
     """The parts of a jmcomic album that describe() reads."""
     album_id, name, authors, tags, works, actors = "123", " Title ", ["A"], ["t1", "t2"], ["W"], []
     page_count, pub_date, update_date, description = 38, "2026-01-02", "0", ""
-    likes, views = "1K", 41314
+    likes, views, comment_count = "1K", 41314, 7
 
     def __len__(self):
         return 2
@@ -338,7 +338,48 @@ class JmSourceTests(unittest.TestCase):
         self.assertEqual(jm_source.describe(Album()), {
             "number": "123", "title": "Title", "authors": ["A"], "tags": ["t1", "t2"], "works": ["W"], "actors": [],
             "chapters": 2, "pages": 38, "published": "2026-01-02", "updated": "", "description": "",
-            "likes": "1K", "views": "41314"})
+            "likes": "1K", "views": "41314", "comments": 7})
+
+    def test_comments_are_plain_values_with_their_replies(self):
+        # A page as the site's app interface gives it, with its markup. Spoiler "2" marks a comment that gives the
+        # story away.
+        page = {"total": "12", "list": [
+            {"CID": "5", "AID": "123", "UID": "9", "parent_CID": "0", "content": "<p>Good &amp; long<br>second line</p>",
+             "addtime": "Mar 24, 2025", "likes": "3", "spoiler": "2", "nickname": " Reader ", "username": "reader9",
+             "replys": [{"CID": "6", "parent_CID": "5", "content": "<p>Agreed</p>", "addtime": "Mar 25, 2025", "likes": "0",
+                         "spoiler": "1", "username": "other"}]},
+            {"CID": "7", "content": "Plain", "addtime": "1717243200", "spoiler": "1", "username": "third"}]}
+
+        class Comments:
+            def __init__(self, page):
+                self.page, self.calls = page, []
+
+            def album_pagination(self, jm_id, page=1):
+                self.calls.append((jm_id, page))
+                if isinstance(self.page, Exception):
+                    raise self.page
+                return jmcomic.JmPageTool.parse_api_to_album_comment_page(self.page, page)
+
+        client = Comments(page)
+        comments, total = source_with(client).comments("123", 2)
+        self.assertEqual(client.calls, [("123", 2)])
+        self.assertEqual(total, 12)
+        # 1717243200 is noon on 2024-06-01, universal time.
+        self.assertEqual(comments, [
+            {"id": "5", "name": "Reader", "day": "2025-03-24", "likes": 3, "text": "Good & long\nsecond line", "spoiler": True,
+             "replies": [{"id": "6", "name": "other", "day": "2025-03-25", "likes": 0, "text": "Agreed", "spoiler": False,
+                          "replies": []}]},
+            {"id": "7", "name": "third", "day": "2024-06-01", "likes": None, "text": "Plain", "spoiler": False, "replies": []}])
+        self.assertEqual(source_with(Comments({"list": []})).comments("123"), ([], None))
+        with self.assertRaises(jm_source.Unreachable):
+            source_with(Comments(refused())).comments("123")
+
+    def test_the_day_of_a_comment(self):
+        for text, day in (("Mar 24, 2025", "2025-03-24"), ("Sept 3, 2024", "2024-09-03"), (" dec 31 2023 ", "2023-12-31"),
+                          ("Feb 30, 2023", "Feb 30, 2023"), ("1717243200", "2024-06-01"), ("2025", "2025"),
+                          ("3 小時前", "3 小時前"), ("", ""), (None, "")):
+            with self.subTest(text=text):
+                self.assertEqual(jm_source.comment_day(text), day)
 
     def test_the_sites_own_lists_are_its_most_viewed_and_its_newest(self):
         client = Client([1])
