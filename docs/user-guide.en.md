@@ -1,0 +1,119 @@
+# JMFolio user guide
+
+[Home](../README.en.md) · [简体中文](user-guide.md)
+
+Start with a folder on your computer and one comic ZIP. You can add a JMComic account or a cloud library when you need one.
+
+[Install](#install) · [Import files](#import) · [Read a screenshot](#screenshot) · [Excel catalogs](#excel) · [Search and download](#online) · [Read and view comments](#read) · [Account and favorites](#account) · [Organize the library](#organize) · [Files and backups](#files) · [Updates and troubleshooting](#help)
+
+<a id="install"></a>
+
+## Install JMFolio and open your first comic
+
+Get the file for your computer from [GitHub Releases](https://github.com/expldfsh/JM-Folio/releases). The downloads include the runtime.
+
+| Computer | File name ends in | How to open it |
+| --- | --- | --- |
+| Windows 10 or later, x64 | `windows-x64-setup.exe` | Run the installer. The default is a folder you own. Desktop and Start menu shortcuts are optional. For the portable version, extract `windows-x64.zip` and run `JMFolio.exe`. |
+| macOS 15 or later, Apple silicon | `macos-arm64.dmg` | Open the disk image, drag the **whole JMFolio folder** into Applications, then open the app inside it. |
+| macOS 15 or later, Intel | `macos-x86_64.dmg` | Follow the same steps. Check the chip under Apple menu → About This Mac. If using the ZIP, put the app inside a writable folder of its own. |
+| Linux x64, glibc 2.39 or later | `linux-x64.tar.gz` | Extract and run `JMFolio/JMFolio`. To add it to the application menu, run `./JMFolio --install-launcher` inside the program folder. Run it again after moving the program. |
+
+If your system asks about the app on first launch, make sure you downloaded your copy from this project's release page. On Windows, SmartScreen shows launch options under **More info**. On macOS, after trying to open the app, look in **System Settings → Privacy & Security**. [Apple's guide to opening apps](https://support.apple.com/en-us/102445)
+
+1. In **Choose a location**, check the folder and available space. Click **Use this location**, or click **Change…** to pick another folder.
+2. Drag a comic ZIP into the window, or click **Import files…**. Tick the ZIP in the preview and click **Import selected**. On an Intel Mac, use **Import files…**.
+3. Select the book in **My library** and click **Read**. Next time, that edition opens where you left it.
+
+<a id="import"></a>
+
+## Import files
+
+You can drop several ZIPs, an Excel catalog and listing screenshots together. The preview lists everything, including files it could not read. Each ZIP shows its number and page count. A catalog shows a row count, and screenshots show the details JMFolio recognized. Drop more files into the open preview to add them. Dropping a folder picks up the ZIPs and Excel catalogs directly inside it.
+
+- **Missing JM number.** Double-click that ZIP's row and fill in the book's number. You can import the other selected rows first.
+- **Several ZIPs for one book.** Different versions can share a JM number. Each keeps its own reading position. The preview marks editions you already have.
+- **Original files.** JMFolio copies the selected files into the library. Your originals stay where they were.
+
+<a id="screenshot"></a>
+
+## Read details from a screenshot
+
+1. Copy a screenshot of a listing that includes the title, JM number and the details you want. Click **Recognize clipboard screenshot** or press Ctrl+V in the main window (Command+V on Mac). You can also drop a saved PNG, JPEG or WebP into the import preview.
+2. Open the entry for that number in **My library**. JMFolio reads the text on your device and fills in details such as the title and author. When it recognizes the layout, it also crops the cover.
+3. If the new text and an existing entry disagree, use **Review recognition** in the details panel to decide what to keep. To compare with the information on JMComic, use **Verify and update details**. That check goes online.
+
+On Linux, pasting images requires `wl-clipboard` on Wayland or `xclip` on X11. Importing a saved screenshot also works.
+
+<a id="excel"></a>
+
+## Export and import an Excel catalog
+
+Choose **Library → Export to Excel…** for your whole catalog. For a subset, turn on **Multi-select**, tick the books and use the Excel export button in the side panel. The workbook includes cover thumbnails. Its column headings follow the interface language, and JMFolio reads catalogs exported in either language.
+
+To bring your reading list to another computer:
+
+1. Drop the `.xlsx` into the new library. Review it and click **Import selected**. Missing covers are filled in by default. To use the workbook's covers throughout this batch, select **Replace existing covers with Excel covers**. Replaced covers go to Recently Deleted.
+2. In **My library**, turn on **Multi-select**, tick the books you want and click **Download the missing ones**. For example, if one of three books already has a readable ZIP, only the other two need downloading. Follow their progress in the task list.
+3. You can retrieve books on demand while the source still has them and your account can access them. To keep a personal translation, a specific ZIP, your notes or reading positions, [back up the entire library](#files).
+
+<a id="online"></a>
+
+## Search, read online and download
+
+**My library** filters your titles, authors, tags and JM numbers as you type. In **Explore JMComic**, type a JM number or keywords and press Enter or click **Search JMComic**. If a local search is empty, you can send the same search to JM. Explore also shows new releases and daily, weekly and monthly rankings. Keyword results can be sorted by likes, views or image count.
+
+Select a result to load its details and cover. **Read online** opens the reader. **Download and add** saves the complete book. For a catalog entry that lacks a file, choose **Download to library** or **Import ZIP…**. Cover previews in Explore and My favorites are kept in memory.
+
+**Where is my download?** Click the task count at the bottom of the window or open **Library → Task list…**. The task shows when it is waiting for page one, downloading pages, packing the ZIP and adding it to the library. A canceled download reports how many partial pages were cleared. Only a complete, checked book is added. If the connection fails, pages are missing or the disk fills up, select the failed task to see the reason and retry. **Library → Download settings…** changes the number of images fetched at once, starting with the next book.
+
+<a id="read"></a>
+
+## Read a comic and view its comments
+
+- **Turn or jump to a page.** Type a number in the page box and press Enter. The first and last page buttons, or Home and End, jump to either end. Click the sides of a page in single-page mode or use the wheel and Page Up / Page Down in continuous mode. Books with chapters also have a chapter picker and a page box for the current chapter.
+- **Zoom and resume.** Use Ctrl with plus or minus (Command on Mac). **Fit to window** restores the fit, F11 opens full screen and Esc leaves it. Local editions remember their reading positions individually. JM online reading preloads a few pages. Save that book in the same session to continue from the page you reached.
+- **Comments.** Use **Comments** from the details panel or reader toolbar. Public comments can be read without signing in. Scroll to load more, read replies below their parent comment, and click a spoiler to reveal it. You can copy text, refresh or retry a failed page. Comments are read-only.
+
+<a id="account"></a>
+
+## Account, favorites and daily check-in
+
+1. Click **Log in to JMComic…** at the top right. **Keep me logged in** saves the session in the current library. Clear it to sign in only for this run. Logging out removes the saved session.
+2. Open **My favorites** next to **Explore JMComic**. Pick a favorites folder or sort by when you added a book or when it was updated. Scroll to fetch more, or choose **Load all** and **Stop loading**. The search box filters the favorites already loaded.
+3. Select a favorite to read it online or download it. If loading a favorites page is interrupted, entries you already see can still be queued by JM number. Retry the page with **Load the rest**. If JM rejects a request, use the sign-in option when prompted. Add or remove favorites on the JM website.
+4. Click **JM account (your name)** to see your level, experience, coins and favorites count. **Refresh** reads them again. The monthly calendar has a **Check in** button for today. It shows the result or tells you if you have already checked in. The date follows Beijing time. **Open on the JM website** uses your browser, which has its own sign-in session.
+
+<a id="organize"></a>
+
+## Organize your library
+
+Choose list, cards or large icons under **View**. Sort by time added, update date, last read, JM number, title or author. In list view you can drag the column dividers. Click **Tags** or a tag in the details panel to filter. With several tags selected, a book must match all of them. **Multi-select**, Ctrl / Command and Shift let you act on several books.
+
+- **Files and covers.** In **Manage files…**, rename editions, change the cover, replace a ZIP, or move a misplaced edition or screenshot to the right JM number. The reading position follows the edition.
+- **Check a book or the entire library.** **Verify and update details** checks a book's details and files against JM. **Check library for updates** includes books hidden by the current filter. Follow the results in the task list. An updated ZIP is checked before it replaces the old one, which goes to Recently Deleted. When an imported personal edition cannot be matched, JMFolio preserves it and can save a later JM version separately.
+- **Restore a file or free up space.** In **Library → Recently Deleted…**, select the books or files to restore. **Delete permanently…** removes the selected copies from disk after confirmation. Shared cloud editions have a separate deletion action.
+- **Appearance and shortcuts.** Change the language or light/dark appearance at the bottom right. Changing language or interface zoom reopens the window. Changing the appearance takes effect immediately. Hover over a disabled button to see what it needs.
+
+<a id="files"></a>
+
+## Where are my files? How do I move or back them up?
+
+| What | Where it goes |
+| --- | --- |
+| Default library | `Data` in the program folder on Windows and Linux, or `~/Documents/JMFolio` on macOS. You can choose another folder on first launch. |
+| Books and reading positions | `Books/` holds ZIPs, saved covers and imported screenshots. `catalog.sqlite` holds the catalog and local reading positions. `settings.json` holds library settings. |
+| Online reading cache | JM pages are kept temporarily in `.jmfolio-temp/` in the library. Reading from R2 uses a temporary ZIP. Closing the reader cleans up that session's files. After an unexpected exit, reopening the same library cleans up leftovers. A book you choose to download stays in the library. |
+| Connections and updates | **Keep me logged in** uses `.jm-session.json` inside the library. Saved R2 connections live in `Connections/`. The program folder holds the last library location and program updates. Excel exports go wherever you choose. |
+
+**Switch library…** opens another folder. The previous library stays where it was. To **move or back up** a library, close JMFolio, copy the whole library folder, then open the copy with **Library → Switch library…**. That copy also includes any login session and cloud credentials stored there. Keep it private.
+
+To uninstall on Windows, close the app and run `unins000.exe` from the installation folder. **Also delete the library** is unchecked by default. Confirming it permanently deletes the entire folder shown. For a portable installation with the library inside `Data`, back it up before deleting the program folder. With the default Mac layout the app is in Applications and the library is in Documents.
+
+<a id="help"></a>
+
+## Updates and troubleshooting
+
+- **How do I update the app?** **Check for updates** at the bottom right downloads a release. It installs on the next launch, or you can choose **Restart and update**. You can turn off the startup check in the same window. The project can also publish a separate JM component update. It waits for the current download to finish or for a signed-in session to end. When the program folder is read-only, use the releases page. On Windows, install over the old copy. When moving portable versions, keep the library and `.folio-library`.
+- **Local reading works but JM does not load.** **Test JMComic connection…** checks the catalog and image services separately. If a book requires an account, log in and retry. A failed page in the online reader has its own retry action. JMFolio checks the JM connection on startup. You can still read local books offline.
+- **Do I need extra software?** The release packages include their runtime. The install and screenshot sections cover Intel Mac file import and Linux clipboard support. To run from source, test or build a package, see the [developer notes](development.md).
