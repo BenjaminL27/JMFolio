@@ -25,6 +25,10 @@ If your system asks about the app on first launch, make sure you downloaded your
 2. Drag a comic ZIP into the window, or click **Import files…**. Tick the ZIP in the preview and click **Import selected**. On an Intel Mac, use **Import files…**.
 3. Select the book in **My library** and click **Read**. Next time, that edition opens where you left it.
 
+To try a comic, open the [six-page sample ZIP](examples/JM9900000101.zip), click **Download raw file** on its GitHub page and import it into your library.
+
+![The first-launch folder picker showing the library location and available space](media/first-library-en.png)
+
 <a id="import"></a>
 
 ## Import files
@@ -43,7 +47,13 @@ You can drop several ZIPs, an Excel catalog and listing screenshots together. Th
 2. Open the entry for that number in **My library**. JMFolio reads the text on your device and fills in details such as the title and author. When it recognizes the layout, it also crops the cover.
 3. If the new text and an existing entry disagree, use **Review recognition** in the details panel to decide what to keep. To compare with the information on JMComic, use **Verify and update details**. That check goes online.
 
-On Linux, pasting images requires `wl-clipboard` on Wayland or `xclip` on X11. Importing a saved screenshot also works.
+![The sample listing beside the recognized title Cape Light, author Lin and six pages](media/ocr-en.png)
+
+Try it with the [sample listing](examples/listing.png). On Linux, pasting images requires `wl-clipboard` on Wayland or `xclip` on X11. Importing a saved screenshot also works.
+
+The tags on this screenshot need a second look. **Review recognition** shows the original text alongside the saved tag and a suggested reading. Edit and apply the suggestion, or keep the tag you already have.
+
+![Reviewing the cropped text, the saved Landscape tag and the suggested reading](media/review-en.png)
 
 <a id="excel"></a>
 
@@ -51,11 +61,15 @@ On Linux, pasting images requires `wl-clipboard` on Wayland or `xclip` on X11. I
 
 Choose **Library → Export to Excel…** for your whole catalog. For a subset, turn on **Multi-select**, tick the books and use the Excel export button in the side panel. The workbook includes cover thumbnails. Its column headings follow the interface language, and JMFolio reads catalogs exported in either language.
 
-To bring your reading list to another computer:
+To bring your reading list to another computer, follow these steps.
 
 1. Drop the `.xlsx` into the new library. Review it and click **Import selected**. Missing covers are filled in by default. To use the workbook's covers throughout this batch, select **Replace existing covers with Excel covers**. Replaced covers go to Recently Deleted.
 2. In **My library**, turn on **Multi-select**, tick the books you want and click **Download the missing ones**. For example, if one of three books already has a readable ZIP, only the other two need downloading. Follow their progress in the task list.
 3. You can retrieve books on demand while the source still has them and your account can access them. To keep a personal translation, a specific ZIP, your notes or reading positions, [back up the entire library](#files).
+
+![The exported worksheet, import preview, selected books and two completed downloads](media/excel-en.gif)
+
+Try importing the [sample ZIP](examples/JM9900000101.zip) before the workbook. One of the three books will have a file and the other two will have catalog entries. The numbers are fictional and the animation uses simulated downloads. To download real books, use titles you can access on JM. [English workbook](examples/field-notes.en.xlsx) · [Chinese workbook](examples/field-notes.xlsx)
 
 <a id="online"></a>
 
@@ -75,6 +89,8 @@ Select a result to load its details and cover. **Read online** opens the reader.
 - **Zoom and resume.** Use Ctrl with plus or minus (Command on Mac). **Fit to window** restores the fit, F11 opens full screen and Esc leaves it. Local editions remember their reading positions individually. JM online reading preloads a few pages. Save that book in the same session to continue from the page you reached.
 - **Comments.** Use **Comments** from the details panel or reader toolbar. Public comments can be read without signing in. Scroll to load more, read replies below their parent comment, and click a spoiler to reveal it. You can copy text, refresh or retry a failed page. Comments are read-only.
 
+![Two sample comments, with a reply below the first and the second hidden as a spoiler](media/comments-en.png)
+
 <a id="account"></a>
 
 ## Account, favorites and daily check-in
@@ -84,6 +100,8 @@ Select a result to load its details and cover. **Read online** opens the reader.
 3. Select a favorite to read it online or download it. If loading a favorites page is interrupted, entries you already see can still be queued by JM number. Retry the page with **Load the rest**. If JM rejects a request, use the sign-in option when prompted. Add or remove favorites on the JM website.
 4. Click **JM account (your name)** to see your level, experience, coins and favorites count. **Refresh** reads them again. The monthly calendar has a **Check in** button for today. It shows the result or tells you if you have already checked in. The date follows Beijing time. **Open on the JM website** uses your browser, which has its own sign-in session.
 
+<img src="media/favorites-en.png" width="510" alt="Three sample books in My favorites"> <img src="media/account-en.png" width="263" alt="The sample account details, check-in calendar and Check in button">
+
 <a id="organize"></a>
 
 ## Organize your library
@@ -91,6 +109,7 @@ Select a result to load its details and cover. **Read online** opens the reader.
 Choose list, cards or large icons under **View**. Sort by time added, update date, last read, JM number, title or author. In list view you can drag the column dividers. Click **Tags** or a tag in the details panel to filter. With several tags selected, a book must match all of them. **Multi-select**, Ctrl / Command and Shift let you act on several books.
 
 - **Files and covers.** In **Manage files…**, rename editions, change the cover, replace a ZIP, or move a misplaced edition or screenshot to the right JM number. The reading position follows the edition.
+- **Edit a title or write a note.** Select a book and click **Edit details…**. You can change the title, author or tags, or write in the **Notes** field and click **Save changes**.
 - **Check a book or the entire library.** **Verify and update details** checks a book's details and files against JM. **Check library for updates** includes books hidden by the current filter. Follow the results in the task list. An updated ZIP is checked before it replaces the old one, which goes to Recently Deleted. When an imported personal edition cannot be matched, JMFolio preserves it and can save a later JM version separately.
 - **Restore a file or free up space.** In **Library → Recently Deleted…**, select the books or files to restore. **Delete permanently…** removes the selected copies from disk after confirmation. Shared cloud editions have a separate deletion action.
 - **Appearance and shortcuts.** Change the language or light/dark appearance at the bottom right. Changing language or interface zoom reopens the window. Changing the appearance takes effect immediately. Hover over a disabled button to see what it needs.
@@ -132,6 +151,8 @@ Open **Library → Connect to database… → New R2 connection**. Choose your o
 | File passphrase when creating a connection | Choose a passphrase to encrypt the credential file saved on this device. Leaving it empty stores the access keys in plain text in that file. You can ask the device's keychain to remember the passphrase. |
 | Passphrase when exporting a connection | This protects the exported `.jmfolio-r2` file. It can differ from your local passphrase. The recipient uses the export passphrase when importing that file. Leaving it empty puts the keys in plain text in the exported file. |
 
+![The new R2 connection dialog filled with an example endpoint and dummy credentials](media/r2-en.png)
+
 On the second device, drag the `.jmfolio-r2` into the main window or choose **Import connection…**. JMFolio keeps a copy under `Connections/` in this library, so the received file can be moved or deleted. Share credential files privately.
 
 ### Try one book on two devices
@@ -139,6 +160,8 @@ On the second device, drag the `.jmfolio-r2` into the main window or choose **Im
 1. On device A, select a book with a local ZIP and choose **Upload to cloud**. Look for **Local and cloud** when it finishes. With write access you can also send a batch of imported ZIPs or JM downloads to the device, the cloud or both.
 2. On device B, connect to the same bucket and prefix, then click **Connect / refresh**. Select a **Cloud only** book and choose **Save to this device**. Once checked and saved, it can be read offline. Use **Import existing bucket ZIPs…** to add existing ZIPs in the bucket to its catalog.
 3. To read once, choose **Read online**. An available cloud version opens from a checked temporary ZIP, which is cleared when the reader closes. If the cloud confirms it has no copy, JMFolio reads from JM. If it cannot check the cloud, you can choose **Retry R2** or **Read from JMComic**.
+
+![The storage column showing three books kept locally, in both locations and in the cloud](media/cloud-status-en.png)
 
 For **Different editions**, inspect the editions before choosing which one to keep. For **Cloud unverified**, refresh and test the connection. If the library looks empty, compare the endpoint, bucket and prefix on both devices. If you can read but cannot upload, check the access key's write permissions.
 
