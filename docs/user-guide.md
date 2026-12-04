@@ -10,9 +10,9 @@
 
 ## 安装和建库
 
-从 [GitHub Releases](https://github.com/expldfsh/JM-Folio/releases) 下载对应系统的文件。安装包已经带上运行环境。
+从 [GitHub Releases](https://github.com/expldfsh/JM-Folio/releases) 下载对应系统的文件。文件名以 JMFolio 和版本号开头，对照下表看结尾即可。无需另装 Python。
 
-| 电脑 | 选哪个文件 | 第一次怎么打开 |
+| 电脑 | 文件名结尾 | 第一次怎么打开 |
 | --- | --- | --- |
 | Windows 10 或更新版本，x64 | `windows-x64-setup.exe` | 双击安装。默认装在自己的用户目录，可选开始菜单和桌面快捷方式。免安装请选择 `windows-x64.zip`，解压后运行 `JMFolio.exe`。 |
 | macOS 15 或更新版本，Apple 芯片 | `macos-arm64.dmg` | 打开 DMG，把里面的 **JMFolio 文件夹**整个拖到「应用程序」，再打开文件夹里的 App。 |

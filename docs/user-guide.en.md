@@ -10,7 +10,7 @@ Start with a folder on your computer and one comic ZIP. You can add a JMComic ac
 
 ## Install JMFolio and open your first comic
 
-Get the file for your computer from [GitHub Releases](https://github.com/expldfsh/JM-Folio/releases). The downloads include the runtime.
+Get the file for your computer from [GitHub Releases](https://github.com/expldfsh/JM-Folio/releases). Each file name starts with JMFolio and the version number. Match the ending in the table below. Python is included.
 
 | Computer | File name ends in | How to open it |
 | --- | --- | --- |
