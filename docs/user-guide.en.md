@@ -4,7 +4,7 @@
 
 Start with a folder on your computer and one comic ZIP. You can add a JMComic account or a cloud library when you need one.
 
-[Install](#install) · [Import files](#import) · [Read a screenshot](#screenshot) · [Excel catalogs](#excel) · [Search and download](#online) · [Read and view comments](#read) · [Account and favorites](#account) · [Organize the library](#organize) · [Files and backups](#files) · [Updates and troubleshooting](#help)
+[Install](#install) · [Import files](#import) · [Read a screenshot](#screenshot) · [Excel catalogs](#excel) · [Search and download](#online) · [Read and view comments](#read) · [Account and favorites](#account) · [Organize the library](#organize) · [Files and backups](#files) · [R2 cloud library](#r2) · [Updates and troubleshooting](#help)
 
 <a id="install"></a>
 
@@ -109,6 +109,40 @@ Choose list, cards or large icons under **View**. Sort by time added, update dat
 **Switch library…** opens another folder. The previous library stays where it was. To **move or back up** a library, close JMFolio, copy the whole library folder, then open the copy with **Library → Switch library…**. That copy also includes any login session and cloud credentials stored there. Keep it private.
 
 To uninstall on Windows, close the app and run `unins000.exe` from the installation folder. **Also delete the library** is unchecked by default. Confirming it permanently deletes the entire folder shown. For a portable installation with the library inside `Data`, back it up before deleting the program folder. With the default Mac layout the app is in Applications and the library is in Documents.
+
+<a id="r2"></a>
+
+## Connect your own Cloudflare R2 library (optional)
+
+A folder on your computer is all you need for everyday use. Choose R2 if you want to manage your own storage bucket and access keys and use the same ZIPs across devices. Each device keeps its own catalog, notes and reading positions.
+
+### Prepare a bucket in Cloudflare
+
+1. In the Cloudflare dashboard open **R2 Object Storage → Overview → Create bucket**. Choose a name such as `my-comic-library` and create it. You will enter the bucket name separately in JMFolio.
+2. Back on the R2 **Overview**, open **API Tokens → Manage** and create an R2 API token. For a device that manages the library, choose **Object Read & Write** and limit it to this bucket. To give someone reading access, create separate **Object Read** credentials for the bucket.
+3. Save the **Access Key ID** and **Secret Access Key**. Cloudflare shows the secret once. Copy the **S3 API endpoint**. To find the address again later, return to the R2 Overview. A default-region endpoint looks like `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`. Use the address shown for your bucket. [Cloudflare's setup instructions](https://developers.cloudflare.com/r2/get-started/s3/) · [R2 permissions](https://developers.cloudflare.com/r2/api/tokens/)
+
+### Connect from JMFolio
+
+Open **Library → Connect to database… → New R2 connection**. Choose your own connection name. Enter the S3 endpoint, bucket name, Access Key ID and Secret Access Key in their own fields. The default folder prefix is `JMFolio`. Use the same prefix on devices that share a library. Click **Save and connect**, then **Test connection…** to see whether access is read-only or read/write. **Connect / refresh** reloads the cloud catalog.
+
+| What you enter | What it is for |
+| --- | --- |
+| R2 access keys | Cloudflare issues them. They determine which buckets you can read or write. Anyone using a shared copy gets those same rights. |
+| File passphrase when creating a connection | Choose a passphrase to encrypt the credential file saved on this device. Leaving it empty stores the access keys in plain text in that file. You can ask the device's keychain to remember the passphrase. |
+| Passphrase when exporting a connection | This protects the exported `.jmfolio-r2` file. It can differ from your local passphrase. The recipient uses the export passphrase when importing that file. Leaving it empty puts the keys in plain text in the exported file. |
+
+On the second device, drag the `.jmfolio-r2` into the main window or choose **Import connection…**. JMFolio keeps a copy under `Connections/` in this library, so the received file can be moved or deleted. Share credential files privately.
+
+### Try one book on two devices
+
+1. On device A, select a book with a local ZIP and choose **Upload to cloud**. Look for **Local and cloud** when it finishes. With write access you can also send a batch of imported ZIPs or JM downloads to the device, the cloud or both.
+2. On device B, connect to the same bucket and prefix, then click **Connect / refresh**. Select a **Cloud only** book and choose **Save to this device**. Once checked and saved, it can be read offline. Use **Import existing bucket ZIPs…** to add existing ZIPs in the bucket to its catalog.
+3. To read once, choose **Read online**. An available cloud version opens from a checked temporary ZIP, which is cleared when the reader closes. If the cloud confirms it has no copy, JMFolio reads from JM. If it cannot check the cloud, you can choose **Retry R2** or **Read from JMComic**.
+
+For **Different editions**, inspect the editions before choosing which one to keep. For **Cloud unverified**, refresh and test the connection. If the library looks empty, compare the endpoint, bucket and prefix on both devices. If you can read but cannot upload, check the access key's write permissions.
+
+**Disconnect** allows you to reconnect later. **Delete local credential file** shows the file it will delete from this device. The bucket and other copies of the credential stay available. **Delete cloud copy…** removes the selected book's cloud editions from the shared bucket for everyone. To revoke a shared key, manage its R2 token in Cloudflare.
 
 <a id="help"></a>
 
