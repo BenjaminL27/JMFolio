@@ -35,6 +35,14 @@ Connections/
 *.webp
 *.gif
 
+# Published documentation screenshots, recordings and downloadable examples
+!/docs/media/*.png
+!/docs/media/*.gif
+!/docs/examples/listing.png
+!/docs/examples/field-notes.xlsx
+!/docs/examples/field-notes.en.xlsx
+!/docs/examples/JM9900000101.zip
+
 # Local credentials and editor files
 .env
 .env.*
