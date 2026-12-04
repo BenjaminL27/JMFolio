@@ -2493,7 +2493,7 @@ def jm_message(error):
     if isinstance(error,jm_source.LoginFailed):
         return tr("The account name or password was not accepted.")
     if isinstance(error,jm_source.LoggedOut):
-        return tr("Your JMComic login expired. Log in again.")
+        return tr("JMComic declined this account request. Retry or log in again.")
     if isinstance(error,jm_source.NoPages):
         return tr("JMComic returned an empty page list. Try again in a moment.")
     if isinstance(error,jm_source.Cancelled):
@@ -5652,39 +5652,40 @@ FAVORITES_PAUSE=300
 favorite_kept={}
 favorite_view={"folder":"0","order":"added","folders":[],"run":0,"all":False,"check":None}
 
-def show_favorites(again=False):
-    """Fill My favorites with the folder and the order in use: from what was kept, or with the first page from
-    the site, which again asks for anew. The pages after it come as the list is scrolled."""
+def show_favorites(reload_page=None):
+    """Show the current folder and order. Keep its loaded rows visible while a requested page is fetched."""
     results=favorite_results
+    if reload_page is not None and results["busy"]:
+        return
     favorite_view["run"]+=1
     favorite_view["all"]=False
     place=(favorite_view["folder"],favorite_view["order"])
-    kept=None if again else favorite_kept.get(place)
-    if kept:
-        results.update(text="",browse="favorites",items=list(kept["items"]),total=kept["total"],page=kept["page"],error="",
-                       login=False,busy=False)
+    kept=favorite_kept.get(place,{})
+    results.update(text="",browse="favorites",items=list(kept.get("items",())),total=kept.get("total",0),page=kept.get("page",0),
+                   error="",login=False,busy=False)
+    results.pop("retry_page",None)
+    if kept and reload_page is None:
         if results is jm_results and online_tab():
             show_jm_results()
         near_the_end()
     else:
-        favorite_kept.pop(place,None)
-        results.update(text="",browse="favorites",items=[],total=0,page=0,error="",login=False,busy=False)
-        load_favorites(results,place)
+        load_favorites(results,place,reload_page if kept else 1)
 
-def load_favorites(results,place):
-    """Fetch the next page of the favorites of place, a folder and an order, into results."""
+def load_favorites(results,place,page=None):
+    """Fetch one page for this folder and order. Only a successful first page replaces the current list."""
     folder,order=place
-    page,run,session=results["page"]+1,favorite_view["run"],JM
-    login=session.session_data()
-    before=len(results["items"])
+    page=page or results["page"]+1
+    run,session=favorite_view["run"],JM
+    before=0 if page==1 else len(results["items"])
     got={}
-    results["error"]=""
+    results.update(error="",login=False)
     def work():
         items,total,got["folders"]=session.favorites(page,order,folder)
         return items,total,{}
     def wanted():
         return run==favorite_view["run"]
     def done():
+        results.pop("retry_page",None)
         favorite_view["folders"]=got["folders"]
         if len(results["items"])==before:
             # The site counts more than it gives: what has come is all there is.
@@ -5701,11 +5702,13 @@ def load_favorites(results,place):
             near_the_end()
     def failed(error):
         favorite_view["all"]=False
-        if isinstance(error,jm_source.LoggedOut) and login_expired(session,login):
-            return
-        if isinstance(error,(jm_source.LoggedOut,jm_source.Unreachable)):
+        results["retry_page"]=page
+        if isinstance(error,jm_source.LoggedOut):
+            results["login"]=True
+            results["error"]=tr("JMComic declined this favorites request. Retry or log in again.")
+        elif isinstance(error,jm_source.Unreachable):
             results["error"]=tr("Could not load this favorites page. Your login was kept. Try again later.")
-    load_results(work,page,done,results,failed,wanted)
+    load_results(work,page,done,results,failed,wanted,replace=page==1)
 
 def near_the_end():
     """Look in a moment whether My favorites needs its next page: when the list was scrolled or changed its
@@ -5741,7 +5744,7 @@ def favorite_action():
         return
     if results["error"]:
         if not results["busy"]:
-            load_favorites(results,(favorite_view["folder"],favorite_view["order"]))
+            load_favorites(results,(favorite_view["folder"],favorite_view["order"]),results["retry_page"])
         return
     favorite_view["all"]=not favorite_view["all"]
     if favorite_view["all"] and not results["busy"]:
@@ -5791,7 +5794,7 @@ def run_jm_search(event=None,more=False,again=False):
     load_results(work,page)
     return "break"
 
-def load_results(work,page,done=None,results=None,failed=None,wanted=None):
+def load_results(work,page,done=None,results=None,failed=None,wanted=None,*,replace=False):
     """Run work, which gives (results, total, details), in the background and add what it gives to results,
     the state of the tab on screen unless another is given. done() runs after results arrived, failed(error)
     when they did not. What arrives when wanted() says no is dropped: the list was started anew meanwhile."""
@@ -5822,6 +5825,8 @@ def load_results(work,page,done=None,results=None,failed=None,wanted=None):
         else:
             if session is JM:
                 connection["probed_session"] = session
+            if replace:
+                results["items"]=[]
             known={item["number"] for item in results["items"]}
             results["items"]+=[item for item in items if item["number"] not in known]
             results.update(total=total,page=page)
@@ -5850,11 +5855,13 @@ def show_jm_results():
         shown_rows=[]
     else:
         chosen=()
-    for item in items[len(shown_rows):]:
-        tree.insert("","end",iid="jm:"+item["number"],values=("JM"+item["number"],item["title"],item["author"],""))
-    for item in items:
-        tree.set("jm:"+item["number"],"Status",result_status("JM"+item["number"]))
-        tree.set("jm:"+item["number"],"Location",cloud_location("JM"+item["number"]))
+    for index,item in enumerate(items):
+        key="JM"+item["number"]
+        values=(key,item["title"],item["author"],result_status(key),cloud_location(key))
+        if index<len(shown_rows):
+            tree.item(rows[index],values=values)
+        else:
+            tree.insert("","end",iid=rows[index],values=values)
     if chosen and all(tree.exists(row) for row in chosen):
         # The list was filled again with the same comic in it.
         tree.selection_set(chosen)
@@ -5907,6 +5914,12 @@ def show_favorite_bar(shown):
     else:
         words=tr("My favorites: {total} comics",total=loaded)
     favorite_text.set(words)
+    favorite_refresh.configure(state="disabled" if results["busy"] else "normal")
+    if results["login"]:
+        if not favorite_relogin.winfo_manager():
+            favorite_relogin.pack(side="left",before=favorite_refresh,padx=(0,6))
+    else:
+        favorite_relogin.pack_forget()
     folders=favorite_view["folders"]
     if folders:
         names=[tr("All favorites")]+[name or number for number,name in folders]
@@ -5922,7 +5935,7 @@ def show_favorite_bar(shown):
         folder_label.pack_forget()
         folder_box.pack_forget()
     # One button for what is not loaded yet: again after a page that failed, all of it, or no more of it.
-    label=(tr("Load the rest") if results["error"] and loaded and not results["busy"] else
+    label=(tr("Load the rest") if results["error"] and more and results.get("retry_page",1)>1 else
            tr("Stop loading") if more and favorite_view["all"] else tr("Load all") if more and loaded and not results["error"] else "")
     if label:
         favorite_more.configure(text=label)
@@ -6294,46 +6307,11 @@ def update_login_button():
             search_mode.set("jm")
             set_search_mode()
 
-def login_expired(session,login):
-    """Forget the refused login only if it is still in use when the background check finishes."""
-    if session is not JM or login!=session.session_data():
-        return False
-    try:
-        write_session(library,None)
-    except OSError as error:
-        messagebox.showerror(tr("Could not save the changes"),str(error),parent=root)
-    session.logout()
-    use_jm_session(jm_source.Source())
-    say(tr("Your JMComic login expired. Log in again."),"stopped")
-    try_new_component()
-    return True
-
-def check_saved_login(session):
-    if session is not JM or not session.user:
-        return
-    login=session.session_data()
-    future=jm_call(session.check_session)
-    def finish():
-        if not future.done():
-            root.after(150,finish)
-            return
-        jm_futures.discard(future)
-        if session is not JM:
-            return
-        try:
-            valid=future.result()
-        except jm_source.JmError:
-            # An offline launch keeps the session and retries without blocking the local library.
-            root.after(60000,lambda:check_saved_login(session))
-            return
-        if valid:
-            keep_session(session)
-        else:
-            login_expired(session,login)
-    root.after(150,finish)
-
 def use_jm_session(session):
     global JM,jm_results
+    previous_id=JM.session_data().get("user_id")
+    same_account=previous_id and previous_id==session.session_data().get("user_id")
+    retry_page=favorite_results.get("retry_page") if same_account else None
     JM=session
     new_jm_results()
     jm_results=favorite_results if search_mode.get()=="favorites" else explore_results
@@ -6341,16 +6319,17 @@ def use_jm_session(session):
     forget_covers()
     # Another account may be shown other lists, and has favorites and folders of its own.
     browse_kept.clear()
-    favorite_kept.clear()
-    favorite_view.update(folder="0",folders=[],run=favorite_view["run"]+1,all=False)
+    if not same_account:
+        favorite_kept.clear()
+        favorite_view.update(folder="0",folders=[])
+    favorite_view.update(run=favorite_view["run"]+1,all=False)
     update_login_button()
     account_window.session_changed()
     if search_mode.get()=="jm":
         show_jm_results()
         browse_jm()
     elif search_mode.get()=="favorites":
-        show_jm_results()
-        show_favorites()
+        show_favorites(reload_page=retry_page)
 
 def log_out():
     """Log out of JMComic: the login of this session, and the one kept in the library. Returns whether it was done."""
@@ -6366,14 +6345,14 @@ def log_out():
     try_new_component()
     return True
 
-def log_in(then=None):
+def log_in(then=None,*,again=False):
     """Log in to JMComic for this session. The password is sent to JMComic only, and saved nowhere. then() runs
     after a login, for what needed one. With an account logged in, the JM account window opens instead."""
-    if JM.user and then is not None:
-        then()
-        return
-    if JM.user:
-        account_window.show()
+    if JM.user and not again:
+        if then is None:
+            account_window.show()
+        else:
+            then()
         return
     window=dialogs.Window(root)
     window.title(tr("Log in to JMComic"))
@@ -6384,10 +6363,12 @@ def log_in(then=None):
     ttk.Label(frame,text=tr("Account")).grid(row=0,column=0,sticky="w",pady=4)
     name=ttk.Entry(frame,width=32)
     name.grid(row=0,column=1,pady=4)
+    if again:
+        name.insert(0,JM.user)
     ttk.Label(frame,text=tr("Password")).grid(row=1,column=0,sticky="w",pady=4,padx=(0,8))
     password=ttk.Entry(frame,width=32,show="•")
     password.grid(row=1,column=1,pady=4)
-    remember=tk.BooleanVar(master=window,value=True)
+    remember=tk.BooleanVar(master=window,value=not again or read_session(library) is not None)
     keep=ttk.Checkbutton(frame,text=tr("Keep me logged in"),variable=remember)
     keep.grid(row=2,column=0,columnspan=2,sticky="w")
     hint(keep,tr("Keep the JM session in this library for the next time you open it."))
@@ -6444,7 +6425,7 @@ def log_in(then=None):
     ttk.Button(buttons,text=tr("Cancel"),command=window.destroy).pack(side="right",padx=(0,6))
     window.bind("<Return>",submit)
     window.bind("<Escape>",lambda _:window.destroy())
-    name.focus_set()
+    (password if again else name).focus_set()
     try:
         window.grab_set()
     except tk.TclError:
@@ -6593,7 +6574,7 @@ class AccountWindow:
         self.window.focus_set()
 
     def session_changed(self):
-        """A login, a logout or an expired login: without an account the window closes."""
+        """Update the window when the user logs in or out."""
         if not JM.user:
             self.close()
             self.reset(None)
@@ -6665,6 +6646,7 @@ class AccountWindow:
         logout_button=ttk.Button(bottom,text=tr("Log out of JMComic"),command=log_out)
         logout_button.pack(side="left")
         hint(logout_button,tr("Log out. The comics only accounts may see are hidden again, and the login kept in this library is removed."))
+        ttk.Button(bottom,text=tr("Log in again…"),command=lambda:log_in(again=True)).pack(side="left",padx=6)
         ttk.Button(bottom,text=tr("Close"),command=self.close).pack(side="right")
 
     def fill(self):
@@ -6749,13 +6731,11 @@ class AccountWindow:
                 root.after(150,finish)
                 return
             jm_futures.discard(future)
-            self.busy.discard(part)
             if session is not JM or session is not self.session:
                 return
+            self.busy.discard(part)
             try:
                 value=future.result()
-            except jm_source.LoggedOut:
-                self.confirm_login(session,part)
             except Exception as error:
                 self.problem[part]=jm_message(error)
             else:
@@ -6764,31 +6744,6 @@ class AccountWindow:
                     keep_session(session)
                 else:
                     self.calendar=value
-            self.fill()
-        root.after(150,finish)
-
-    def confirm_login(self,session,part):
-        """The site did not take the login for a request about the account. Whether it has expired is asked the
-        way the start of JMFolio asks it; only then is the login forgotten."""
-        self.problem[part]=tr("Checking the login…")
-        login=session.session_data()
-        future=jm_call(session.check_session)
-        def finish():
-            if not future.done():
-                root.after(150,finish)
-                return
-            jm_futures.discard(future)
-            if session is not JM:
-                return
-            try:
-                valid=future.result()
-            except jm_source.JmError as error:
-                self.problem[part]=jm_message(error)
-            else:
-                if not valid and login_expired(session,login):
-                    return
-                keep_session(session)
-                self.problem[part]=tr("JMComic did not take this request. Click Refresh to try again later, or log out and log in again.")
             self.fill()
         root.after(150,finish)
 
@@ -6807,14 +6762,13 @@ class AccountWindow:
                 root.after(150,finish)
                 return
             jm_futures.discard(future)
-            self.busy.discard("check")
             if session is not JM or session is not self.session:
                 return
+            self.busy.discard("check")
             try:
                 outcome=future.result()
-            except jm_source.LoggedOut:
-                self.result=("","")
-                self.confirm_login(session,"calendar")
+            except jm_source.LoggedOut as error:
+                self.result=(jm_message(error),"stopped")
             except Exception as error:
                 self.result=(tr("The check-in did not work: {reason}",reason=str(error) if isinstance(error,jm_source.CheckInFailed)
                                 else jm_message(error)),"failed")
@@ -7123,10 +7077,11 @@ def recolor_comments():
 theme.listeners.append(recolor_comments)
 
 def keep_session(session):
-    """The site may send a new session cookie with the account's details: a login kept in the library keeps the new one."""
+    """Save renewed cookies only when this session was kept in this library."""
     saved=read_session(library)
     data=session.session_data()
-    if session is JM and saved and data.get("cookies") and saved.get("cookies")!=data.get("cookies"):
+    if (session is JM and saved and saved["username"]==data.get("username") and saved["user_id"]==data.get("user_id")
+            and data.get("cookies") and saved["cookies"]!=data["cookies"]):
         try:
             write_session(library,data)
         except (OSError,ValueError):
@@ -7643,7 +7598,8 @@ folder_label=ttk.Label(favorite_bar,text=tr("Folder:"))
 folder_box=ttk.Combobox(favorite_bar,state="readonly",width=18)
 folder_box.bind("<<ComboboxSelected>>",choose_folder)
 hint(folder_box,tr("Show one of the account's folders of favorites, or all favorites."))
-favorite_refresh=ttk.Button(favorite_bar,text=tr("Refresh"),command=lambda:show_favorites(again=True))
+favorite_relogin=ttk.Button(favorite_bar,text=tr("Log in again…"),command=lambda:log_in(again=True))
+favorite_refresh=ttk.Button(favorite_bar,text=tr("Refresh"),command=lambda:show_favorites(reload_page=1))
 favorite_refresh.pack(side="left",padx=(0,10))
 hint(favorite_refresh,tr("Ask JMComic for your favorites again."))
 ttk.Label(favorite_bar,textvariable=favorite_text).pack(side="left")
@@ -8009,8 +7965,6 @@ query.trace_add("write",refresh); query.trace_add("write",update_search_button);
 update_login_button()
 if not (SELF_TEST or SELF_TEST_CHILD or SWITCH_CHILD):
     check_jm_connection(at_startup=True)
-if JM.user and not (SELF_TEST or SELF_TEST_CHILD):
-    root.after_idle(lambda session=JM:check_saved_login(session))
 if AFTER_UPDATE:
     say(tr("Updated to JMFolio {version}",version=VERSION),"ok")
 # A quiet check a few seconds after start, unless it is turned off in the update window.

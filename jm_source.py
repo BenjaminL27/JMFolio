@@ -29,7 +29,7 @@ except ImportError as error:
 else:
     MISSING = ""
 
-INTERFACE = 6
+INTERFACE = 7
 # A request gives up when the site does not connect within this many seconds, or sends nothing for as long.
 NO_RESPONSE_LIMIT = 10
 # Tries of one request, the first one included.
@@ -80,7 +80,7 @@ class LoginFailed(JmError):
 
 
 class LoggedOut(JmError):
-    """The site does not take the session for a logged-in account: no login was made, or it has expired."""
+    """This private request lacks an accepted login."""
 
 
 class CheckInFailed(JmError):
@@ -400,7 +400,7 @@ class Source:
         self.profile = None
         self._auth = {}
         self._lock = threading.Lock()
-        self._profile_lock = threading.Lock()
+        self._account_lock = threading.Lock()
         self._option = None
         # The server that last had a chapter's page list where the first one asked had none.
         self._full_lists = None
@@ -515,14 +515,27 @@ class Source:
         return [cls._result(number, info) for number, info in found.content], int(found.total or 0)
 
     @staticmethod
-    def _refused(reply, *, require_jm_code=False):
-        """A 401 on an account request. Require JM's own response code before expiring a verified login."""
-        if reply.http_code == 401 and not require_jm_code:
-            return True
+    def _refused(reply):
+        """JM refused this private request. A plain HTTP error can also come from a gateway."""
         try:
             return reply.http_code in (200, 401) and str(reply.json().get("code")) == "401"
         except Exception:
             return False
+
+    def _keep_account_cookies(self, client, reply, token=None):
+        """Under _lock, carry renewed login cookies from a successful private response into the next request."""
+        if not self.user:
+            raise LoggedOut("no account is logged in")
+        previous = self._auth["cookies"]
+        cookies = previous.copy()
+        for name, value in reply.resp.cookies.items():
+            if name in previous and isinstance(value, str) and value:
+                cookies[name] = value
+        if isinstance(token, str) and token:
+            cookies["AVS"] = token
+        if cookies != previous:
+            client["cookies"] = cookies
+            self._auth = {**self._auth, "cookies": cookies}
 
     def _account_client(self):
         """The session's client and the account's number, for a request about the account that is logged in."""
@@ -541,28 +554,20 @@ class Source:
         session cookie that comes with them is taken into the session (see session_data). Raises LoggedOut
         when nobody is logged in or the site does not take the session's login."""
         try:
-            # A profile read can rotate AVS. Serialize these reads so a concurrent check uses the latest cookie.
-            with self._profile_lock:
+            with self._account_lock:
                 if not self.user:
                     raise LoggedOut("no account is logged in")
                 client = self.client()
                 reply = client.req_api("/login", get=False, require_success=False)
-                if self._refused(reply, require_jm_code=True):
+                if self._refused(reply):
                     raise LoggedOut("the site does not accept this session's login")
                 if not reply.is_success:
                     raise Unreachable("The account request could not be verified.")
                 data = reply.res_data
                 if not isinstance(data, dict) or not data.get("username"):
                     raise Unreachable("The site's answer holds no account.")
-                renewed = str(data.get("s") or "")
                 with self._lock:
-                    if not self.user:
-                        raise LoggedOut("no account is logged in")
-                    cookies = dict(client.get_meta_data("cookies") or {})
-                    if renewed and cookies.get("AVS") != renewed:
-                        cookies["AVS"] = renewed
-                        client["cookies"] = cookies
-                        self._auth = {**self._auth, "cookies": cookies}
+                    self._keep_account_cookies(client, reply, data.get("s"))
                     self.profile = describe_account(data)
                     return self.profile
         except JmError:
@@ -631,31 +636,43 @@ class Source:
         except Exception as error:
             raise translate(error) from error
 
-    def favorites(self, page=1, order="added", folder="0"):
-        """A page of the favorites of the account that is logged in: the comics as search() gives them, the
-        number of comics in the folder, and the account's folders as [(id, name)].
-
-        folder is a folder's id, "0" for every favorite. order is one of FAVORITE_ORDERS; the site does
-        the sorting, so another order is another request. The site gives 20 comics to a page. Raises
-        LoggedOut when nobody is logged in or the site says so, which is how an expired login shows.
-        """
-        if not self.user:
-            raise LoggedOut("no account is logged in")
-        try:
+    def _favorites_page(self, page, order, folder):
+        """Read with the current cookies. Only an explicit JM refusal can be retried."""
+        with self._account_lock:
+            if not self.user:
+                raise LoggedOut("no account is logged in")
             client = self.client()
             constants = jmcomic.JmMagicConstants
             by = constants.ORDER_FF_UPDATE_TIME if order == "updated" else constants.ORDER_FF_FAVORITE_TIME
             params = {"page": page, "folder_id": str(folder), "o": by}
             reply = client.req_api(client.API_FAVORITE, require_success=False, params=params)
             if self._refused(reply):
-                # A refusal of this page alone must not discard the user's login. The profile also renews AVS.
-                self.account()
-                reply = client.req_api(client.API_FAVORITE, require_success=False, params=params)
-                if self._refused(reply):
-                    raise Unreachable("The site refused the favorites page for a verified account.")
+                return None
+            if not reply.is_success:
+                raise Unreachable("The favorites request could not be verified.")
             data = reply.res_data
             if not isinstance(data, dict) or not isinstance(data.get("list"), list):
                 raise Unreachable("The site's answer holds no list of favorites.")
+            with self._lock:
+                self._keep_account_cookies(client, reply)
+            return data
+
+    def favorites(self, page=1, order="added", folder="0"):
+        """A page of the favorites of the account that is logged in: the comics as search() gives them, the
+        number of comics in the folder, and the account's folders as [(id, name)].
+
+        folder is a folder's id, "0" for every favorite. order is one of FAVORITE_ORDERS; the site does
+        the sorting, so another order is another request. The site gives 20 comics to a page. Raises
+        LoggedOut when nobody is logged in or JM refuses this private request.
+        """
+        try:
+            data = self._favorites_page(page, order, folder)
+            if data is None:
+                # Give a transient refusal one more read of exactly this page, without posting to /login.
+                time.sleep(1)
+                data = self._favorites_page(page, order, folder)
+                if data is None:
+                    raise LoggedOut("the site refused this favorites request")
             results = [self._result(info["id"], info) for info in data["list"] if isinstance(info, dict) and info.get("id")]
             try:
                 total = int(data.get("total") or 0)
@@ -725,22 +742,6 @@ class Source:
             self.user = record["username"]
             self._option = None
         self.profile = None
-
-    def check_session(self):
-        """Check the saved login. Confirm a refused favorites request against the account itself."""
-        try:
-            client = self.client()
-            reply = client.req_api(client.API_FAVORITE, require_success=False, params={"page": 1, "folder_id": "0"})
-            if self._refused(reply):
-                self.account()
-                return True
-            if reply.is_success and isinstance(reply.res_data, dict) and "list" in reply.res_data:
-                return True
-        except LoggedOut:
-            return False
-        except Exception:
-            pass
-        raise Unreachable("The saved login could not be checked.")
 
     def cover(self, number, small=True):
         """The cover picture of number as the site serves it, in bytes: the small one of search pages, or the

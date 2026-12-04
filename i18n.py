@@ -256,6 +256,8 @@ ZH = {
     "Show one of the account's folders of favorites, or all favorites.": "只看账号的某一个收藏夹，或者全部收藏。",
     "Load the rest": "继续载入",
     "Could not load this favorites page. Your login was kept. Try again later.": "这页收藏未能载入，已保留登录状态。请稍后重试。",
+    "JMComic declined this favorites request. Retry or log in again.": "JM 未接受这次收藏请求。可以重试，也可以重新登录。",
+    "Log in again…": "重新登录…",
     "Try the page that failed again. Scrolling down goes on from there.": "重新取刚才失败的那一页，之后往下滚动继续载入。",
     "Load all": "载入全部",
     "Stop loading": "停止载入",
@@ -854,9 +856,7 @@ ZH = {
     "Checked in": "签到成功",
     "Already checked in today": "今天已经签到过了",
     "The check-in did not work: {reason}": "签到没有成功：{reason}",
-    "Checking the login…": "正在确认登录…",
-    "JMComic did not take this request. Click Refresh to try again later, or log out and log in again.":
-        "JM 没有接受这个请求。可以稍后点「刷新」再试，或者退出后重新登录。",
+    "JMComic declined this account request. Retry or log in again.": "JM 未接受这次账号请求。可以重试，也可以重新登录。",
     "Finding JMComic's website…": "正在查找 JM 网站的地址…",
     "Opened your page on JMComic's website in the browser": "已在浏览器中打开 JM 网站上的个人资料",
     "Could not find the address of your page, so JMComic's website opened on its home page":
@@ -897,7 +897,6 @@ ZH = {
     "Keep the JM session in this library for the next time you open it.": "在当前书库保存 JM 会话，下次打开时自动恢复。",
     "Logged in for this session only. {reason}": "此次登录仅在当前窗口有效。{reason}",
     "JMComic did not return a reusable login.": "JM 未返回可保存的登录会话。",
-    "Your JMComic login expired. Log in again.": "JM 登录已失效，请重新登录。",
     "Logged in to JMComic as {name}": "已用 {name} 登录 JM",
     "Logged out of JMComic": "已退出 JM 登录",
     "The account name or password was not accepted.": "账号或密码不正确。",

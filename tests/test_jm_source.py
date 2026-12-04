@@ -136,7 +136,7 @@ class Album:
 
 
 class JmSourceTests(unittest.TestCase):
-    def test_restored_session_authenticates_new_clients_and_only_a_jm_401_expires_it(self):
+    def test_restored_session_authenticates_new_clients_until_log_out(self):
         config = jmcomic.JmModuleConfig
         record = dict(username="reader", cookies={"AVS": "test-session"}, user_id="1")
         with patch.object(config, "FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN", False):
@@ -144,18 +144,7 @@ class JmSourceTests(unittest.TestCase):
             source.restore_session(record)
             client = source.client()
             self.assertEqual(client.get_meta_data("cookies"), record["cookies"])
-            with patch.object(client, "req_api") as request:
-                response = request.return_value
-                response.http_code, response.is_success, response.res_data = 200, True, {"list": []}
-                response.json.return_value = {"code": 200}
-                self.assertTrue(source.check_session())
-                response.http_code, response.is_success = 401, False
-                response.json.return_value = {"code": 401}
-                self.assertFalse(source.check_session())
-                request.side_effect = ConnectionError("offline")
-                with self.assertRaises(jm_source.Unreachable):
-                    source.check_session()
-                self.assertEqual(source.session_data(), record)
+            self.assertEqual(source.session_data(), record)
             source.logout()
             self.assertIsNone(source.user)
             self.assertEqual(source.session_data(), {})
@@ -218,50 +207,58 @@ class JmSourceTests(unittest.TestCase):
         answer.res_data = data
         return answer
 
-    def test_refused_favorites_page_reuses_the_confirmed_login_and_retries_the_same_page(self):
+    def test_can_download_loaded_numbers_after_repeated_favorites_refusals_without_logging_in_again(self):
         pin_jmcomic(self)
-        with self.account_requests(user_id="") as (source, client, request):
-            request.side_effect = [self.reply(None, 401), self.reply({"username": "reader", "s": "renewed"}),
-                                   self.reply({"list": [{"id": "42", "name": "Book"}], "total": 21})]
+        with self.account_requests(user_id="") as (source, client, request), patch.object(jm_source.time, "sleep"):
+            numbers = ["40", "41", "42"]
+            first = self.reply({"list": [{"id": number} for number in numbers], "total": 21})
+            request.side_effect = [first] + [self.reply(None, 401)] * (2 * len(numbers))
+            books, _, _ = source.favorites()
             pages = Client([1])
             with tempfile.TemporaryDirectory() as folder, patch.multiple(client, get_album_detail=pages.get_album_detail,
                     check_photo=pages.check_photo, download_by_image_detail=pages.download_by_image_detail):
-                for number in ("40", "41"):
-                    source.download(number, Path(folder) / number, image_threads=1)
-                books, total, _ = source.favorites(2, "updated", "9")
-                _, files = source.download(books[0]["number"], Path(folder) / "42", image_threads=1)
-                self.assertEqual(files[0].read_bytes(), b"page 1-1")
-            self.assertEqual(([book["number"] for book in books], total), (["42"], 21))
-            self.assertEqual([call.args[0] for call in request.call_args_list], [client.API_FAVORITE, "/login", client.API_FAVORITE])
-            self.assertEqual(request.call_args_list[0], request.call_args_list[2])
-            self.assertEqual(request.call_args.kwargs["params"], {"page": 2, "folder_id": "9", "o": "mp"})
-            self.assertEqual(client.get_meta_data("cookies"), source.session_data()["cookies"])
-            self.assertEqual(source.session_data()["cookies"]["AVS"], "renewed")
+                for book in books:
+                    with self.assertRaises(jm_source.LoggedOut):
+                        source.favorites(2)
+                    number = book["number"]
+                    _, files = source.download(number, Path(folder) / number, image_threads=1)
+                    self.assertEqual(files[0].read_bytes(), b"page 1-1")
+            self.assertEqual([c.args[0] for c in request.call_args_list], [client.API_FAVORITE] * 7)
+            self.assertEqual(client.get_meta_data("cookies"), {"AVS": "test-session"})
 
-    def test_a_refused_favorites_page_only_expires_a_login_the_account_also_refuses(self):
-        denied = self.reply(None, 401)
-        account = self.reply({"username": "reader"})
-        gateway = self.reply(None, 401)
-        gateway.json.return_value = {"error": "unauthorized"}
+    def test_transient_refusal_retries_only_the_requested_favorites_page(self):
+        with self.account_requests() as (source, client, request), patch.object(jm_source.time, "sleep"):
+            request.side_effect = [self.reply(None, 401), self.reply({"list": [{"id": "42"}], "total": 21})]
+            self.assertEqual(source.favorites(2, "updated", "9")[0][0]["number"], "42")
+            first, retry = request.call_args_list
+            self.assertEqual(first, retry)
+            self.assertEqual(first.args, (client.API_FAVORITE,))
+            self.assertEqual(first.kwargs["params"], {"page": 2, "folder_id": "9", "o": "mp"})
+
+    def test_favorites_use_renewed_cookies_for_the_next_page_and_ignore_cookies_on_errors(self):
+        first = self.reply({"list": [], "total": 0})
+        first.resp.cookies = {"AVS": "renewed", "unrelated": "ignore"}
         jm_denied = self.reply(None, 401)
         jm_denied.http_code = 200
-        with self.account_requests() as (source, client, request):
-            for responses, expected in (([denied, account, denied], jm_source.Unreachable),
-                                        ([denied, ConnectionError("offline")], jm_source.Unreachable),
-                                        ([denied, gateway], jm_source.Unreachable),
-                                        ([denied, jm_denied], jm_source.LoggedOut)):
-                with self.subTest(expected=expected, count=len(responses)):
-                    request.reset_mock()
-                    request.side_effect = responses
-                    with self.assertRaises(expected):
-                        source.favorites()
-                    self.assertEqual(request.call_count, len(responses))
-                    self.assertEqual(source.user, "reader")
-            request.side_effect = [denied, account]
-            self.assertTrue(source.check_session())
-            request.side_effect = [denied, ConnectionError("offline")]
-            with self.assertRaises(jm_source.Unreachable):
-                source.check_session()
+        jm_denied.resp.cookies = {"AVS": "guest"}
+        gateway = self.reply(None, 401)
+        gateway.json.return_value = {"error": "unauthorized"}
+        with self.account_requests() as (source, client, request), patch.object(jm_source.time, "sleep"):
+            def favorites(path, *, params, require_success):
+                self.assertEqual(path, client.API_FAVORITE)
+                if params["page"] == 1:
+                    return first
+                self.assertEqual(client.get_meta_data("cookies"), {"AVS": "renewed"})
+                return self.reply({"list": [{"id": "42"}], "total": 21})
+            request.side_effect = favorites
+            source.favorites()
+            self.assertEqual(source.favorites(2)[0][0]["number"], "42")
+            request.side_effect = [jm_denied, jm_denied, gateway, ConnectionError("offline")]
+            for expected in (jm_source.LoggedOut, jm_source.Unreachable, jm_source.Unreachable):
+                with self.assertRaises(expected):
+                    source.favorites()
+            self.assertEqual(source.session_data()["cookies"], {"AVS": "renewed"})
+            self.assertEqual(source.user, "reader")
 
     def test_the_account_is_read_with_the_login_alone_and_a_new_session_cookie_is_kept(self):
         with self.assertRaises(jm_source.LoggedOut):
