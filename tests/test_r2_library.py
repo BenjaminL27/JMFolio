@@ -1,7 +1,9 @@
+import ast
 import hashlib
 from io import BytesIO
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 import zipfile
@@ -297,7 +299,7 @@ class ConnectionFlowTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.root = Mock()
-        self.cloud = Cloud(self.root, self.folder, Mock(), lambda: False, Mock())
+        self.cloud = Cloud(self.root, self.folder, Mock(), lambda: "", Mock(), Mock(), Mock())
         self.cloud.report = Mock()
         self.cloud.fill = Mock()
         self.cloud.old_passphrase = Mock(return_value=None)
@@ -326,7 +328,7 @@ class ConnectionFlowTests(unittest.TestCase):
         self.assertTrue(saved.key_file.parent.samefile(self.folder / "Connections"))
         self.assertNotIn(b"demo passphrase", saved.file.read_bytes())
         self.cloud.old_passphrase.assert_not_called()
-        reopened = Cloud(self.root, self.folder, Mock(), lambda: False, Mock())
+        reopened = Cloud(self.root, self.folder, Mock(), lambda: "", Mock(), Mock(), Mock())
         with patch("r2_ui.legacy_keyring", side_effect=AssertionError("unexpected system credential access")):
             self.assertEqual(reopened.password(raw, identifier, prompt=False), "demo passphrase")
         exported = self.folder / "shared.jmfolio-r2"
@@ -364,7 +366,7 @@ class ConnectionFlowTests(unittest.TestCase):
         store.catalog.return_value = {"JM7": doc}
         with patch("r2_ui.Store", return_value=store):
             self.cloud.connect(self.identifier)
-        reopened = Cloud(self.root, self.folder, Mock(), lambda: False, Mock())
+        reopened = Cloud(self.root, self.folder, Mock(), lambda: "", Mock(), Mock(), Mock())
         self.assertEqual(reopened.identifier, self.identifier)
         self.assertEqual(reopened.books, {"JM7":doc})
         self.assertFalse(reopened.verified)
@@ -411,3 +413,139 @@ class ConnectionFlowTests(unittest.TestCase):
             self.cloud.connect(other_id)
         self.assertEqual(self.cloud.identifier,self.identifier)
         self.assertIn(other_id,self.cloud.profiles.saved())
+
+
+class ConnectionTaskTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # folio builds a desktop at import time. Exercise its task list and footer handlers without opening a window.
+        file = Path(__file__).resolve().parents[1] / "folio.py"
+        tree = ast.parse(file.read_text(encoding="utf-8"))
+        names = {"Tasks", "show_tasks", "task_counts", "task_status", "task_operation", "task_item", "task_choices",
+                 "cloud_busy_reason"}
+        tree.body = [node for node in tree.body if getattr(node, "name", None) in names or
+                     (isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "RESULTS")]
+        cls.handlers = compile(tree, str(file), "exec")
+
+    def setUp(self):
+        from i18n import tr
+        from library_store import write_settings
+        from r2_ui import Cloud
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        profiles = r2.Connections(self.folder)
+        self.identifier, _ = profiles.keep(r2.pack(VALUES))
+        profiles.cache(self.identifier, {"JM7": r2.empty_book("JM7")}, complete=True)
+        write_settings(self.folder, {"r2_connection": self.identifier})
+        self.ui = dict(tr=tr, root=Mock(), threading=threading, task_summary=Mock(), task_list=Mock(),
+                       library_check_button=Mock(), library_check_reason=lambda: "", import_running=False, switch_pending=False,
+                       update_download_panel=Mock())
+        exec(self.handlers, self.ui)
+        self.tasks = self.ui["tasks"] = self.ui["Tasks"]()
+        self.cloud = self.ui["cloud"] = Cloud(self.ui["root"], self.folder, Mock(), self.ui["cloud_busy_reason"], Mock(),
+                                              self.tasks.track_connection, Mock())
+        self.cloud.report = Mock()
+        self.jobs = []
+        self.cloud.background = lambda work, done: self.jobs.append((work, done))
+        store = r2.Store(VALUES, Objects())
+        for key in ("JM1", "JM2"):
+            store.client.put_object(Bucket=store.bucket, Key=store.prefix+"books/"+key+".json", Body=r2.encoded(r2.empty_book(key)))
+        factory = patch("r2_ui.Store", return_value=store)
+        self.store = factory.start().return_value
+        self.addCleanup(factory.stop)
+
+    def test_startup_shows_one_task_with_progress_and_commits_the_completed_catalog(self):
+        self.cloud.restore()
+        task, = self.tasks.rows.values()
+        self.assertEqual((self.ui["task_operation"](task), self.ui["task_item"](task)), ("Refresh R2 catalog", VALUES["name"]))
+        self.assertEqual(self.ui["task_status"](task), "Testing the R2 connection…")
+        self.assertIn(task["operation"], self.ui["task_summary"].set.call_args.args[0])
+        self.assertFalse(self.tasks.busy())  # Applying this task's result must not wait on itself.
+        self.cloud.connect(self.identifier)
+        self.cloud.disconnect()
+        self.cloud.remove(self.identifier)
+        self.assertEqual(self.cloud.view_task.call_count, 3)
+        self.cloud.view_task.assert_called_with(task)
+        work, done = self.jobs.pop()
+        value = work()
+        self.assertFalse(self.jobs)
+        self.assertIn("2 records checked", self.ui["task_status"](task))
+        self.cloud.window, self.cloud.listing, self.cloud.note, self.cloud.fill = Mock(), Mock(), Mock(), Mock()
+        self.ui["show_tasks"]()
+        self.cloud.listing.set.assert_called_with(self.identifier, "state", task["report"])
+        self.cloud.note.set.assert_called_with(task["report"])
+        self.assertEqual(set(self.cloud.books), {"JM7"})
+        done(value, None)
+        self.assertEqual(task["state"], "done")
+        self.assertIn("2 cloud books", self.ui["task_status"](task))
+        self.assertTrue(self.cloud.verified)
+        self.assertEqual(set(self.cloud.profiles.cached(self.identifier)), {"JM1", "JM2"})
+        self.assertFalse(self.cloud.pending)
+
+    def test_cancel_ignores_a_late_result_and_failed_retry_stays_actionable(self):
+        self.cloud.restore()
+        task = self.cloud.task
+        work, done = self.jobs.pop()
+        value = work()
+        dict(self.ui["task_choices"](task))["Cancel"]()
+        self.assertEqual(self.ui["task_status"](task), "Canceling…")
+        done(value, None)
+        self.assertEqual(task["state"], "cancelled")
+        self.assertEqual(set(self.cloud.books), {"JM7"})
+        self.assertEqual(set(self.cloud.profiles.cached(self.identifier)), {"JM7"})
+        dict(self.ui["task_choices"](task))["Try again"]()
+        _, done = self.jobs.pop()
+        done(None, OSError("offline"))
+        self.assertEqual(self.ui["task_status"](task), "Failed · offline")
+        self.tasks.retry(task)
+        work, done = self.jobs.pop()
+        done(work(), None)
+        self.assertEqual(list(self.tasks.rows.values()), [task])
+        self.assertEqual(task["state"], "done")
+
+    def test_an_in_flight_refresh_cannot_replace_a_newer_catalog(self):
+        self.cloud.restore()
+        work, done = self.jobs.pop()
+        result = work()
+        self.cloud.updated("JM8", r2.empty_book("JM8"))
+        done(result, None)
+        self.assertEqual(self.cloud.task["state"], "failed")
+        self.assertIn("library changed", self.cloud.task["report"])
+        self.assertEqual(set(self.cloud.books), {"JM7", "JM8"})
+        self.assertEqual(self.cloud.profiles.cached(self.identifier), self.cloud.books)
+
+    def test_waiting_refresh_can_be_cancelled_and_resumed_without_a_duplicate_worker(self):
+        self.ui["import_running"] = True
+        self.cloud.restore()
+        task = self.cloud.task
+        self.assertEqual((task["state"], task["report"]), ("waiting", "Waiting · Importing…"))
+        old_poll = self.ui["root"].after.call_args.args[1]
+        self.tasks.cancel(task)
+        self.tasks.retry(task)
+        new_poll = self.ui["root"].after.call_args.args[1]
+        self.ui["import_running"] = False
+        old_poll()
+        self.assertFalse(self.jobs)
+        new_poll()
+        self.assertEqual(len(self.jobs), 1)
+
+    def test_locked_startup_offers_an_interactive_retry_and_test_does_not_refresh(self):
+        self.cloud.identifier, _ = self.cloud.profiles.keep(r2.pack(VALUES, "passphrase"), "passphrase")
+        with patch("r2_ui.dialogs.ask_text", return_value="passphrase") as prompt:
+            self.cloud.restore()
+            task = self.cloud.task
+            self.assertEqual(task["state"], "failed")
+            self.assertIn("unlock", task["report"])
+            prompt.assert_not_called()
+            self.tasks.retry(task)
+            prompt.assert_called_once()
+            work, done = self.jobs.pop()
+            done(work(), None)
+        self.cloud.connect(self.identifier, test=True)
+        work, done = self.jobs.pop()
+        with patch.object(self.store, "catalog", side_effect=AssertionError("unexpected catalog refresh")):
+            done(work(), None)
+        self.assertNotEqual(self.cloud.identifier, self.identifier)
+        self.assertEqual(self.cloud.task["operation"], "Test R2 connection")
+        self.assertEqual(self.cloud.task["report"], "Read and write access")

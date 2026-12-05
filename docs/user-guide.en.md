@@ -152,6 +152,8 @@ A folder on your computer is all you need for everyday use. Choose R2 if you wan
 
 Open **Library → Connect to database… → New R2 connection**. Choose your own connection name. Enter the S3 endpoint, bucket name, Access Key ID and Secret Access Key in their own fields. The default folder prefix is `JMFolio`. Use the same prefix on devices that share a library. Click **Save and connect**, then **Test connection…** to see whether access is read-only or read/write. **Connect / refresh** reloads the cloud catalog.
 
+When you reopen a library connected to R2, **Refresh R2 catalog** appears at the bottom of the window. Click the task count or **Task list…** in the connection window to see the connection name and number of records checked, or to cancel. Clicking **Connect / refresh** during a refresh opens the current task. If it fails, select the task to see the reason and retry.
+
 | What you enter | What it is for |
 | --- | --- |
 | R2 access keys | Cloudflare issues them. They determine which buckets you can read or write. Anyone using a shared copy gets those same rights. |

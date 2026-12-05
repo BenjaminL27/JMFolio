@@ -1010,7 +1010,10 @@ def verify_selected(whole=False, *, fresh=False, local_only=False, requested=Non
     """Check each distinct book once, after obtaining a complete cloud catalog for a whole-library check."""
     requested = selected_keys() if requested is None else requested
     if cloud.identifier and (whole or requested) and not fresh and not local_only:
-        if cloud.pending or switch_pending or tasks.library_checks is not None:
+        if cloud.pending:
+            cloud.view_task(cloud.task)
+            return
+        if switch_pending or tasks.library_checks is not None:
             return
         target, revision = cloud.identifier, cloud.revision
         store, previous = cloud.store, dict(cloud.books)
@@ -2645,7 +2648,9 @@ class Tasks:
         """Try a failed or canceled task again."""
         if task["state"] not in ("failed","cancelled"):
             return
-        if task["kind"]=="cloud":
+        if task["kind"]=="connection":
+            cloud.connect(task["identifier"],test=task["test"],task=task)
+        elif task["kind"]=="cloud":
             task["state"]="waiting"
             self.start_next()
             show_tasks()
@@ -2715,7 +2720,19 @@ class Tasks:
         return any(task["key"]==key and task["state"] in ("waiting","running","cancelling") for task in self.rows.values())
 
     def busy(self):
-        return any(task["state"] in ("waiting","running","cancelling") for task in self.rows.values())
+        # Comic tasks can change the library during a catalog refresh. The refresh checks its own state separately.
+        return any(task["kind"] in self.KINDS and task["state"] in ("waiting","running","cancelling")
+                   for task in self.rows.values())
+
+    def track_connection(self,task):
+        """Publish the R2 connection's progress in one row across cancellation and retry."""
+        if "id" not in task:
+            self.last+=1
+            task["id"]=self.last
+        self.rows[task["id"]]=task
+        show_tasks()
+        if task["state"]=="running":
+            self.tick()
 
     def download(self,keys,destination=None):
         """Queue downloads of keys. Comics that can be read already, and those queued or downloading, are skipped.
@@ -3231,6 +3248,9 @@ class Tasks:
         self.summary={"added":[],"failed":[],"cancelled":[]}
 
     def cancel(self,task):
+        if task["kind"]=="connection":
+            cloud.cancel_task(task)
+            return
         if task["state"]=="waiting":
             task["state"]="cancelled"
             if task["kind"]=="cloud" and task["failed"]:
@@ -3281,8 +3301,15 @@ class Tasks:
         show_tasks()
 
 tasks=Tasks()
-cloud=r2_ui.Cloud(root, library, lambda: refresh(announce=False), lambda: tasks.busy() or switch_pending or import_running,
-                  lambda: import_bucket_archives())
+def cloud_busy_reason():
+    if import_running:
+        return tr("Importing…")
+    if switch_pending:
+        return tr("Opening the other window. Please wait.")
+    return tr("Library tasks are running or waiting. See the task list.") if tasks.busy() else ""
+
+cloud=r2_ui.Cloud(root, library, lambda: refresh(announce=False), cloud_busy_reason, lambda: import_bucket_archives(),
+                  tasks.track_connection, lambda task: task_list.show(task,front=True))
 # How a task ended, by its state: the word that starts its status wherever it is shown, and the role of the
 # color the word and the task's row in the task list have.
 RESULTS={"done":("Succeeded","success"),"cancelled":("Canceled","warning"),"failed":("Failed","error")}
@@ -3357,6 +3384,12 @@ def task_status(task,positions=None):
     """What a task is doing or how it ended, in one line. A task that is over starts with the word for how it
     ended: Succeeded, Canceled or Failed (see RESULTS). The same words go wherever the task is shown."""
     state=task["state"]
+    if task["kind"]=="connection":
+        if state in ("cancelling","cancelled"):
+            return tr("Canceling…") if state=="cancelling" else tr("Canceled")
+        if state in RESULTS:
+            return tr(RESULTS[state][0])+" · "+task["report"]
+        return task["report"]
     if task["kind"]=="cloud":
         if state in RESULTS:
             return tr(RESULTS[state][0]) + (f" · {task['error']}" if task.get('error') else "")
@@ -3415,11 +3448,11 @@ def task_detail(task):
     return text
 
 def task_operation(task):
-    return task["operation"] if task["kind"] in ("problem","cloud") else tr("Verify and update details") if task["kind"]=="verify" else tr("Download")
+    return task["operation"] if "operation" in task else tr("Verify and update details") if task["kind"]=="verify" else tr("Download")
 
 def task_item(task):
     """The comic or file of a task, for the list."""
-    if task["kind"]=="problem":
+    if task["kind"] in ("problem","connection"):
         return task["title"]
     return f"{task['key']} · {task['title']}" if task["title"] else task["key"]
 
@@ -3442,7 +3475,7 @@ def task_explanation(task):
 def task_choices(task):
     """What can be done about a task, as (text, command) pairs."""
     state=task["state"]
-    if task["kind"]=="cloud":
+    if task["kind"] in ("cloud","connection"):
         if state in ("waiting","running"):
             return [(tr("Cancel"),lambda:tasks.cancel(task))]
         return [(tr("Try again"),lambda:tasks.retry(task))] if state in ("failed","cancelled") else []
@@ -3499,7 +3532,11 @@ def show_tasks():
     counts=task_counts()
     parts=[tr(text,count=counts[state]) for state,text in (("running","{count} running"),("waiting","{count} waiting"),
                                                            ("failed","{count} failed")) if counts[state]]
-    task_summary.set(tr("Tasks: {summary}",summary=tr(", ").join(parts)) if parts else "")
+    summary=tr("Tasks: {summary}",summary=tr(", ").join(parts)) if parts else ""
+    if cloud.pending:
+        summary+=" · "+cloud.task["operation"]
+        cloud.show_progress()
+    task_summary.set(summary)
     library_check_button.configure(state="disabled" if library_check_reason() else "normal")
     for task in tasks.rows.values():
         key=task["key"]
@@ -3626,11 +3663,13 @@ class TaskList:
             self.build()
         self.window.deiconify()
         self.window.lift()
+        if front and task is not None and task["state"] not in self.UNFINISHED:
+            self.only_open.set(False)
         self.refresh()
         row=self.row(task) if task is not None else None
         if row is not None and self.table.exists(row):
-            # A selection of several rows is the user's own: it is not replaced.
-            if len(self.table.selection())<2:
+            # Automatic notifications preserve multi-selection. An explicitly requested task is selected.
+            if front or len(self.table.selection())<2:
                 self.table.selection_set(row)
             self.table.see(row)
         if front:
@@ -3791,12 +3830,12 @@ def finish_tasks(then):
         return False
     tasks.stopping=True
     tasks.cancel_all()
-    say(tr("Stopping the download…"))
+    say(tr("Canceling…"))
     started=time.monotonic()
     def wait():
         # A request that does not come back is not waited for: what it leaves in the library's temporary
         # folder is removed the next time the library opens.
-        if tasks.workers and time.monotonic()-started<3:
+        if (tasks.workers or cloud.pending) and time.monotonic()-started<3:
             root.after(100,wait)
             return
         tasks.stopping=False
@@ -4146,7 +4185,10 @@ class OnlineVolume:
 def import_bucket_archives():
     store, generation = cloud.store, cloud.generation
     if not store or not cloud.writable:
-        cloud.report(tr("Connect with cloud write access to upload."))
+        if cloud.pending:
+            cloud.view_task(cloud.task)
+        else:
+            cloud.report(tr("Connect with cloud write access to upload."))
         return
     cloud.report(tr("Looking for ZIPs in the selected bucket folder…"))
     def scan():
@@ -7748,7 +7790,7 @@ status.trace_add("write",show_status)
 # How many tasks run, wait or failed; a click opens the task list.
 task_summary=tk.StringVar()
 task_label=ttk.Label(footer,textvariable=task_summary,foreground=theme.color("accent"),cursor="hand2",font=status_font)
-task_label.bind("<Button-1>",lambda _:task_list.show(front=True))
+task_label.bind("<Button-1>",lambda _:task_list.show(cloud.task if cloud.pending else None,front=True))
 # Updates come from the signed list on the releases page (see updater.py). A newer version downloads
 # in the background and installs when JMFolio restarts; copies that cannot update themselves open the page.
 updates={"found":None,"ready":updater.pending(),"error":"","progress":None,"busy":False,"checked":False,"window":None}

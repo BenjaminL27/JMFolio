@@ -235,9 +235,12 @@ class Store:
         doc["etag"] = response["ETag"]
         return doc, response["ETag"]
 
-    def catalog(self, previous):
+    def catalog(self, previous, *, progress=None):
         found = {}
+        checked = 0
         for item in self.objects("books/"):
+            if progress:
+                progress(checked)
             name = item["Key"][len(self.prefix + "books/"):]
             if not re.fullmatch(r"JM[0-9]+\.json", name):
                 continue
@@ -247,6 +250,9 @@ class Store:
                 doc, _ = self.record(key)
             if has_book(doc):
                 found[key] = doc
+            checked += 1
+        if progress:
+            progress(checked)
         return found
 
     def probe(self):
