@@ -102,7 +102,17 @@ Select a result to load its details and cover. **Read online** opens the reader.
 
 <img src="media/favorites-en.png" width="510" alt="Three sample books in My favorites"> <img src="media/account-en.png" width="263" alt="The sample account details, check-in calendar and Check in button">
 
-Earlier versions saved only the session. Enter your password once after upgrading to remember it. To forget it, open the login form, clear **Remember account and password** and close the window. The saved login is tied to this library folder in the system keyring. Enter it again if you move the folder or switch devices. You can still log in manually when the keyring is unavailable.
+**Where are my account and password saved?** After you select **Remember account and password** and sign in successfully, JMFolio encrypts both fields in a `.jm-login-*.enc` file in the library. It generates a key and keeps it in your local user profile.
+
+| System | Default key folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\JMFolio\login-keys\` |
+| macOS | `~/Library/Application Support/JMFolio/login-keys/` |
+| Linux | `~/.local/share/JMFolio/login-keys/`, or `JMFolio/login-keys/` under `XDG_DATA_HOME` if you set it to an absolute path. |
+
+You do not need a separate passphrase. Anyone with access to both the encrypted file and its key can recover the password. Enter your login again if you switch devices or system users, or move the library. To forget the login for this library, clear **Remember account and password** in the login form. This immediately deletes the encrypted file and its key for the current user.
+
+**Upgrading from an older version?** If a previous version remembered your password, click **Move previous login** in the login form. JMFolio reads the old entry from the system keyring and removes it after checking that the new encrypted file can be opened. If you only used **Keep me logged in**, enter your password once to save it.
 
 <a id="organize"></a>
 
@@ -125,7 +135,8 @@ Choose list, cards or large icons under **View**. Sort by time added, update dat
 | Default library | `Data` in the program folder on Windows and Linux, or `~/Documents/JMFolio` on macOS. You can choose another folder on first launch. |
 | Books and reading positions | `Books/` holds ZIPs, saved covers and imported screenshots. `catalog.sqlite` holds the catalog and local reading positions. `settings.json` holds library settings. |
 | Online reading cache | JM pages are kept temporarily in `.jmfolio-temp/` in the library. Reading from R2 uses a temporary ZIP. Closing the reader cleans up that session's files. After an unexpected exit, reopening the same library cleans up leftovers. A book you choose to download stays in the library. |
-| Connections and updates | **Keep me logged in** uses `.jm-session.json` inside the library. Saved R2 connections live in `Connections/`. The program folder holds the last library location and program updates. Excel exports go wherever you choose. |
+| JM login | **Keep me logged in** stores the session in `.jm-session.json` in the library. **Remember account and password** stores the encrypted login in `.jm-login-*.enc` in the library and its key in your local user profile. |
+| Connections and updates | Saved R2 connections live in `Connections/`. The program folder holds the last library location and program updates. Excel exports go wherever you choose. |
 
 **Switch library…** opens another folder. The previous library stays where it was. To **move or back up** a library, close JMFolio, copy the whole library folder, then open the copy with **Library → Switch library…**. That copy also includes any login session and cloud credentials stored there. Keep it private.
 
