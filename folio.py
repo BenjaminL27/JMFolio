@@ -26,7 +26,7 @@ import dialogs
 from dialogs import Tooltip, WrapLabel, ask_number, ask_text
 import i18n
 from i18n import LANGUAGES, field_for_header, field_name, set_language, system_language, tr, variants
-from library_store import (CATALOG, DEFAULT_IMAGE_THREADS, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog,
+from library_store import (CATALOG, DEFAULT_IMAGE_THREADS, TEMP, JMLoginCredentials, LibraryError, LibraryInUse, LibraryLock, check_catalog,
                            image_threads, install_note, is_library, library_file, open_catalog, read_pointer, read_session,
                            read_settings, remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_session, write_settings)
 from library_files import (SCREENSHOT, TRASH, chapters_of, clear_deleted, comic_day, current_cover, day, delete_item, edition_label,
@@ -6346,8 +6346,7 @@ def log_out():
     return True
 
 def log_in(then=None,*,again=False):
-    """Log in to JMComic for this session. The password is sent to JMComic only, and saved nowhere. then() runs
-    after a login, for what needed one. With an account logged in, the JM account window opens instead."""
+    """Offer the remembered login. Only submitting the form starts a JM login and its pending action."""
     if JM.user and not again:
         if then is None:
             account_window.show()
@@ -6360,22 +6359,66 @@ def log_in(then=None,*,again=False):
     window.transient(root)
     frame=ttk.Frame(window,padding=16)
     frame.pack(fill="both",expand=True)
+    try:
+        credentials=JMLoginCredentials(library)
+        saved=credentials.read()
+    except Exception:
+        credentials=saved=None
+    account=saved[0] if saved else ""
+    if again and JM.user:
+        account=JM.user
     ttk.Label(frame,text=tr("Account")).grid(row=0,column=0,sticky="w",pady=4)
     name=ttk.Entry(frame,width=32)
     name.grid(row=0,column=1,pady=4)
-    if again:
-        name.insert(0,JM.user)
+    name.insert(0,account)
     ttk.Label(frame,text=tr("Password")).grid(row=1,column=0,sticky="w",pady=4,padx=(0,8))
     password=ttk.Entry(frame,width=32,show="•")
     password.grid(row=1,column=1,pady=4)
+    autofilled=bool(saved and account==saved[0])
+    if autofilled:
+        password.insert(0,saved[1])
+        def change_account(new_name):
+            if new_name!=account:
+                if saved and password.get()==saved[1]:
+                    password.delete(0,"end")
+                name.configure(validate="none")
+            return True
+        name.configure(validate="key",validatecommand=(name.register(change_account),"%P"))
     remember=tk.BooleanVar(master=window,value=not again or read_session(library) is not None)
     keep=ttk.Checkbutton(frame,text=tr("Keep me logged in"),variable=remember)
     keep.grid(row=2,column=0,columnspan=2,sticky="w")
     hint(keep,tr("Keep the JM session in this library for the next time you open it."))
-    note=tk.StringVar(master=window,value=tr("Your password is sent only to JMComic. Only the session is saved when you keep the login."))
-    WrapLabel(frame,340,textvariable=note,justify="left").grid(row=3,column=0,columnspan=2,sticky="w",pady=8)
+    remember_credentials=tk.BooleanVar(master=window,value=autofilled)
+    note=tk.StringVar(master=window,value=tr("Remember your login to fill it in next time, even after logging out."))
+    def toggle_credentials():
+        nonlocal saved
+        if remember_credentials.get() or not saved or saved[0]!=account:
+            return
+        try:
+            credentials.forget()
+        except Exception:
+            remember_credentials.set(True)
+            note.set(tr("Could not remove the saved login from the system keyring."))
+        else:
+            if password.get()==saved[1]:
+                password.delete(0,"end")
+            saved=None
+            note.set(tr("Removed the saved account and password from this device."))
+    save_login=ttk.Checkbutton(frame,text=tr("Remember account and password"),variable=remember_credentials,command=toggle_credentials)
+    save_login.grid(row=3,column=0,columnspan=2,sticky="w")
+    hint(save_login,tr("Save in the system keyring for this library. Uncheck to forget the saved login."))
+    if credentials is None:
+        save_login.configure(state="disabled")
+        note.set(tr("The system keyring is unavailable. You can still enter your account and password to log in."))
+    WrapLabel(frame,340,textvariable=note,justify="left").grid(row=4,column=0,columnspan=2,sticky="w",pady=8)
     buttons=ttk.Frame(frame)
-    buttons.grid(row=4,column=0,columnspan=2,sticky="e")
+    buttons.grid(row=5,column=0,columnspan=2,sticky="e")
+    def set_pending(pending):
+        state="disabled" if pending else "normal"
+        for widget in (name,password,keep,submit_button):
+            widget.configure(state=state)
+        if credentials is not None:
+            save_login.configure(state=state)
     def submit(_=None):
         if submit_button.instate(["disabled"]):
             return
@@ -6383,9 +6426,8 @@ def log_in(then=None,*,again=False):
         if not user or not secret:
             note.set(tr("Enter the account name and the password."))
             return
-        submit_button.configure(state="disabled")
+        set_pending(True)
         note.set(tr("Logging in…"))
-        password.delete(0,"end")
         previous=JM
         candidate=jm_source.Source()
         future=jm_call(candidate.login,user,secret)
@@ -6398,18 +6440,24 @@ def log_in(then=None,*,again=False):
                 return
             if JM is not previous:
                 note.set(tr("Enter the account name and the password."))
-                submit_button.configure(state="normal")
+                set_pending(False)
                 return
             try:
                 future.result()
             except Exception as error:
                 note.set(jm_message(error))
-                submit_button.configure(state="normal")
+                set_pending(False)
                 return
             try:
                 write_session(library,candidate.session_data() if remember.get() else None)
             except (OSError,ValueError) as error:
                 messagebox.showwarning(tr("Keep me logged in"),tr("Logged in for this session only. {reason}",reason=error),parent=window)
+            if remember_credentials.get() and saved!=(user,secret):
+                try:
+                    credentials.save(user,secret)
+                except Exception:
+                    messagebox.showwarning(tr("Remember account and password"),
+                                           tr("Logged in, but the system keyring could not save the account and password."),parent=window)
             window.destroy()
             repeat_search=search_mode.get()=="jm" and query.get().strip()==jm_results["text"]
             use_jm_session(candidate)
@@ -6425,7 +6473,10 @@ def log_in(then=None,*,again=False):
     ttk.Button(buttons,text=tr("Cancel"),command=window.destroy).pack(side="right",padx=(0,6))
     window.bind("<Return>",submit)
     window.bind("<Escape>",lambda _:window.destroy())
-    (password if again else name).focus_set()
+    if autofilled:
+        submit_button.focus_set()
+    else:
+        (password if account else name).focus_set()
     try:
         window.grab_set()
     except tk.TclError:
@@ -6645,7 +6696,7 @@ class AccountWindow:
         bottom.grid(row=15,column=0,columnspan=3,sticky="ew")
         logout_button=ttk.Button(bottom,text=tr("Log out of JMComic"),command=log_out)
         logout_button.pack(side="left")
-        hint(logout_button,tr("Log out. The comics only accounts may see are hidden again, and the login kept in this library is removed."))
+        hint(logout_button,tr("End this JM session. An account and password you chose to remember stay available for the next login."))
         ttk.Button(bottom,text=tr("Log in again…"),command=lambda:log_in(again=True)).pack(side="left",padx=6)
         ttk.Button(bottom,text=tr("Close"),command=self.close).pack(side="right")
 

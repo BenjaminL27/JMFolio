@@ -867,8 +867,8 @@ ZH = {
         "在浏览器中打开你在 JM 网站上的个人资料。浏览器要单独登录网站。",
     "Check in for today, for its coins and experience. The day is JMComic's, by China's time.":
         "签到今天，领取金币和经验。「今天」按 JM 的日期，也就是北京时间算。",
-    "Log out. The comics only accounts may see are hidden again, and the login kept in this library is removed.":
-        "退出登录。只有登录才能看到的作品会重新隐藏，保存在这个书库里的登录也会删除。",
+    "End this JM session. An account and password you chose to remember stay available for the next login.":
+        "退出当前 JM 账号。之前勾选记住的账号和密码，下次登录时仍会填好。",
     "Your JMComic account: its level and coins, the daily check-in, its page on the website, and logging out.":
         "你的 JM 账号：等级、金币、每日签到、网站上的个人资料，以及退出登录。",
     "Comments": "查看评论",
@@ -891,8 +891,17 @@ ZH = {
     "Log in": "登录",
     "Logging in…": "正在登录…",
     "Enter the account name and the password.": "请输入账号和密码。",
-    "Your password is sent only to JMComic. Only the session is saved when you keep the login.":
-        "密码只发给 JM 验证。勾选保持登录后，书库中只保存登录会话。",
+    "Remember account and password": "记住账号和密码",
+    "Remember your login to fill it in next time, even after logging out.":
+        "勾选「记住账号和密码」后，即使退出，下次也会自动填好。",
+    "Save in the system keyring for this library. Uncheck to forget the saved login.":
+        "把这个书库的账号和密码保存在系统凭据库中。取消勾选即可清除。",
+    "Could not remove the saved login from the system keyring.": "未能从系统凭据库清除账号和密码。",
+    "Removed the saved account and password from this device.": "已清除这台设备记住的账号和密码。",
+    "The system keyring is unavailable. You can still enter your account and password to log in.":
+        "系统凭据库暂时不可用。仍可手动输入账号和密码登录。",
+    "Logged in, but the system keyring could not save the account and password.":
+        "登录成功，但系统凭据库未能保存账号和密码。",
     "Keep me logged in": "保持登录",
     "Keep the JM session in this library for the next time you open it.": "在当前书库保存 JM 会话，下次打开时自动恢复。",
     "Logged in for this session only. {reason}": "此次登录仅在当前窗口有效。{reason}",
