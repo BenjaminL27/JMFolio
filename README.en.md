@@ -11,7 +11,7 @@
 
 <p align="center"><a href="https://github.com/expldfsh/JM-Folio/releases"><b>Download JMFolio</b></a> · <a href="#start">Getting started</a> · <a href="#examples">Demos</a> · <a href="docs/user-guide.en.md">User guide</a> · <a href="README.md">简体中文</a></p>
 
-JMFolio is a desktop comic library organized by JM number. Import your ZIPs, fill in book details from a screenshot, or search JMComic to read online and download. Your saved books and reading positions live in a folder you choose.
+JMFolio is a desktop comic library organized by JM number. Import your ZIPs, fill in book details from a screenshot, or search JMComic to read online and download. Your books, reading progress and any login you choose to remember live in the library folder you select.
 
 ![JMFolio's main window with book covers on the left and the selected title on the right](docs/media/library-en.png)
 

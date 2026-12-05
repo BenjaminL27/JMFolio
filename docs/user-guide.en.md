@@ -14,10 +14,10 @@ Get the file for your computer from [GitHub Releases](https://github.com/expldfs
 
 | Computer | File name ends in | How to open it |
 | --- | --- | --- |
-| Windows 10 or later, x64 | `windows-x64-setup.exe` | Run the installer. The default is a folder you own. Desktop and Start menu shortcuts are optional. For the portable version, extract `windows-x64.zip` and run `JMFolio.exe`. |
+| Windows 10 or later, x64 | `windows-x64-setup.exe` | Run the installer. The default is a folder you own. Desktop and Start menu shortcuts are unchecked by default. For the portable version, extract `windows-x64.zip` and run `JMFolio.exe`. |
 | macOS 15 or later, Apple silicon | `macos-arm64.dmg` | Open the disk image, drag the **whole JMFolio folder** into Applications, then open the app inside it. |
 | macOS 15 or later, Intel | `macos-x86_64.dmg` | Follow the same steps. Check the chip under Apple menu → About This Mac. If using the ZIP, put the app inside a writable folder of its own. |
-| Linux x64, glibc 2.39 or later | `linux-x64.tar.gz` | Extract and run `JMFolio/JMFolio`. To add it to the application menu, run `./JMFolio --install-launcher` inside the program folder. Run it again after moving the program. |
+| Linux x64, glibc 2.39 or later | `linux-x64.tar.gz` | Extract and run `JMFolio/JMFolio`. Run `./JMFolio --install-launcher` in the program folder to create `JMFolio.desktop` there. To add it to your menu, name its directory, for example `./JMFolio --install-launcher "$HOME/.local/share/applications"`. |
 
 If your system asks about the app on first launch, make sure you downloaded your copy from this project's release page. On Windows, SmartScreen shows launch options under **More info**. On macOS, after trying to open the app, look in **System Settings → Privacy & Security**. [Apple's guide to opening apps](https://support.apple.com/en-us/102445)
 
@@ -95,24 +95,18 @@ Select a result to load its details and cover. **Read online** opens the reader.
 
 ## Account, favorites and daily check-in
 
-1. Click **Log in to JMComic…** at the top right. **Keep me logged in** lets you reopen this library with the same session. To fill in the form after a session expires, select **Remember account and password**. After a successful login, this device remembers the pair for the current library. Even after logging out, you can open the form and click **Log in** to try again.
+1. Click **Log in to JMComic…** at the top right. **Keep me logged in** lets you reopen this library with the same session. To fill in the form after a session expires, select **Remember account and password**. A successful login saves both fields in the current library. Even after logging out, you can open the form and click **Log in** to try again.
 2. Open **My favorites** next to **Explore JMComic**. Pick a favorites folder or sort by when you added a book or when it was updated. Scroll to fetch more, or choose **Load all** and **Stop loading**. The search box filters the favorites already loaded.
 3. Select a favorite to read it online or download it. If loading a favorites page is interrupted, entries you already see can still be queued by JM number. Retry the page with **Load the rest**. If JM rejects a request, use the sign-in option when prompted. Add or remove favorites on the JM website.
 4. Click **JM account (your name)** to see your level, experience, coins and favorites count. **Refresh** reads them again. The monthly calendar has a **Check in** button for today. It shows the result or tells you if you have already checked in. The date follows Beijing time. **Open on the JM website** uses your browser, which has its own sign-in session.
 
 <img src="media/favorites-en.png" width="510" alt="Three sample books in My favorites"> <img src="media/account-en.png" width="263" alt="The sample account details, check-in calendar and Check in button">
 
-**Where are my account and password saved?** After you select **Remember account and password** and sign in successfully, JMFolio encrypts both fields in a `.jm-login-*.enc` file in the library. It generates a key and keeps it in your local user profile.
+**Where are my account and password saved?** Select **Remember account and password** and sign in once. JMFolio encrypts both fields in `.jm-login.enc` and generates a key in `.jm-login.key`. Both files live in the selected library on Windows, macOS and Linux. Clear the checkbox to delete both files from this copy of the library.
 
-| System | Default key folder |
-| --- | --- |
-| Windows | `%LOCALAPPDATA%\JMFolio\login-keys\` |
-| macOS | `~/Library/Application Support/JMFolio/login-keys/` |
-| Linux | `~/.local/share/JMFolio/login-keys/`, or `JMFolio/login-keys/` under `XDG_DATA_HOME` if you set it to an absolute path. |
+**A copy of the entire library can fill in the password too.** Keep backups private. Before sharing a library, log out of JM, clear the remembered login and check `Connections/` for personal R2 connections. Existing backups keep their own copies.
 
-You do not need a separate passphrase. Anyone with access to both the encrypted file and its key can recover the password. Enter your login again if you switch devices or system users, or move the library. To forget the login for this library, clear **Remember account and password** in the login form. This immediately deletes the encrypted file and its key for the current user.
-
-**Upgrading from an older version?** If a previous version remembered your password, click **Move previous login** in the login form. JMFolio reads the old entry from the system keyring and removes it after checking that the new encrypted file can be opened. If you only used **Keep me logged in**, enter your password once to save it.
+**Upgrading?** Open the library at its original location on the original device and click **Move previous login**. After you confirm, JMFolio verifies the new files before removing this library’s old key and encrypted login or its old keyring entry. Other libraries keep their keys. If only an old key remains, you can delete it or keep it to unlock an older backup.
 
 <a id="organize"></a>
 
@@ -134,8 +128,8 @@ Choose list, cards or large icons under **View**. Sort by time added, update dat
 | --- | --- |
 | Default library | `Data` in the program folder on Windows and Linux, or `~/Documents/JMFolio` on macOS. You can choose another folder on first launch. |
 | Books and reading positions | `Books/` holds ZIPs, saved covers and imported screenshots. `catalog.sqlite` holds the catalog and local reading positions. `settings.json` holds library settings. |
-| Online reading cache | JM pages are kept temporarily in `.jmfolio-temp/` in the library. Reading from R2 uses a temporary ZIP. Closing the reader cleans up that session's files. After an unexpected exit, reopening the same library cleans up leftovers. A book you choose to download stays in the library. |
-| JM login | **Keep me logged in** stores the session in `.jm-session.json` in the library. **Remember account and password** stores the encrypted login in `.jm-login-*.enc` in the library and its key in your local user profile. |
+| Online reading cache | JM pages are kept temporarily in `.jmfolio-temp/` in the library. Reading from R2 uses a temporary ZIP. Closing the reader cleans up that session's files. After an unexpected exit, reopening the same library cleans up leftovers. A book you choose to download stays in the library. Temporary files from drag and drop also go here. After an interrupted database write, JMFolio checks a temporary copy inside that library and removes it when finished. |
+| JM login | **Keep me logged in** uses `.jm-session.json`. **Remember account and password** uses `.jm-login.enc` and `.jm-login.key`. All three files are in the library. |
 | Connections and updates | Saved R2 connections live in `Connections/`. The program folder holds the last library location and program updates. Excel exports go wherever you choose. |
 
 **Switch library…** opens another folder. The previous library stays where it was. To **move or back up** a library, close JMFolio, copy the whole library folder, then open the copy with **Library → Switch library…**. That copy also includes any login session and cloud credentials stored there. Keep it private.
@@ -161,12 +155,14 @@ Open **Library → Connect to database… → New R2 connection**. Choose your o
 | What you enter | What it is for |
 | --- | --- |
 | R2 access keys | Cloudflare issues them. They determine which buckets you can read or write. Anyone using a shared copy gets those same rights. |
-| File passphrase when creating a connection | Choose a passphrase to encrypt the credential file saved on this device. Leaving it empty stores the access keys in plain text in that file. You can ask the device's keychain to remember the passphrase. |
+| File passphrase when creating a connection | Choose a passphrase to encrypt the credential file saved on this device. Leaving it empty stores the access keys in plain text in that file. You can remember the passphrase in the library’s `Connections/` folder. Anyone with the whole library can then unlock the connection. |
 | Passphrase when exporting a connection | This protects the exported `.jmfolio-r2` file. It can differ from your local passphrase. The recipient uses the export passphrase when importing that file. Leaving it empty puts the keys in plain text in the exported file. |
 
 ![The new R2 connection dialog filled with an example endpoint and dummy credentials](media/r2-en.png)
 
 On the second device, drag the `.jmfolio-r2` into the main window or choose **Import connection…**. JMFolio keeps a copy under `Connections/` in this library, so the received file can be moved or deleted. Share credential files privately.
+
+If an older version remembered a passphrase in the system keyring, select the connection and click **Move previous passphrase**. JMFolio verifies the portable copy before clearing the old entry. Export produces a single `.jmfolio-r2` file. Its recipient uses the export passphrase you chose.
 
 ### Try one book on two devices
 

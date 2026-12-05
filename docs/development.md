@@ -4,6 +4,10 @@
 
 发行包已经包含运行环境。下面是修改代码、跑测试和打包的步骤。The release packages include the runtime. Use these steps to run or build a checkout.
 
+应用写文件时只使用安装目录、当前书库，或用户为导出、快捷方式等操作明确选择的目录。这也适用于密钥、日志、崩溃恢复、第三方组件的临时文件和写入过程中用的暂存文件。目标不可写时提示用户。迁移旧版数据时只清理已确认的旧记录。
+
+Keep application writes inside the installation, the selected library, or a destination the user explicitly chooses. This includes keys, logs, recovery snapshots, third-party temporary files and atomic writes. Report an unwritable destination. During migration, remove only the identified legacy record.
+
 ## Windows
 
 安装带 Tk 和 `py` 启动器的 64 位 Python 3.10 或更新版本，然后运行仓库里的 `Start JMFolio.cmd`。第一次运行会创建 `.venv` 并联网安装依赖，以后用同一个脚本启动。

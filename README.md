@@ -12,7 +12,7 @@
 <a id="english"></a>
 <p align="center"><a href="https://github.com/expldfsh/JM-Folio/releases"><b>下载 JMFolio</b></a> · <a href="#start">第一次使用</a> · <a href="#examples">功能演示</a> · <a href="docs/user-guide.md">使用指南</a> · <a href="README.en.md">English</a></p>
 
-JMFolio 是一个按 JM 号（车牌号）整理漫画的桌面书库。你可以导入电脑里的 ZIP，粘贴作品页截图补全资料，也可以到 JM 搜索、在线阅读或下载。漫画和阅读进度保存在你选的书库文件夹里。
+JMFolio 是一个按 JM 号（车牌号）整理漫画的桌面书库。你可以导入电脑里的 ZIP，粘贴作品页截图补全资料，也可以到 JM 搜索、在线阅读或下载。漫画、阅读进度和记住的登录信息都放在你选的书库文件夹里。
 
 ![JMFolio 主窗口，左边是书库封面，右边是选中作品的详情](docs/media/library-zh.png)
 
