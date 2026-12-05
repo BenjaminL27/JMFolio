@@ -8,11 +8,11 @@ import hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, thread
 from app_paths import (FROZEN, LINUX_WINDOW_CLASS, RELEASES_URL, VERSION, default_library, install_linux_launcher,
                        pointer_file, program_dir, resource_dir)
 
-if sys.argv[1:] == ["--install-launcher"]:
-    if not (FROZEN and sys.platform.startswith("linux")):
-        raise SystemExit("Run --install-launcher from the extracted Linux package.")
+if sys.argv[1:2] == ["--install-launcher"]:
+    if not (FROZEN and sys.platform.startswith("linux")) or len(sys.argv) > 3:
+        raise SystemExit("Run JMFolio --install-launcher [directory] from the extracted Linux package.")
     try:
-        print(install_linux_launcher())
+        print(install_linux_launcher(sys.argv[2] if len(sys.argv) == 3 else None))
     except OSError as error:
         raise SystemExit(str(error))
     raise SystemExit
@@ -66,14 +66,6 @@ elif WINDOWING == "x11":
     root.iconphoto(True, tk.PhotoImage(master=root, file=str(resource_dir() / "assets" / "JMFolio-128.png")))
 # Shortcuts use Command on macOS and Control elsewhere.
 MOD = "Command" if WINDOWING == "aqua" else "Control"
-# Files can be dragged onto the windows when TkDnD, which tkinterdnd2 bundles, loads for this Tk.
-# Without it, Import files… still adds them.
-try:
-    from tkinterdnd2 import DND_FILES, TkinterDnD
-    TkinterDnD.require(root)
-    DROPS = True
-except (ImportError, RuntimeError, tk.TclError):
-    DROPS = False
 SWITCH_CHILD = "--switch" in sys.argv[1:]
 # Hidden options for automated checks of a built package (see run_self_test).
 SELF_TEST = "--self-test" in sys.argv[1:]
@@ -277,7 +269,17 @@ books = library / "Books"
 # library. Whatever a crash left there is removed now.
 temp_dir = library / TEMP
 tempfile.tempdir = str(temp_dir)
-remove_abandoned_check_copies()
+for variable in ("TMPDIR", "TEMP", "TMP", "SQLITE_TMPDIR", "TKDND_TEMP_DIR"):
+    os.environ[variable] = str(temp_dir)
+# Virtual files from a drag may be materialized by TkDnD itself.
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    TkinterDnD.require(root)
+    root.tk.call("tkdnd::SetDropFileTempDirectory", str(temp_dir))
+    DROPS = True
+except (ImportError, RuntimeError, tk.TclError):
+    DROPS = False
+remove_abandoned_check_copies(library)
 ERROR_LOG = library / ".jmfolio-errors.log"
 
 def report_callback_error(kind, value, trace):
@@ -8216,6 +8218,8 @@ def run_self_test():
             raise RuntimeError("TkDnD did not load")
         note = library / "self-test-drop.txt"
         note.write_text("drag and drop", encoding="utf-8")
+        if Path(str(root.tk.call("tkdnd::GetDropFileTempDirectory"))) != temp_dir:
+            raise RuntimeError("Dropped files would be staged outside the library")
         types = root.tk.call("tkdnd::platform_specific_types", (DND_FILES,))
         root.tk.call("tkdnd::generic::SetDroppedData", root.tk.call("list", str(note)))
         root.tk.call("tkdnd::generic::HandleEnter", root._w, 0, types, types, ("copy",), ())

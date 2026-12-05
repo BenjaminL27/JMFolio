@@ -14,7 +14,8 @@ import time
 from i18n import tr
 
 CATALOG = "catalog.sqlite"
-CHECK_PREFIX = "jmfolio-check-"
+CHECK_PREFIX = ".jmfolio-check-"
+CHECK_MARKER = ".jmfolio-catalog-snapshot"
 # Library preferences, such as the interface language.
 SETTINGS = "settings.json"
 SESSION = ".jm-session.json"
@@ -28,17 +29,6 @@ def image_threads(value):
     return value if type(value) is int and 1 <= value <= 32 else None
 
 
-def system_temp():
-    """The system temp folder, found without tempfile.gettempdir(), which writes a probe file."""
-    for name in ("TMPDIR", "TEMP", "TMP"):
-        value = os.environ.get(name)
-        if value and os.path.isdir(value):
-            return Path(value)
-    return Path(tempfile.gettempdir())
-
-
-# Captured at import, before JMFolio points tempfile at the library's own temp folder.
-SYSTEM_TEMP = system_temp()
 LOCK = ".jmfolio-lock"
 # Only JMFolio writes here, so the whole folder can be emptied when the library opens.
 TEMP = ".jmfolio-temp"
@@ -216,6 +206,7 @@ def validate_schema(db):
 
 def inspect_catalog_file(path, mode):
     with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)) as db:
+        db.execute("PRAGMA temp_store=MEMORY")
         validate_schema(db)
 
 
@@ -238,13 +229,14 @@ def check_catalog(folder):
             if not journal.is_file() or reason not in (None, "SQLITE_READONLY_ROLLBACK"):
                 raise
     # Recovery and WAL sidecars can write during a schema query. Inspect a snapshot;
-    # open_catalog validates the original again under lock. The snapshot lives in the
-    # system temp folder (never inside a packaged app) and is deleted right after use.
+    # open_catalog validates the original again under lock. Stage beside the selected catalog;
+    # the normal library temp folder may still contain work from a different process.
     # Its lock tells remove_abandoned_check_copies that a process is still using it.
-    with tempfile.TemporaryDirectory(dir=SYSTEM_TEMP, prefix=CHECK_PREFIX) as scratch:
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=CHECK_PREFIX) as scratch:
         in_use = LibraryLock(scratch)
         in_use.acquire()
         try:
+            (Path(scratch) / CHECK_MARKER).touch(exist_ok=False)
             copy = Path(scratch) / CATALOG
             shutil.copyfile(path, copy)
             for sidecar in (journal, path.with_name(CATALOG + "-wal")):
@@ -255,13 +247,13 @@ def check_catalog(folder):
             in_use.release()
 
 
-def remove_abandoned_check_copies(minimum_age=60):
+def remove_abandoned_check_copies(folder, minimum_age=60):
     """Delete check snapshots left by a JMFolio process that was killed.
 
     A snapshot still locked by a running process, or created moments ago, is kept.
     """
     try:
-        candidates = list(SYSTEM_TEMP.glob(CHECK_PREFIX + "*"))
+        candidates = list(Path(folder).glob(CHECK_PREFIX + "*"))
     except OSError:
         return
     now = time.time()
@@ -271,6 +263,13 @@ def remove_abandoned_check_copies(minimum_age=60):
             reparse_point = os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
             if not stat.S_ISDIR(info.st_mode) or reparse_point or now - info.st_mtime < minimum_age:
                 continue
+            owned = {LOCK, CHECK_MARKER, CATALOG, CATALOG+"-wal", CATALOG+"-journal", CATALOG+"-shm"}
+            contents = {entry.name for entry in candidate.iterdir()}
+            if not {CHECK_MARKER, LOCK} <= contents <= owned:
+                continue
+            marker = (candidate / LOCK).lstat()
+            if not stat.S_ISREG(marker.st_mode) or (os.name == "nt" and marker.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                continue
         except OSError:
             continue
         lock = LibraryLock(candidate)
@@ -278,8 +277,19 @@ def remove_abandoned_check_copies(minimum_age=60):
             lock.acquire()
         except LibraryError:
             continue
-        lock.release()
-        shutil.rmtree(candidate, ignore_errors=True)
+        try:
+            for name in contents - {LOCK, CHECK_MARKER}:
+                (candidate / name).unlink(missing_ok=True)
+        except OSError:
+            continue
+        finally:
+            lock.release()
+        try:
+            (candidate / CHECK_MARKER).unlink()
+            (candidate / LOCK).unlink()
+            candidate.rmdir()
+        except OSError:
+            pass
 
 
 def file_times(folder):

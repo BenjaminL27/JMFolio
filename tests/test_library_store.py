@@ -222,7 +222,7 @@ class LibraryStoreTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT meta FROM books LIMIT 1").fetchone(), ("a" * 800,))
             self.assertFalse(journal.exists())
 
-    def test_recovery_snapshot_stays_in_system_temp(self):
+    def test_recovery_snapshot_stays_beside_the_selected_catalog(self):
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as system_temp:
             interrupt_a_write(folder)
             inspected = []
@@ -232,30 +232,33 @@ class LibraryStoreTests(unittest.TestCase):
                 inspected.append(Path(path))
                 return real_inspect(path, mode)
 
-            with patch.object(library_store, "SYSTEM_TEMP", Path(system_temp)), \
+            with patch.object(tempfile, "tempdir", system_temp), \
                     patch.object(library_store, "inspect_catalog_file", spy):
                 check_catalog(folder)
             snapshots = [path for path in inspected if path.parent != Path(folder)]
             self.assertTrue(snapshots)
-            self.assertTrue(all(path.parent.parent == Path(system_temp) for path in snapshots))
+            self.assertTrue(all(path.parent.parent == Path(folder) for path in snapshots))
+            self.assertFalse(list(Path(folder).glob(CHECK_PREFIX + "*")))
             self.assertEqual(list(Path(system_temp).iterdir()), [])
 
     def test_only_abandoned_check_snapshots_are_removed(self):
         with tempfile.TemporaryDirectory() as system_temp:
             temp = Path(system_temp)
             abandoned, in_use, fresh = (temp / (CHECK_PREFIX + name) for name in ("a", "b", "c"))
-            unrelated = temp / "unrelated"
+            unrelated = temp / (CHECK_PREFIX + "user-backup")
             for folder in (abandoned, in_use, fresh, unrelated):
                 folder.mkdir()
                 (folder / CATALOG).write_bytes(b"x")
+                (folder / library_store.LOCK).touch()
+                if folder != unrelated:
+                    (folder / library_store.CHECK_MARKER).touch()
             holder = LibraryLock(in_use)
             holder.acquire()
             try:
                 old = time.time() - 3600
                 for folder in (abandoned, in_use, unrelated):
                     os.utime(folder, (old, old))
-                with patch.object(library_store, "SYSTEM_TEMP", temp):
-                    remove_abandoned_check_copies()
+                remove_abandoned_check_copies(temp)
                 self.assertFalse(abandoned.exists())
                 self.assertTrue(in_use.exists() and fresh.exists() and unrelated.exists())
             finally:

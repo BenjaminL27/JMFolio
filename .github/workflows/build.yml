@@ -98,7 +98,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb desktop-file-utils
-          launcher=$(XDG_DATA_HOME="$RUNNER_TEMP/menu test" dist/JMFolio/JMFolio --install-launcher)
+          launcher=$(dist/JMFolio/JMFolio --install-launcher "$RUNNER_TEMP/menu test")
           desktop-file-validate "$launcher"
           cmp assets/JMFolio-128.png dist/JMFolio/_internal/assets/JMFolio-128.png
           dir="$RUNNER_TEMP/self-test"

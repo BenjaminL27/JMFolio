@@ -1,5 +1,4 @@
 """Paths for this copy of JMFolio, its library and its optional desktop launcher. No UI code."""
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -62,12 +61,9 @@ def pointer_file():
     return folder / POINTER_NAME
 
 
-def install_linux_launcher():
-    """Add this extracted copy to the current user's applications menu."""
-    data_home = Path(os.environ.get("XDG_DATA_HOME", ""))
-    if not data_home.is_absolute():
-        data_home = Path.home() / ".local" / "share"
-    menu = data_home / "applications"
+def install_linux_launcher(destination=None):
+    """Write a launcher beside the program or into the directory explicitly named on the command line."""
+    menu = Path(destination).expanduser().resolve() if destination else program_dir()
     menu.mkdir(parents=True, exist_ok=True)
     launcher = menu / "JMFolio.desktop"
 

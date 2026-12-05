@@ -11,6 +11,7 @@ the system proxy settings.
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import re
+import tempfile
 import threading
 import time
 from urllib.parse import quote, urlsplit
@@ -421,8 +422,9 @@ class Source:
         with self._lock:
             if self._option is None:
                 jmcomic.JmModuleConfig.disable_jm_log()
-                # The session's option is never used to download, so its folder is never created.
-                self._option = jmcomic.JmOption.construct(self._settings(Path.cwd() / "jmfolio-unused"))
+                # The desktop sets tempfile.tempdir to the selected library before creating a client.
+                base = Path(tempfile.tempdir) if tempfile.tempdir else Path(__file__).resolve().parent
+                self._option = jmcomic.JmOption.construct(self._settings(base / "jm-client"))
             return self._option.build_jm_client()
 
     def _elsewhere(self, client):

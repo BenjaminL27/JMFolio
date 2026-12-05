@@ -1,4 +1,5 @@
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -7,6 +8,18 @@ import app_paths
 import dialogs
 
 SENTENCE = "JMFolio 会把漫画、封面、阅读进度和设置都放在这一个文件夹里，这个文件夹叫「书库」。"
+
+
+class LauncherLocationTests(unittest.TestCase):
+    def test_launcher_uses_program_folder_or_explicit_destination(self):
+        with TemporaryDirectory() as work:
+            base = Path(work)
+            program = base / "program"
+            chosen = base / "chosen menu"
+            with patch.object(app_paths, "program_dir", return_value=program):
+                self.assertEqual(app_paths.install_linux_launcher(), program / "JMFolio.desktop")
+                self.assertEqual(app_paths.install_linux_launcher(chosen), chosen / "JMFolio.desktop")
+            self.assertEqual({p.parent for p in base.rglob("JMFolio.desktop")}, {program, chosen})
 
 
 class Font:
