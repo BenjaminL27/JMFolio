@@ -8,7 +8,6 @@ from pathlib import Path
 import shutil
 import sqlite3
 import stat
-import sys
 import tempfile
 import time
 
@@ -139,6 +138,21 @@ def write_settings(folder, settings):
     write_private_json(folder, SETTINGS, settings)
 
 
+def atomic(path, data):
+    """Publish a complete private file, staging it in the destination directory."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    pending = Path(out.name)
+    try:
+        with out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
 def write_private_json(folder, filename, data):
     folder = Path(folder)
     staging = folder / TEMP
@@ -176,47 +190,6 @@ def write_session(folder, data):
         if record is None:
             raise ValueError(tr("JMComic did not return a reusable login."))
         write_private_json(folder, SESSION, record)
-
-
-def _jm_login_keyring():
-    from keyring.core import load_keyring
-    # Use the native backend included in the release, including for source installs with extra backends.
-    if sys.platform == "win32":
-        vault = load_keyring("keyring.backends.Windows.WinVaultKeyring")
-        vault.persist = "local machine"
-        return vault
-    if sys.platform == "darwin":
-        return load_keyring("keyring.backends.macOS.Keyring")
-    return load_keyring("keyring.backends.SecretService.Keyring")
-
-
-class JMLoginCredentials:
-    """The last account and password saved for this library in the current user's system keyring."""
-
-    def __init__(self, folder):
-        self.vault = _jm_login_keyring()
-        path = os.path.normcase(str(Path(folder).resolve()))
-        self.service = "JMFolio JMComic " + hashlib.sha256(os.fsencode(path)).hexdigest()
-
-    def read(self):
-        raw = self.vault.get_password(self.service, "login")
-        if raw is None:
-            return None
-        try:
-            pair = json.loads(raw)
-        except ValueError:
-            return None
-        if isinstance(pair, list) and len(pair) == 2 and all(isinstance(value, str) and value for value in pair):
-            return tuple(pair)
-        return None
-
-    def save(self, account, password):
-        # A single write also replaces the previous account when the user changes it.
-        self.vault.set_password(self.service, "login", json.dumps([account, password], ensure_ascii=False))
-
-    def forget(self):
-        if self.vault.get_password(self.service, "login") is not None:
-            self.vault.delete_password(self.service, "login")
 
 
 def stored_path(folder, path):

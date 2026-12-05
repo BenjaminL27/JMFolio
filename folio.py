@@ -26,7 +26,8 @@ import dialogs
 from dialogs import Tooltip, WrapLabel, ask_number, ask_text
 import i18n
 from i18n import LANGUAGES, field_for_header, field_name, set_language, system_language, tr, variants
-from library_store import (CATALOG, DEFAULT_IMAGE_THREADS, TEMP, JMLoginCredentials, LibraryError, LibraryInUse, LibraryLock, check_catalog,
+from jm_login import JMLoginCredentials
+from library_store import (CATALOG, DEFAULT_IMAGE_THREADS, TEMP, LibraryError, LibraryInUse, LibraryLock, check_catalog,
                            image_threads, install_note, is_library, library_file, open_catalog, read_pointer, read_session,
                            read_settings, remove_abandoned_check_copies, stored_path, timestamp, write_pointer, write_session, write_settings)
 from library_files import (SCREENSHOT, TRASH, chapters_of, clear_deleted, comic_day, current_cover, day, delete_item, edition_label,
@@ -6359,11 +6360,13 @@ def log_in(then=None,*,again=False):
     window.transient(root)
     frame=ttk.Frame(window,padding=16)
     frame.pack(fill="both",expand=True)
+    credentials=saved=None
+    notice=tr("Remember your login to fill it in next time, even after logging out.")
     try:
         credentials=JMLoginCredentials(library)
         saved=credentials.read()
     except Exception:
-        credentials=saved=None
+        notice=tr("Could not read the encrypted login. You can enter your account and password and remember them again.")
     account=saved[0] if saved else ""
     if again and JM.user:
         account=JM.user
@@ -6389,7 +6392,7 @@ def log_in(then=None,*,again=False):
     keep.grid(row=2,column=0,columnspan=2,sticky="w")
     hint(keep,tr("Keep the JM session in this library for the next time you open it."))
     remember_credentials=tk.BooleanVar(master=window,value=autofilled)
-    note=tk.StringVar(master=window,value=tr("Remember your login to fill it in next time, even after logging out."))
+    note=tk.StringVar(master=window,value=notice)
     def toggle_credentials():
         nonlocal saved
         if remember_credentials.get() or not saved or saved[0]!=account:
@@ -6398,7 +6401,7 @@ def log_in(then=None,*,again=False):
             credentials.forget()
         except Exception:
             remember_credentials.set(True)
-            note.set(tr("Could not remove the saved login from the system keyring."))
+            note.set(tr("Could not remove the saved login files."))
         else:
             if password.get()==saved[1]:
                 password.delete(0,"end")
@@ -6406,19 +6409,39 @@ def log_in(then=None,*,again=False):
             note.set(tr("Removed the saved account and password from this device."))
     save_login=ttk.Checkbutton(frame,text=tr("Remember account and password"),variable=remember_credentials,command=toggle_credentials)
     save_login.grid(row=3,column=0,columnspan=2,sticky="w")
-    hint(save_login,tr("Save in the system keyring for this library. Uncheck to forget the saved login."))
+    hint(save_login,tr("Encrypt the login in this library and keep the key in your local user profile. Uncheck to forget it."))
     if credentials is None:
         save_login.configure(state="disabled")
-        note.set(tr("The system keyring is unavailable. You can still enter your account and password to log in."))
     WrapLabel(frame,340,textvariable=note,justify="left").grid(row=4,column=0,columnspan=2,sticky="w",pady=8)
     buttons=ttk.Frame(frame)
     buttons.grid(row=5,column=0,columnspan=2,sticky="e")
+    migrate_button=None
+    if credentials is not None and saved is None:
+        def migrate():
+            try:
+                result=credentials.migrate_legacy()
+            except Exception:
+                note.set(tr("Could not move the previous login. You can still sign in manually."))
+                return
+            if result=="missing":
+                note.set(tr("No previous login was found for this library."))
+                return
+            if result=="copied":
+                messagebox.showwarning(tr("Move previous login"),
+                                       tr("The encrypted file is ready. The old entry could not be removed from the system keyring."),parent=window)
+            window.destroy()
+            log_in(then,again=again)
+        migrate_button=ttk.Button(buttons,text=tr("Move previous login"),command=migrate)
+        migrate_button.pack(side="left",padx=(0,12))
+        hint(migrate_button,tr("Move the login saved by an older version from the system keyring to an encrypted file."))
     def set_pending(pending):
         state="disabled" if pending else "normal"
         for widget in (name,password,keep,submit_button):
             widget.configure(state=state)
         if credentials is not None:
             save_login.configure(state=state)
+        if migrate_button is not None:
+            migrate_button.configure(state=state)
     def submit(_=None):
         if submit_button.instate(["disabled"]):
             return
@@ -6457,7 +6480,7 @@ def log_in(then=None,*,again=False):
                     credentials.save(user,secret)
                 except Exception:
                     messagebox.showwarning(tr("Remember account and password"),
-                                           tr("Logged in, but the system keyring could not save the account and password."),parent=window)
+                                           tr("Logged in, but the login could not be saved. The library and the local key folder must be writable and separate."),parent=window)
             window.destroy()
             repeat_search=search_mode.get()=="jm" and query.get().strip()==jm_results["text"]
             use_jm_session(candidate)

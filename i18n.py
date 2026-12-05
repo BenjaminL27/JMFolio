@@ -894,14 +894,21 @@ ZH = {
     "Remember account and password": "记住账号和密码",
     "Remember your login to fill it in next time, even after logging out.":
         "勾选「记住账号和密码」后，即使退出，下次也会自动填好。",
-    "Save in the system keyring for this library. Uncheck to forget the saved login.":
-        "把这个书库的账号和密码保存在系统凭据库中。取消勾选即可清除。",
-    "Could not remove the saved login from the system keyring.": "未能从系统凭据库清除账号和密码。",
+    "Encrypt the login in this library and keep the key in your local user profile. Uncheck to forget it.":
+        "账号和密码加密保存在书库里，钥匙放在本机用户目录。取消勾选即可清除。",
+    "Could not remove the saved login files.": "未能清除保存的登录文件。",
     "Removed the saved account and password from this device.": "已清除这台设备记住的账号和密码。",
-    "The system keyring is unavailable. You can still enter your account and password to log in.":
-        "系统凭据库暂时不可用。仍可手动输入账号和密码登录。",
-    "Logged in, but the system keyring could not save the account and password.":
-        "登录成功，但系统凭据库未能保存账号和密码。",
+    "Could not read the encrypted login. You can enter your account and password and remember them again.":
+        "无法读取已保存的登录文件。可以手动输入账号密码，再次勾选记住。",
+    "Logged in, but the login could not be saved. The library and the local key folder must be writable and separate.":
+        "登录成功，但未能保存账号密码。请确认书库和本机钥匙目录都可写，且钥匙目录在书库外。",
+    "Move previous login": "迁移旧版登录",
+    "Move the login saved by an older version from the system keyring to an encrypted file.":
+        "把旧版记在系统凭据库里的账号密码迁移到加密文件。",
+    "No previous login was found for this library.": "没有找到这个书库的旧版登录记录。",
+    "Could not move the previous login. You can still sign in manually.": "没有完成迁移，仍可手动登录。",
+    "The encrypted file is ready. The old entry could not be removed from the system keyring.":
+        "加密文件已保存。未能清除旧版留在系统凭据库里的记录。",
     "Keep me logged in": "保持登录",
     "Keep the JM session in this library for the next time you open it.": "在当前书库保存 JM 会话，下次打开时自动恢复。",
     "Logged in for this session only. {reason}": "此次登录仅在当前窗口有效。{reason}",

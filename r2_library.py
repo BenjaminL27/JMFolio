@@ -8,11 +8,11 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-import tempfile
 from urllib.parse import urlsplit
 import uuid
 
 from i18n import tr
+from library_store import atomic
 
 EXT = ".jmfolio-r2"
 FORMAT = "JMFolio-R2/1"
@@ -25,20 +25,6 @@ MAX_BOOK = 8 * CHUNK
 
 def encoded(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-
-
-def atomic(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    out = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-    pending = Path(out.name)
-    try:
-        with out:
-            out.write(data)
-            out.flush()
-            os.fsync(out.fileno())
-        pending.replace(path)
-    finally:
-        pending.unlink(missing_ok=True)
 
 
 def credentials(values):
