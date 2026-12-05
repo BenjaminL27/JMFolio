@@ -6362,13 +6362,16 @@ def log_in(then=None,*,again=False):
     window.transient(root)
     frame=ttk.Frame(window,padding=16)
     frame.pack(fill="both",expand=True)
+    status=WrapLabel(frame,340,justify="left")
+    def show_error(message):
+        status.set(message)
+        status.grid(row=4,column=0,columnspan=2,sticky="w",pady=(6,0))
     credentials=saved=None
-    notice=tr("If you remember this login, anyone with a copy of the whole library can use it.")
     try:
         credentials=JMLoginCredentials(library)
         saved=credentials.read()
     except Exception:
-        notice=tr("Could not read the encrypted login. You can enter your account and password and remember them again.")
+        show_error(tr("Could not read the saved login."))
     account=saved[0] if saved else ""
     if again and JM.user:
         account=JM.user
@@ -6392,9 +6395,7 @@ def log_in(then=None,*,again=False):
     remember=tk.BooleanVar(master=window,value=not again or read_session(library) is not None)
     keep=ttk.Checkbutton(frame,text=tr("Keep me logged in"),variable=remember)
     keep.grid(row=2,column=0,columnspan=2,sticky="w")
-    hint(keep,tr("Keep the JM session in this library for the next time you open it."))
     remember_credentials=tk.BooleanVar(master=window,value=autofilled)
-    note=tk.StringVar(master=window,value=notice)
     def toggle_credentials():
         nonlocal saved
         if remember_credentials.get() or not saved or saved[0]!=account:
@@ -6403,24 +6404,23 @@ def log_in(then=None,*,again=False):
             credentials.forget()
         except Exception:
             remember_credentials.set(True)
-            note.set(tr("Could not remove the saved login files."))
+            show_error(tr("Could not remove the saved login files."))
         else:
             if password.get()==saved[1]:
                 password.delete(0,"end")
             saved=None
-            note.set(tr("Removed the saved account and password from this library."))
+            status.grid_remove()
     save_login=ttk.Checkbutton(frame,text=tr("Remember account and password"),variable=remember_credentials,command=toggle_credentials)
     save_login.grid(row=3,column=0,columnspan=2,sticky="w")
-    hint(save_login,tr("Save the encrypted login and its key in this library. Uncheck to remove both."))
     if credentials is None:
         save_login.configure(state="disabled")
-    WrapLabel(frame,340,textvariable=note,justify="left").grid(row=4,column=0,columnspan=2,sticky="w",pady=8)
     buttons=ttk.Frame(frame)
-    buttons.grid(row=5,column=0,columnspan=2,sticky="e")
+    buttons.grid(row=5,column=0,columnspan=2,sticky="e",pady=(8,0))
     def set_pending(pending):
         state="disabled" if pending else "normal"
         for widget in (name,password,keep,submit_button):
             widget.configure(state=state)
+        submit_button.configure(text=tr("Logging in…") if pending else tr("Log in"))
         if credentials is not None:
             save_login.configure(state=state)
     def submit(_=None):
@@ -6428,10 +6428,10 @@ def log_in(then=None,*,again=False):
             return
         user,secret=name.get().strip(),password.get()
         if not user or not secret:
-            note.set(tr("Enter the account name and the password."))
+            show_error(tr("Enter the account name and the password."))
             return
+        status.grid_remove()
         set_pending(True)
-        note.set(tr("Logging in…"))
         previous=JM
         candidate=jm_source.Source()
         future=jm_call(candidate.login,user,secret)
@@ -6443,13 +6443,13 @@ def log_in(then=None,*,again=False):
             if not window.winfo_exists():
                 return
             if JM is not previous:
-                note.set(tr("Enter the account name and the password."))
+                show_error(tr("Enter the account name and the password."))
                 set_pending(False)
                 return
             try:
                 future.result()
             except Exception as error:
-                note.set(jm_message(error))
+                show_error(jm_message(error))
                 set_pending(False)
                 return
             try:
@@ -6472,7 +6472,6 @@ def log_in(then=None,*,again=False):
                 then()
         root.after(100,finish)
     submit_button=ttk.Button(buttons,text=tr("Log in"),command=submit)
-    hint(submit_button,why=lambda:tr("Logging in…"))
     submit_button.pack(side="right")
     ttk.Button(buttons,text=tr("Cancel"),command=window.destroy).pack(side="right",padx=(0,6))
     window.bind("<Return>",submit)

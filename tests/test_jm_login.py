@@ -134,9 +134,6 @@ class LoginDialogTests(IsolatedLoginTests):
 
     def open_form(self, again=False):
         self.ui["log_in"](again=again)
-        self.find_widgets()
-
-    def find_widgets(self):
         self.window = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel))
         def children(parent):
             for child in parent.winfo_children():
@@ -148,6 +145,32 @@ class LoginDialogTests(IsolatedLoginTests):
         self.login = buttons["Log in"]
         self.remember = buttons["Remember account and password"]
         self.keep = buttons["Keep me logged in"]
+
+    def test_idle_dialog_is_compact_and_a_failed_login_can_be_retried(self):
+        self.open_form()
+        frame = self.name.master
+        def labels():
+            return {w.cget("text") for w in frame.grid_slaves() if isinstance(w, ttk.Label)}
+        self.assertEqual(labels(), {"Account", "Password"})
+        self.assertEqual({b.cget("text") for b in self.login.master.pack_slaves()}, {"Log in", "Cancel"})
+        self.ui["hint"].assert_not_called()
+
+        self.login.invoke()
+        self.assertIn("Enter the account name and the password.", labels())
+        self.request.assert_not_called()
+        self.name.insert(0, "reader")
+        self.password.insert(0, "demo pass")
+        self.result = Future()
+        self.root.after = Mock()
+        self.login.invoke()
+        self.assertEqual(labels(), {"Account", "Password"})
+        self.assertEqual(self.login.cget("text"), "Logging in…")
+        self.assertTrue(self.login.instate(["disabled"]))
+        self.result.set_exception(jm_source.LoginFailed("Login failed"))
+        self.root.after.call_args.args[1]()
+        self.assertIn("Login failed", labels())
+        self.assertEqual(self.login.cget("text"), "Log in")
+        self.assertFalse(self.login.instate(["disabled"]))
 
     def test_one_click_after_logout_and_expiry_and_forget_without_signing_in(self):
         self.open_form()

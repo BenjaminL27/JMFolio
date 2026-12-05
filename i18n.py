@@ -899,18 +899,11 @@ ZH = {
     "Logging in…": "正在登录…",
     "Enter the account name and the password.": "请输入账号和密码。",
     "Remember account and password": "记住账号和密码",
-    "If you remember this login, anyone with a copy of the whole library can use it.":
-        "勾选后下次会自动填好。拿到整个书库文件夹的人也能使用这组账号和密码。",
-    "Save the encrypted login and its key in this library. Uncheck to remove both.":
-        "加密文件和钥匙都存在这个书库里，取消勾选即可一起删除。",
     "Could not remove the saved login files.": "未能清除保存的登录文件。",
-    "Removed the saved account and password from this library.": "已清除这个书库记住的账号和密码。",
-    "Could not read the encrypted login. You can enter your account and password and remember them again.":
-        "无法读取已保存的登录文件。可以手动输入账号密码，再次勾选记住。",
+    "Could not read the saved login.": "无法读取已保存的登录信息。",
     "Logged in, but the login files could not be saved in this library.": "登录成功，但未能将账号密码保存在这个书库里。",
     "The new copy is ready. The old login could not be completely removed.": "新副本已保存，旧版记录未能完全清除。",
     "Keep me logged in": "保持登录",
-    "Keep the JM session in this library for the next time you open it.": "在当前书库保存 JM 会话，下次打开时自动恢复。",
     "Logged in for this session only. {reason}": "此次登录仅在当前窗口有效。{reason}",
     "JMComic did not return a reusable login.": "JM 未返回可保存的登录会话。",
     "Logged in to JMComic as {name}": "已用 {name} 登录 JM",
