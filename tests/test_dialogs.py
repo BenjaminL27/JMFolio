@@ -17,8 +17,8 @@ class LauncherLocationTests(unittest.TestCase):
             program = base / "program"
             chosen = base / "chosen menu"
             with patch.object(app_paths, "program_dir", return_value=program):
-                self.assertEqual(app_paths.install_linux_launcher(), program / "JMFolio.desktop")
-                self.assertEqual(app_paths.install_linux_launcher(chosen), chosen / "JMFolio.desktop")
+                self.assertTrue(app_paths.install_linux_launcher().samefile(program / "JMFolio.desktop"))
+                self.assertTrue(app_paths.install_linux_launcher(chosen).samefile(chosen / "JMFolio.desktop"))
             self.assertEqual({p.parent for p in base.rglob("JMFolio.desktop")}, {program, chosen})
 
 

@@ -322,8 +322,8 @@ class ConnectionFlowTests(unittest.TestCase):
         self.assertIsNone(saved.read())
         with patch("r2_ui.messagebox.askyesno", return_value=True):
             self.cloud.remember(identifier, "demo passphrase")
-        self.assertEqual(saved.file.parent, self.folder / "Connections")
-        self.assertEqual(saved.key_file.parent, saved.file.parent)
+        self.assertTrue(saved.file.parent.samefile(self.folder / "Connections"))
+        self.assertTrue(saved.key_file.parent.samefile(self.folder / "Connections"))
         self.assertNotIn(b"demo passphrase", saved.file.read_bytes())
         self.cloud.old_passphrase.assert_not_called()
         reopened = Cloud(self.root, self.folder, Mock(), lambda: False, Mock())
