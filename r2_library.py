@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from i18n import tr
+from library_secret import LibrarySecret
 from library_store import atomic
 
 EXT = ".jmfolio-r2"
@@ -92,10 +93,10 @@ def unpack(raw, password=""):
 
 class Connections:
     def __init__(self, library):
-        self.folder = Path(library) / "Connections"
+        self.folder = Path(library).resolve() / "Connections"
 
     def path(self, identifier):
-        if not HASH.fullmatch(identifier):
+        if not HASH.fullmatch(identifier) or self.folder.resolve() != self.folder:
             raise ValueError(tr("Invalid R2 connection file."))
         return self.folder / (identifier + EXT)
 
@@ -120,12 +121,16 @@ class Connections:
     def cache_path(self, identifier):
         return self.path(identifier).with_suffix(".books.sqlite")
 
+    def passphrase(self, identifier):
+        return LibrarySecret(self.path(identifier).with_suffix(".unlock"))
+
     def cached(self, identifier):
         path = self.cache_path(identifier)
         if not path.is_file():
             return {}
         try:
             with closing(sqlite3.connect(path)) as db:
+                db.execute("PRAGMA temp_store=MEMORY")
                 return {key: validate_book(key, json.loads(data)) for key, data in db.execute("SELECT id,doc FROM books")}
         except (OSError, ValueError, sqlite3.Error, TypeError, KeyError):
             return {}
@@ -133,6 +138,7 @@ class Connections:
     def cache(self, identifier, books, *, complete):
         # Each book changes independently. A full refresh removes absent rows only after every page arrived.
         with closing(sqlite3.connect(self.cache_path(identifier))) as db, db:
+            db.execute("PRAGMA temp_store=MEMORY")
             db.execute("CREATE TABLE IF NOT EXISTS books(id TEXT PRIMARY KEY,etag TEXT,doc BLOB NOT NULL)")
             known = dict(db.execute("SELECT id,etag FROM books")) if complete else {}
             for key, doc in books.items():
@@ -145,6 +151,7 @@ class Connections:
                 db.executemany("DELETE FROM books WHERE id=?", ((k,) for k in known.keys()-books.keys()))
 
     def forget(self, identifier):
+        self.passphrase(identifier).forget()
         self.path(identifier).unlink(missing_ok=True)
         self.cache_path(identifier).unlink(missing_ok=True)
 

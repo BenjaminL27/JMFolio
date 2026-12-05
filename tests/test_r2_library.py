@@ -300,7 +300,7 @@ class ConnectionFlowTests(unittest.TestCase):
         self.cloud = Cloud(self.root, self.folder, Mock(), lambda: False, Mock())
         self.cloud.report = Mock()
         self.cloud.fill = Mock()
-        self.cloud.keyring = Mock(return_value=None)
+        self.cloud.old_passphrase = Mock(return_value=None)
 
         def synchronous(work, done):
             try:
@@ -311,6 +311,50 @@ class ConnectionFlowTests(unittest.TestCase):
                 done(value, None)
         self.cloud.background = synchronous
         self.identifier = self.cloud.profiles.keep(r2.pack(VALUES))[0]
+
+    def test_remembered_passphrase_stays_with_this_connection_and_is_not_exported(self):
+        from r2_ui import Cloud
+        raw = r2.pack(VALUES, "demo passphrase")
+        identifier, _ = self.cloud.profiles.keep(raw, "demo passphrase")
+        saved = self.cloud.profiles.passphrase(identifier)
+        with patch("r2_ui.messagebox.askyesno", return_value=False):
+            self.cloud.remember(identifier, "demo passphrase")
+        self.assertIsNone(saved.read())
+        with patch("r2_ui.messagebox.askyesno", return_value=True):
+            self.cloud.remember(identifier, "demo passphrase")
+        self.assertEqual(saved.file.parent, self.folder / "Connections")
+        self.assertEqual(saved.key_file.parent, saved.file.parent)
+        self.assertNotIn(b"demo passphrase", saved.file.read_bytes())
+        self.cloud.old_passphrase.assert_not_called()
+        reopened = Cloud(self.root, self.folder, Mock(), lambda: False, Mock())
+        with patch("r2_ui.legacy_keyring", side_effect=AssertionError("unexpected system credential access")):
+            self.assertEqual(reopened.password(raw, identifier, prompt=False), "demo passphrase")
+        exported = self.folder / "shared.jmfolio-r2"
+        with patch("r2_ui.filedialog.asksaveasfilename", return_value=str(exported)), \
+                patch("r2_ui.dialogs.ask_text", return_value="export password"):
+            self.cloud.export(identifier)
+        self.assertEqual(r2.unpack(exported.read_bytes(), "export password"), r2.credentials(VALUES))
+        with self.assertRaises(ValueError):
+            r2.unpack(exported.read_bytes(), "demo passphrase")
+        with patch("r2_ui.messagebox.askyesno", return_value=True):
+            self.cloud.remove(identifier)
+        self.assertFalse(saved.file.exists() or saved.key_file.exists())
+        self.cloud.old_passphrase.assert_not_called()
+
+    def test_old_passphrase_moves_only_with_consent_and_after_verification(self):
+        raw = r2.pack(VALUES, "old passphrase")
+        identifier, _ = self.cloud.profiles.keep(raw, "old passphrase")
+        with patch("r2_ui.messagebox.askyesno", return_value=False):
+            self.cloud.move_old_passphrase(identifier)
+        self.cloud.old_passphrase.assert_not_called()
+        self.cloud.old_passphrase.return_value = "wrong password"
+        with patch("r2_ui.messagebox.askyesno", return_value=True):
+            self.cloud.move_old_passphrase(identifier)
+            self.cloud.old_passphrase.assert_called_once_with(identifier)
+            self.cloud.old_passphrase.return_value = "old passphrase"
+            self.cloud.move_old_passphrase(identifier)
+        self.assertEqual(self.cloud.profiles.passphrase(identifier).read(), b"old passphrase")
+        self.cloud.old_passphrase.assert_called_with(identifier, remove=True)
 
     def test_reopen_displays_cached_books_offline_and_delete_releases_binding(self):
         from r2_ui import Cloud

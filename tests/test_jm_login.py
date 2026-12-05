@@ -2,9 +2,11 @@
 import ast
 from concurrent.futures import Future
 import gc
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 import tkinter as tk
 from tkinter import ttk
@@ -18,23 +20,6 @@ from jm_login import JMLoginCredentials
 from library_store import read_session, write_session
 
 
-class KeyLocationTests(unittest.TestCase):
-    def test_platform_paths_and_relative_environment_fallbacks(self):
-        home = Path.cwd() / "example home"
-        custom = home / "user data"
-        cases = (
-            ("win32", {"LOCALAPPDATA": str(custom)}, custom),
-            ("win32", {"LOCALAPPDATA": ""}, home / "AppData" / "Local"),
-            ("darwin", {}, home / "Library" / "Application Support"),
-            ("linux", {"XDG_DATA_HOME": str(custom)}, custom),
-            ("linux", {"XDG_DATA_HOME": "relative"}, home / ".local" / "share"),
-        )
-        for platform, env, expected in cases:
-            with self.subTest(platform=platform, env=env), patch("jm_login.sys.platform", platform), \
-                    patch("jm_login.Path.home", return_value=home), patch.dict(os.environ, env):
-                self.assertEqual(jm_login.key_directory(), expected / "JMFolio" / "login-keys")
-
-
 class IsolatedLoginTests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -42,109 +27,161 @@ class IsolatedLoginTests(unittest.TestCase):
         self.base = Path(folder.name)
         self.library = self.base / "library"
         self.library.mkdir()
-        keys = patch("jm_login.key_directory", return_value=self.base / "profile" / "login-keys")
-        self.key_directory = keys.start()
+        keys = patch("jm_login.legacy_key_directory", return_value=self.base / "profile" / "JMFolio" / "login-keys")
+        self.legacy_directory = keys.start()
         self.addCleanup(keys.stop)
-        legacy = patch("jm_login._legacy_keyring")
+        legacy = patch("jm_login.legacy_keyring")
         self.legacy = legacy.start()
         self.addCleanup(legacy.stop)
 
 
 class CredentialsTests(IsolatedLoginTests):
-    def test_save_reopen_logout_and_forget(self):
+    def test_files_travel_with_library_and_forget_removes_both(self):
         saved = JMLoginCredentials(self.library)
         self.assertIsNone(saved.read())
         saved.forget()
-        self.assertFalse(saved.key_file.parent.exists())
+        self.assertEqual(list(self.library.iterdir()), [])
         pair = ("测试读者", 'example "password"')
         saved.save(*pair)
-        (encrypted,) = self.library.glob(".jm-login-*.enc")
-        first = encrypted.read_bytes()
-        self.assertTrue(first.startswith(jm_login.FORMAT))
+        self.assertEqual({p.name for p in self.library.iterdir()}, {".jm-login.enc", ".jm-login.key"})
+        first = saved.secret.file.read_bytes()
         for value in pair:
             self.assertNotIn(value.encode(), first)
-        self.assertEqual(len(saved.key_file.read_bytes()), 32)
+        self.assertEqual(len(saved.secret.key_file.read_bytes()), 32)
         if os.name == "posix":
-            self.assertEqual(saved.key_file.stat().st_mode & 0o077, 0)
+            self.assertEqual(saved.secret.key_file.stat().st_mode & 0o077, 0)
         saved.save(*pair)
-        self.assertNotEqual(first, encrypted.read_bytes())
+        self.assertNotEqual(first, saved.secret.file.read_bytes())
         write_session(self.library, {"username": pair[0], "cookies": {"AVS": "example-session"}})
         write_session(self.library, None)
-        reopened = JMLoginCredentials(self.library)
         self.assertIsNone(read_session(self.library))
-        self.assertEqual(reopened.read(), pair)
-        reopened.forget()
-        reopened.forget()
-        self.assertIsNone(saved.read())
-        self.assertEqual(list(self.library.iterdir()), [])
-        self.assertFalse(saved.key_file.exists())
+        copied = JMLoginCredentials(shutil.copytree(self.library, self.base / "copied library"))
+        self.assertEqual(copied.read(), pair)
+        copied.forget()
+        self.assertEqual(saved.read(), pair)
+        moved = JMLoginCredentials(self.library.rename(self.base / "moved library"))
+        self.assertEqual(moved.read(), pair)
+        moved.forget()
+        moved.forget()
+        self.assertEqual(list(moved.folder.iterdir()), [])
+        self.legacy_directory.assert_not_called()
         self.legacy.assert_not_called()
 
-    def test_tampering_and_losing_a_key_do_not_reveal_the_login(self):
+    def test_missing_key_or_damaged_file_never_falls_back_outside_the_library(self):
         saved = JMLoginCredentials(self.library)
-        saved.save("reader", "example secret")
-        (encrypted,) = self.library.iterdir()
-        raw = encrypted.read_bytes()
+        saved.save("reader", "test secret")
+        raw = saved.secret.file.read_bytes()
         for damaged in (raw[:-1], raw[:-1] + bytes([raw[-1] ^ 1]), b"plaintext", bytes(jm_login.MAX_FILE + 1)):
-            encrypted.write_bytes(damaged)
+            saved.secret.file.write_bytes(damaged)
             with self.assertRaises(ValueError):
                 saved.read()
-        encrypted.write_bytes(raw)
-        saved.key_file.unlink()
-        self.assertIsNone(saved.read())
-        self.assertFalse(saved.key_file.exists())
-        saved.key_file.write_bytes(b"broken")
-        with self.assertRaises(ValueError):
+        saved.secret.file.write_bytes(raw)
+        saved.secret.key_file.unlink()
+        with self.assertRaises(FileNotFoundError):
             saved.read()
+        saved.secret.key_file.write_bytes(b"broken")
         saved.save("new reader", "replacement")
         self.assertEqual(saved.read(), ("new reader", "replacement"))
-
-    def test_other_libraries_and_local_users_have_independent_logins(self):
-        first = JMLoginCredentials(self.library)
-        first.save("reader one", "one")
-        other_folder = self.base / "other library"
-        other_folder.mkdir()
-        other = JMLoginCredentials(other_folder)
-        self.assertIsNone(other.read())
-        other.save("reader two", "two")
-        self.assertNotEqual(first.key_file.read_bytes(), other.key_file.read_bytes())
-        self.key_directory.return_value = self.base / "another profile" / "login-keys"
-        second = JMLoginCredentials(self.library)
-        self.assertIsNone(second.read())
-        second.save("reader three", "three")
-        second.forget()
-        self.assertEqual(first.read(), ("reader one", "one"))
-        first.forget()
-        self.assertEqual(other.read(), ("reader two", "two"))
+        self.legacy_directory.assert_not_called()
         self.legacy.assert_not_called()
 
-    def test_never_places_a_key_inside_the_library(self):
-        self.key_directory.return_value = self.library / "private"
-        with self.assertRaises(ValueError):
-            JMLoginCredentials(self.library).save("reader", "example")
+    def test_unwritable_library_does_not_fall_back_to_another_folder(self):
+        saved = JMLoginCredentials(self.library)
+        with patch("library_secret.atomic", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                saved.save("reader", "password")
+        self.assertEqual(list(self.library.iterdir()), [])
+        self.assertEqual(list(self.base.iterdir()), [self.library])
+        self.legacy_directory.assert_not_called()
+        self.legacy.assert_not_called()
+
+    def test_failed_first_write_removes_its_staged_key(self):
+        from library_store import atomic
+        saved = JMLoginCredentials(self.library)
+        def fail_on_ciphertext(path, data):
+            if path == saved.secret.file:
+                raise OSError("disk full")
+            atomic(path, data)
+        with patch("library_secret.atomic", side_effect=fail_on_ciphertext):
+            with self.assertRaises(OSError):
+                saved.save("reader", "password")
         self.assertEqual(list(self.library.iterdir()), [])
 
-    def test_migration_verifies_before_removing_only_the_matching_legacy_entry(self):
+    def old_file(self, pair):
+        from Crypto.Cipher import AES
+        scope = hashlib.sha256(os.fsencode(os.path.normcase(str(self.library.resolve())))).hexdigest()
+        directory = self.legacy_directory.return_value
+        directory.mkdir(parents=True)
+        key = os.urandom(32)
+        key_file = directory / (scope + ".key")
+        key_file.write_bytes(key)
+        nonce = os.urandom(12)
+        header = b"JMFolio-JMLogin/1\n"
+        box = AES.new(key, AES.MODE_GCM, nonce=nonce)
+        box.update(header + scope.encode("ascii"))
+        data, tag = box.encrypt_and_digest(json.dumps(pair).encode())
+        old_file = self.library / (".jm-login-" + hashlib.sha256(key).hexdigest()[:32] + ".enc")
+        old_file.write_bytes(header + nonce + tag + data)
+        return key_file, old_file
+
+    def test_move_the_old_profile_key_and_remove_only_empty_owned_directories(self):
+        pair = ("old reader", "example password")
+        key, encrypted = self.old_file(pair)
+        saved = JMLoginCredentials(self.library)
+        self.assertIsNone(saved.read())
+        self.assertTrue(key.is_file())
+        with patch("library_secret.atomic", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                saved.migrate_legacy()
+        self.assertTrue(key.is_file() and encrypted.is_file())
+        self.assertEqual(saved.migrate_legacy(), "moved")
+        self.assertEqual(saved.read(), pair)
+        self.assertFalse(key.exists() or encrypted.exists() or key.parent.parent.exists())
+        self.assertTrue((self.base / "profile").is_dir())
+        self.legacy.assert_not_called()
+
+    def test_other_libraries_old_keys_and_a_newer_saved_account_are_preserved(self):
+        key, encrypted = self.old_file(("old", "password"))
+        other = key.with_name("another-library.key")
+        other.write_bytes(b"another key")
+        saved = JMLoginCredentials(self.library)
+        saved.save("other reader", "new password")
+        self.assertEqual(saved.migrate_legacy(), "different")
+        self.assertTrue(key.exists() and encrypted.exists())
+        saved.forget()
+        self.assertEqual(saved.migrate_legacy(), "moved")
+        self.assertEqual(list(key.parent.iterdir()), [other])
+        self.assertEqual(other.read_bytes(), b"another key")
+
+    def test_orphan_key_is_only_deleted_after_explicit_confirmation(self):
+        key, encrypted = self.old_file(("reader", "old password"))
+        encrypted.unlink()
+        saved = JMLoginCredentials(self.library)
+        self.assertEqual(saved.migrate_legacy(), "orphan")
+        self.assertTrue(key.is_file())
+        self.assertEqual(saved.migrate_legacy(remove_orphan=True), "cleaned")
+        self.assertFalse(key.exists())
+        self.assertEqual(list(self.library.iterdir()), [])
+
+    def test_keyring_migration_verifies_before_removing_the_matching_legacy_entry(self):
         saved = JMLoginCredentials(self.library)
         vault = self.legacy.return_value
         vault.get_password.return_value = None
         self.assertEqual(saved.migrate_legacy(), "missing")
-        self.assertFalse(saved.key_file.exists())
+        self.assertEqual(list(self.library.iterdir()), [])
         pair = ("old reader", "old demo password")
         vault.get_password.return_value = json.dumps(pair)
-        with patch.object(saved, "read", side_effect=ValueError("damaged")):
+        with patch.object(saved, "read", side_effect=[None, ValueError("damaged")]):
             with self.assertRaises(ValueError):
                 saved.migrate_legacy()
         vault.delete_password.assert_not_called()
         vault.delete_password.side_effect = OSError("locked")
         self.assertEqual(saved.migrate_legacy(), "copied")
-        self.assertEqual(saved.read(), pair)
         vault.delete_password.side_effect = None
         self.assertEqual(saved.migrate_legacy(), "moved")
-        slot = ("JMFolio JMComic " + saved.scope, "login")
-        vault.get_password.assert_called_with(*slot)
-        vault.delete_password.assert_called_with(*slot)
-        self.assertEqual(JMLoginCredentials(self.library).read(), pair)
+        scope = hashlib.sha256(os.fsencode(os.path.normcase(str(self.library.resolve())))).hexdigest()
+        vault.delete_password.assert_called_with("JMFolio JMComic " + scope, "login")
+        self.assertEqual(saved.read(), pair)
 
 
 class LoginDialogTests(IsolatedLoginTests):
@@ -255,14 +292,14 @@ class LoginDialogTests(IsolatedLoginTests):
         self.login.invoke()
         self.assertEqual(self.ui["JM"].user, "manual reader")
         self.assertIsNotNone(read_session(self.library))
-        self.assertEqual(list(self.library.glob(".jm-login-*.enc")), [])
-        self.assertFalse(self.key_directory.return_value.exists())
+        self.assertFalse((self.library / ".jm-login.enc").exists() or (self.library / ".jm-login.key").exists())
+        self.legacy_directory.assert_not_called()
         self.legacy.assert_not_called()
 
     def test_damaged_file_can_be_replaced_by_a_successful_manual_login(self):
         saved = JMLoginCredentials(self.library)
         saved.save("previous", "old demo password")
-        (encrypted,) = self.library.glob(".jm-login-*.enc")
+        encrypted = self.library / ".jm-login.enc"
         encrypted.write_bytes(b"corrupt")
         self.open_form()
         self.assertEqual((self.name.get(), self.password.get()), ("", ""))
@@ -284,7 +321,7 @@ class LoginDialogTests(IsolatedLoginTests):
         self.find_widgets()
         self.assertEqual((self.name.get(), self.password.get()), ("previous", "old demo password"))
         self.assertTrue(self.remember.instate(["selected"]))
-        self.assertIsNone(self.migrate)
+        self.assertIsNotNone(self.migrate)
         self.request.assert_not_called()
 
     def test_relogin_for_another_account_starts_blank_and_a_file_write_error_still_allows_login(self):
@@ -296,7 +333,7 @@ class LoginDialogTests(IsolatedLoginTests):
         self.assertFalse(self.remember.instate(["selected"]))
         self.password.insert(0, "second demo pass")
         self.remember.invoke()
-        with patch("jm_login.atomic", side_effect=OSError("read only")):
+        with patch("library_secret.atomic", side_effect=OSError("read only")):
             self.login.invoke()
         self.ui["messagebox"].showwarning.assert_called_once()
         self.assertEqual(self.ui["JM"].session_data()["cookies"], {"AVS": "demo"})

@@ -8,6 +8,7 @@ __pycache__/
 # Folio library and local settings
 .folio-library
 .jm-login-*.enc
+.jm-login.enc
 .jm-session.json
 /Data/
 Books/

@@ -6361,7 +6361,7 @@ def log_in(then=None,*,again=False):
     frame=ttk.Frame(window,padding=16)
     frame.pack(fill="both",expand=True)
     credentials=saved=None
-    notice=tr("Remember your login to fill it in next time, even after logging out.")
+    notice=tr("If you remember this login, anyone with a copy of the whole library can use it.")
     try:
         credentials=JMLoginCredentials(library)
         saved=credentials.read()
@@ -6406,34 +6406,48 @@ def log_in(then=None,*,again=False):
             if password.get()==saved[1]:
                 password.delete(0,"end")
             saved=None
-            note.set(tr("Removed the saved account and password from this device."))
+            note.set(tr("Removed the saved account and password from this library."))
     save_login=ttk.Checkbutton(frame,text=tr("Remember account and password"),variable=remember_credentials,command=toggle_credentials)
     save_login.grid(row=3,column=0,columnspan=2,sticky="w")
-    hint(save_login,tr("Encrypt the login in this library and keep the key in your local user profile. Uncheck to forget it."))
+    hint(save_login,tr("Save the encrypted login and its key in this library. Uncheck to remove both."))
     if credentials is None:
         save_login.configure(state="disabled")
     WrapLabel(frame,340,textvariable=note,justify="left").grid(row=4,column=0,columnspan=2,sticky="w",pady=8)
     buttons=ttk.Frame(frame)
     buttons.grid(row=5,column=0,columnspan=2,sticky="e")
     migrate_button=None
-    if credentials is not None and saved is None:
+    if credentials is not None:
         def migrate():
+            if not messagebox.askyesno(tr("Move previous login"),tr("Move your old login into this library? Anyone with the whole folder can use it."),parent=window,default="no"):
+                return
             try:
                 result=credentials.migrate_legacy()
+                if result=="orphan":
+                    if not messagebox.askyesno(tr("Move previous login"),
+                            tr("Only the old key remains. Delete it? Keep it if you still need to unlock an old backup."),
+                            parent=window,default="no"):
+                        return
+                    result=credentials.migrate_legacy(remove_orphan=True)
             except Exception:
                 note.set(tr("Could not move the previous login. You can still sign in manually."))
+                return
+            if result=="cleaned":
+                note.set(tr("Removed the leftover key for this library."))
                 return
             if result=="missing":
                 note.set(tr("No previous login was found for this library."))
                 return
+            if result=="different":
+                note.set(tr("This library already remembers a different account or password. Clear it before moving the old login."))
+                return
             if result=="copied":
                 messagebox.showwarning(tr("Move previous login"),
-                                       tr("The encrypted file is ready. The old entry could not be removed from the system keyring."),parent=window)
+                                       tr("The new copy is ready. The old login could not be completely removed."),parent=window)
             window.destroy()
             log_in(then,again=again)
         migrate_button=ttk.Button(buttons,text=tr("Move previous login"),command=migrate)
         migrate_button.pack(side="left",padx=(0,12))
-        hint(migrate_button,tr("Move the login saved by an older version from the system keyring to an encrypted file."))
+        hint(migrate_button,tr("Bring in a login saved by an older version and remove the old copy."))
     def set_pending(pending):
         state="disabled" if pending else "normal"
         for widget in (name,password,keep,submit_button):
@@ -6480,7 +6494,7 @@ def log_in(then=None,*,again=False):
                     credentials.save(user,secret)
                 except Exception:
                     messagebox.showwarning(tr("Remember account and password"),
-                                           tr("Logged in, but the login could not be saved. The library and the local key folder must be writable and separate."),parent=window)
+                                           tr("Logged in, but the login files could not be saved in this library."),parent=window)
             window.destroy()
             repeat_search=search_mode.get()=="jm" and query.get().strip()==jm_results["text"]
             use_jm_session(candidate)

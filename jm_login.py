@@ -1,19 +1,17 @@
-"""Remember a JM login in an encrypted library file, with a separate key for each local user and library."""
+"""Saved JM logins for the selected library. Only explicit migration visits old storage locations."""
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import sys
 
-from library_store import atomic
+from library_secret import LibrarySecret, MAX_FILE, decrypt, legacy_keyring, read_bytes
 
-FORMAT = b"JMFolio-JMLogin/1\n"
-NONCE_SIZE = 12
-TAG_SIZE = 16
-MAX_FILE = 64 * 1024
+LEGACY_HEADER = b"JMFolio-JMLogin/1\n"
 
 
-def key_directory():
+def legacy_key_directory():
     if sys.platform == "darwin":
         base = Path.home() / "Library" / "Application Support"
     elif sys.platform == "win32":
@@ -34,99 +32,76 @@ def _pair(data):
     return tuple(pair)
 
 
-def _legacy_keyring():
-    """Used only when the user asks to move the entry saved by a previous build."""
-    from keyring.core import load_keyring
-    if sys.platform == "win32":
-        return load_keyring("keyring.backends.Windows.WinVaultKeyring")
-    if sys.platform == "darwin":
-        return load_keyring("keyring.backends.macOS.Keyring")
-    return load_keyring("keyring.backends.SecretService.Keyring")
+def _remove_old_key(path):
+    path.unlink()
+    for directory in (path.parent, path.parent.parent):
+        try:
+            directory.rmdir()
+        except OSError as error:
+            if error.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                break
+            raise
 
 
 class JMLoginCredentials:
     def __init__(self, folder):
         self.folder = Path(folder).resolve()
-        name = os.fsencode(os.path.normcase(str(self.folder)))
-        self.scope = hashlib.sha256(name).hexdigest()
-        self.key_file = key_directory() / (self.scope + ".key")
-
-    def _key(self, *, create=False):
-        if self.key_file.resolve().is_relative_to(self.folder):
-            raise ValueError("The private key directory must be outside the library")
-        try:
-            with self.key_file.open("rb") as stream:
-                key = stream.read(33)
-        except FileNotFoundError:
-            if not create:
-                return None
-        else:
-            if len(key) == 32:
-                return key
-            if not create:
-                raise ValueError("Invalid local JM login key")
-        # Saves and forgets use the open library's exclusive lock. Other libraries have separate keys.
-        self.key_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        key = os.urandom(32)
-        atomic(self.key_file, key)
-        return key
-
-    def _file(self, key):
-        # Two devices using the same library folder must not overwrite each other's login.
-        identifier = hashlib.sha256(key).hexdigest()[:32]
-        return self.folder / (".jm-login-" + identifier + ".enc")
-
-    def _cipher(self, key, nonce):
-        from Crypto.Cipher import AES
-        cipher = AES.new(key, AES.MODE_GCM, nonce=nonce, mac_len=TAG_SIZE)
-        cipher.update(FORMAT + self.scope.encode("ascii"))
-        return cipher
+        self.secret = LibrarySecret(self.folder / ".jm-login")
 
     def read(self):
-        key = self._key()
-        if key is None:
-            return None
-        try:
-            with self._file(key).open("rb") as stream:
-                raw = stream.read(MAX_FILE + 1)
-        except FileNotFoundError:
-            return None
-        start = len(FORMAT)
-        tag = start + NONCE_SIZE
-        body = tag + TAG_SIZE
-        if not raw.startswith(FORMAT) or not body < len(raw) <= MAX_FILE:
-            raise ValueError("Invalid encrypted JM login file")
-        clear = self._cipher(key, raw[start:tag]).decrypt_and_verify(raw[body:], raw[tag:body])
-        return _pair(clear)
+        raw = self.secret.read()
+        return None if raw is None else _pair(raw)
 
     def save(self, account, password):
-        clear = json.dumps([account, password], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(FORMAT) + NONCE_SIZE + TAG_SIZE + len(clear) > MAX_FILE:
-            raise ValueError("JM login is too long")
-        key = self._key(create=True)
-        nonce = os.urandom(NONCE_SIZE)
-        ciphertext, tag = self._cipher(key, nonce).encrypt_and_digest(clear)
-        atomic(self._file(key), FORMAT + nonce + tag + ciphertext)
+        raw = json.dumps([account, password], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        self.secret.save(raw)
 
     def forget(self):
-        key = self._key()
-        if key is not None:
-            self._file(key).unlink(missing_ok=True)
-            self.key_file.unlink(missing_ok=True)
+        self.secret.forget()
 
-    def migrate_legacy(self):
-        """Move only this library's previous entry after verifying the encrypted copy on disk."""
-        vault = _legacy_keyring()
-        service = "JMFolio JMComic " + self.scope
-        raw = vault.get_password(service, "login")
-        if raw is None:
-            return "missing"
-        pair = _pair(raw)
-        self.save(*pair)
+    def migrate_legacy(self, *, remove_orphan=False):
+        """Verify the portable copy before removing the matching entry. Never create a legacy key."""
+        scope = hashlib.sha256(os.fsencode(os.path.normcase(str(self.folder)))).hexdigest()
+        old_dir = legacy_key_directory()
+        old_key = old_dir / (scope + ".key")
+        try:
+            key = read_bytes(old_key, 32)
+        except FileNotFoundError:
+            key = None
+        if key is None:
+            if remove_orphan:
+                return "missing"
+            vault = legacy_keyring()
+            service = "JMFolio JMComic " + scope
+            raw = vault.get_password(service, "login")
+            if raw is None:
+                return "missing"
+            pair = _pair(raw)
+        else:
+            name = hashlib.sha256(key).hexdigest()[:32]
+            old_file = self.folder / (".jm-login-" + name + ".enc")
+            try:
+                raw = read_bytes(old_file, MAX_FILE)
+            except FileNotFoundError:
+                if not remove_orphan:
+                    return "orphan"
+                _remove_old_key(old_key)
+                return "cleaned"
+            pair = _pair(decrypt(raw, key, LEGACY_HEADER, scope.encode("ascii")))
+
+        current = self.read()
+        if current is not None and current != pair:
+            return "different"
+        if current is None:
+            self.save(*pair)
         if self.read() != pair:
             raise ValueError("Could not verify the copied JM login")
         try:
-            vault.delete_password(service, "login")
+            if key is None:
+                vault.delete_password(service, "login")
+            else:
+                old_file.unlink()
+                _remove_old_key(old_key)
         except Exception:
             return "copied"
         return "moved"

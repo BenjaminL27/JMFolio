@@ -8,6 +8,7 @@ from tkinter import ttk, filedialog, messagebox
 
 import dialogs
 from i18n import tr
+from library_secret import legacy_keyring
 from library_store import read_settings, write_settings
 from r2_library import Connections, Store, EXT, atomic, envelope, has_book, pack, unpack
 
@@ -44,15 +45,13 @@ class Cloud:
                 done(result.get("value"), result.get("error"))
         self.root.after(50, poll)
 
-    def keyring(self, identifier, action, value=None):
-        import keyring
+    def old_passphrase(self, identifier, *, remove=False):
+        vault = legacy_keyring()
         service = "JMFolio R2 " + hashlib.sha256(str(self.library.resolve()).encode()).hexdigest()
-        if action == "get":
-            return keyring.get_password(service, identifier)
-        if action == "set":
-            keyring.set_password(service, identifier, value)
-        elif keyring.get_password(service, identifier) is not None:
-            keyring.delete_password(service, identifier)
+        if not remove:
+            return vault.get_password(service, identifier)
+        if vault.get_password(service, identifier) is not None:
+            vault.delete_password(service, identifier)
 
     def password(self, raw, identifier="", prompt=True):
         if "sealed" not in envelope(raw):
@@ -61,10 +60,10 @@ class Cloud:
             if identifier in self.passwords:
                 return self.passwords[identifier]
             try:
-                saved = self.keyring(identifier, "get")
+                saved = self.profiles.passphrase(identifier).read()
                 if saved:
-                    return saved
-            except Exception:
+                    return saved.decode("utf-8")
+            except (OSError, ValueError):
                 pass
         if prompt:
             return dialogs.ask_text(self.window or self.root, tr("Connection passphrase"), tr("Unlock the R2 connection file."),
@@ -226,12 +225,42 @@ class Cloud:
     def remember(self, identifier, password):
         if password:
             self.passwords[identifier] = password
-            if messagebox.askyesno(tr("Connection passphrase"), tr("Remember the passphrase in this device’s keychain?"),
-                                   parent=self.window):
-                try:
-                    self.keyring(identifier, "set", password)
-                except Exception as error:
-                    messagebox.showinfo(tr("Connection passphrase"), str(error), parent=self.window)
+            keep = messagebox.askyesno(tr("Connection passphrase"),
+                    tr("Remember the passphrase in this library? Anyone with the whole folder can unlock this R2 connection."),
+                    parent=self.window, default="no")
+            saved = self.profiles.passphrase(identifier)
+            try:
+                if keep:
+                    saved.save(password.encode("utf-8"))
+                else:
+                    saved.forget()
+            except (OSError, ValueError) as error:
+                messagebox.showinfo(tr("Connection passphrase"), str(error), parent=self.window)
+
+    def move_old_passphrase(self, identifier):
+        if not identifier or not messagebox.askyesno(tr("Move previous passphrase"),
+                tr("Move the old keychain entry into this library? Anyone with the whole folder can unlock this R2 connection."),
+                parent=self.window, default="no"):
+            return
+        try:
+            password = self.old_passphrase(identifier)
+            if not password:
+                self.report(tr("No previous passphrase was found for this connection."))
+                return
+            unpack(self.profiles.path(identifier).read_bytes(), password)
+            saved = self.profiles.passphrase(identifier)
+            data = password.encode("utf-8")
+            saved.save(data)
+            if saved.read() != data:
+                raise ValueError(tr("Could not verify the saved passphrase."))
+            try:
+                self.old_passphrase(identifier, remove=True)
+            except Exception:
+                self.report(tr("The new copy is ready. The old login could not be completely removed."), error=True)
+                return
+            self.report(tr("Passphrase moved to this library."))
+        except Exception as error:
+            self.report(str(error), error=True)
 
     def add(self):
         window = dialogs.Window(self.window)
@@ -299,15 +328,16 @@ class Cloud:
                    path=path), parent=self.window, default="no"):
             return
         try:
-            sealed = path.is_file() and "sealed" in envelope(path.read_bytes())
+            # Older versions offered to save an unlock passphrase in the system keyring.
+            check_old = path.is_file() and "sealed" in envelope(path.read_bytes()) and not self.profiles.passphrase(identifier).file.exists()
             self.profiles.forget(identifier)
             self.passwords.pop(identifier, None)
             if self.identifier == identifier:
                 self.active("", None, False, {})
             self.fill()
-            if sealed:
+            if check_old:
                 try:
-                    self.keyring(identifier, "delete")
+                    self.old_passphrase(identifier, remove=True)
                 except ImportError:
                     pass
                 except Exception as error:
@@ -351,7 +381,8 @@ class Cloud:
                      (tr("Export connection…"), lambda: self.export(selected()))),
                     ((tr("Connect / refresh"), lambda: self.connect(selected())), (tr("Test connection…"), lambda: self.connect(selected(), test=True)),
                      (tr("Disconnect"), self.disconnect)), ((tr("Import existing bucket ZIPs…"), self.import_archives),
-                     (tr("Delete local credential file"), lambda: self.remove(selected())))):
+                     (tr("Delete local credential file"), lambda: self.remove(selected())),
+                     (tr("Move previous passphrase"), lambda: self.move_old_passphrase(selected())))):
             bar = ttk.Frame(frame)
             bar.pack(fill="x", pady=3)
             for label, command in row:

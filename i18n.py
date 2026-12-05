@@ -151,7 +151,14 @@ ZH = {
     "Read from cloud": "从云端阅读",
     "Read-only access": "只读",
     "Reconnect to the same cloud library and retry.": "请重新连接同一个云书库后重试。",
-    "Remember the passphrase in this device’s keychain?": "将口令记在本机的系统凭据库中？",
+    "Remember the passphrase in this library? Anyone with the whole folder can unlock this R2 connection.":
+        "把口令记在这个书库里？拿到整个书库文件夹的人也能解锁这个 R2 连接。",
+    "Move previous passphrase": "迁移旧版口令",
+    "Move the old keychain entry into this library? Anyone with the whole folder can unlock this R2 connection.":
+        "把旧版记在系统凭据库里的口令迁入这个书库？拿到整个书库文件夹的人也能解锁这个 R2 连接。",
+    "No previous passphrase was found for this connection.": "没有找到这个连接的旧版口令。",
+    "Could not verify the saved passphrase.": "未能验证保存的口令。",
+    "Passphrase moved to this library.": "口令已迁入当前书库。",
     "Save and connect": "保存并连接",
     "Save selected ZIPs to": "将本批 ZIP 保存到",
     "Save to this device": "保存到本地",
@@ -892,23 +899,27 @@ ZH = {
     "Logging in…": "正在登录…",
     "Enter the account name and the password.": "请输入账号和密码。",
     "Remember account and password": "记住账号和密码",
-    "Remember your login to fill it in next time, even after logging out.":
-        "勾选「记住账号和密码」后，即使退出，下次也会自动填好。",
-    "Encrypt the login in this library and keep the key in your local user profile. Uncheck to forget it.":
-        "账号和密码加密保存在书库里，钥匙放在本机用户目录。取消勾选即可清除。",
+    "If you remember this login, anyone with a copy of the whole library can use it.":
+        "勾选后下次会自动填好。拿到整个书库文件夹的人也能使用这组账号和密码。",
+    "Save the encrypted login and its key in this library. Uncheck to remove both.":
+        "加密文件和钥匙都存在这个书库里，取消勾选即可一起删除。",
     "Could not remove the saved login files.": "未能清除保存的登录文件。",
-    "Removed the saved account and password from this device.": "已清除这台设备记住的账号和密码。",
+    "Removed the saved account and password from this library.": "已清除这个书库记住的账号和密码。",
     "Could not read the encrypted login. You can enter your account and password and remember them again.":
         "无法读取已保存的登录文件。可以手动输入账号密码，再次勾选记住。",
-    "Logged in, but the login could not be saved. The library and the local key folder must be writable and separate.":
-        "登录成功，但未能保存账号密码。请确认书库和本机钥匙目录都可写，且钥匙目录在书库外。",
+    "Logged in, but the login files could not be saved in this library.": "登录成功，但未能将账号密码保存在这个书库里。",
     "Move previous login": "迁移旧版登录",
-    "Move the login saved by an older version from the system keyring to an encrypted file.":
-        "把旧版记在系统凭据库里的账号密码迁移到加密文件。",
+    "Only the old key remains. Delete it? Keep it if you still need to unlock an old backup.":
+        "只找到了旧钥匙。要删除它吗？如果还有旧版书库备份需要解锁，请先保留。",
+    "Removed the leftover key for this library.": "已删除这个书库留下的旧钥匙。",
+    "Bring in a login saved by an older version and remove the old copy.": "把旧版保存的登录信息迁入书库，并清除旧副本。",
+    "Move your old login into this library? Anyone with the whole folder can use it.":
+        "把旧版保存的账号密码迁入这个书库？拿到整个书库文件夹的人也能使用它。",
+    "This library already remembers a different account or password. Clear it before moving the old login.":
+        "这个书库已记住另一组账号密码。要改用旧版记录，请先取消勾选「记住账号和密码」。",
     "No previous login was found for this library.": "没有找到这个书库的旧版登录记录。",
     "Could not move the previous login. You can still sign in manually.": "没有完成迁移，仍可手动登录。",
-    "The encrypted file is ready. The old entry could not be removed from the system keyring.":
-        "加密文件已保存。未能清除旧版留在系统凭据库里的记录。",
+    "The new copy is ready. The old login could not be completely removed.": "新副本已保存，旧版记录未能完全清除。",
     "Keep me logged in": "保持登录",
     "Keep the JM session in this library for the next time you open it.": "在当前书库保存 JM 会话，下次打开时自动恢复。",
     "Logged in for this session only. {reason}": "此次登录仅在当前窗口有效。{reason}",
