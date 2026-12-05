@@ -6417,47 +6417,12 @@ def log_in(then=None,*,again=False):
     WrapLabel(frame,340,textvariable=note,justify="left").grid(row=4,column=0,columnspan=2,sticky="w",pady=8)
     buttons=ttk.Frame(frame)
     buttons.grid(row=5,column=0,columnspan=2,sticky="e")
-    migrate_button=None
-    if credentials is not None:
-        def migrate():
-            if not messagebox.askyesno(tr("Move previous login"),tr("Move your old login into this library? Anyone with the whole folder can use it."),parent=window,default="no"):
-                return
-            try:
-                result=credentials.migrate_legacy()
-                if result=="orphan":
-                    if not messagebox.askyesno(tr("Move previous login"),
-                            tr("Only the old key remains. Delete it? Keep it if you still need to unlock an old backup."),
-                            parent=window,default="no"):
-                        return
-                    result=credentials.migrate_legacy(remove_orphan=True)
-            except Exception:
-                note.set(tr("Could not move the previous login. You can still sign in manually."))
-                return
-            if result=="cleaned":
-                note.set(tr("Removed the leftover key for this library."))
-                return
-            if result=="missing":
-                note.set(tr("No previous login was found for this library."))
-                return
-            if result=="different":
-                note.set(tr("This library already remembers a different account or password. Clear it before moving the old login."))
-                return
-            if result=="copied":
-                messagebox.showwarning(tr("Move previous login"),
-                                       tr("The new copy is ready. The old login could not be completely removed."),parent=window)
-            window.destroy()
-            log_in(then,again=again)
-        migrate_button=ttk.Button(buttons,text=tr("Move previous login"),command=migrate)
-        migrate_button.pack(side="left",padx=(0,12))
-        hint(migrate_button,tr("Bring in a login saved by an older version and remove the old copy."))
     def set_pending(pending):
         state="disabled" if pending else "normal"
         for widget in (name,password,keep,submit_button):
             widget.configure(state=state)
         if credentials is not None:
             save_login.configure(state=state)
-        if migrate_button is not None:
-            migrate_button.configure(state=state)
     def submit(_=None):
         if submit_button.instate(["disabled"]):
             return

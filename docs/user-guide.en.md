@@ -106,8 +106,6 @@ Select a result to load its details and cover. **Read online** opens the reader.
 
 **A copy of the entire library can fill in the password too.** Keep backups private. Before sharing a library, log out of JM, clear the remembered login and check `Connections/` for personal R2 connections. Existing backups keep their own copies.
 
-**Upgrading?** Open the library at its original location on the original device and click **Move previous login**. After you confirm, JMFolio verifies the new files before removing this library’s old key and encrypted login or its old keyring entry. Other libraries keep their keys. If only an old key remains, you can delete it or keep it to unlock an older backup.
-
 <a id="organize"></a>
 
 ## Organize your library

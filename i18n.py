@@ -908,17 +908,6 @@ ZH = {
     "Could not read the encrypted login. You can enter your account and password and remember them again.":
         "无法读取已保存的登录文件。可以手动输入账号密码，再次勾选记住。",
     "Logged in, but the login files could not be saved in this library.": "登录成功，但未能将账号密码保存在这个书库里。",
-    "Move previous login": "迁移旧版登录",
-    "Only the old key remains. Delete it? Keep it if you still need to unlock an old backup.":
-        "只找到了旧钥匙。要删除它吗？如果还有旧版书库备份需要解锁，请先保留。",
-    "Removed the leftover key for this library.": "已删除这个书库留下的旧钥匙。",
-    "Bring in a login saved by an older version and remove the old copy.": "把旧版保存的登录信息迁入书库，并清除旧副本。",
-    "Move your old login into this library? Anyone with the whole folder can use it.":
-        "把旧版保存的账号密码迁入这个书库？拿到整个书库文件夹的人也能使用它。",
-    "This library already remembers a different account or password. Clear it before moving the old login.":
-        "这个书库已记住另一组账号密码。要改用旧版记录，请先取消勾选「记住账号和密码」。",
-    "No previous login was found for this library.": "没有找到这个书库的旧版登录记录。",
-    "Could not move the previous login. You can still sign in manually.": "没有完成迁移，仍可手动登录。",
     "The new copy is ready. The old login could not be completely removed.": "新副本已保存，旧版记录未能完全清除。",
     "Keep me logged in": "保持登录",
     "Keep the JM session in this library for the next time you open it.": "在当前书库保存 JM 会话，下次打开时自动恢复。",
