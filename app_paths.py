@@ -61,6 +61,16 @@ def pointer_file():
     return folder / POINTER_NAME
 
 
+def program_data_dir(folder=None):
+    """Place updates and components beside an installation that has its own directory."""
+    if folder is not None:
+        return Path(folder)
+    pointer = pointer_file()
+    if pointer is None:
+        raise PermissionError("JMFolio needs its own program folder to save updates.")
+    return pointer.parent
+
+
 def install_linux_launcher(destination=None):
     """Write a launcher beside the program or into the directory explicitly named on the command line."""
     menu = Path(destination).expanduser().resolve() if destination else program_dir()

@@ -25,7 +25,7 @@ import tarfile
 import urllib.request
 import zipfile
 
-from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_dir
+from app_paths import FROZEN, RELEASES_URL, VERSION, pointer_file, program_data_dir, program_dir
 import components
 from i18n import tr
 
@@ -72,7 +72,7 @@ def platform_key():
 
 
 def update_dir(folder=None):
-    return Path(folder or program_dir()) / UPDATE_DIR
+    return program_data_dir(folder) / UPDATE_DIR
 
 
 def why_not_updatable():
@@ -255,8 +255,8 @@ def download(update, progress=None, cancelled=None, folder=None, timeout=30):
 
 def pending(folder=None):
     """The downloaded update waiting to be installed, if its file is still intact and newer than this version."""
-    target = update_dir(folder)
     try:
+        target = update_dir(folder)
         note = json.loads((target / PENDING).read_text(encoding="utf-8"))
         path = target / os.path.basename(note["file"])
         if not newer(note["version"]) or note.get("platform") != platform_key() or path.stat().st_size != note["size"]:
@@ -268,7 +268,11 @@ def pending(folder=None):
 
 def discard(folder=None):
     """Remove a pending update and anything left over from an earlier one."""
-    shutil.rmtree(update_dir(folder), ignore_errors=True)
+    try:
+        target = update_dir(folder)
+    except PermissionError:
+        return
+    shutil.rmtree(target, ignore_errors=True)
 
 
 def stage(note, folder=None):
@@ -401,6 +405,9 @@ def install_after_exit(note, pid=None, folder=None):
 
 def mark_started(folder=None):
     """The new version tells the helper that it started; without this the helper restores the old one."""
-    target = update_dir(folder)
+    try:
+        target = update_dir(folder)
+    except PermissionError:
+        return
     if target.is_dir():
         (target / STARTED).write_text(VERSION, encoding="utf-8")

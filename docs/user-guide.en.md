@@ -136,6 +136,8 @@ Choose list, cards or large icons under **View**. Sort by time added, update dat
 
 To uninstall on Windows, close the app and run `unins000.exe` from the installation folder. **Also delete the library** is unchecked by default. Confirming it permanently deletes the entire folder shown. For a portable installation with the library inside `Data`, back it up before deleting the program folder. With the default Mac layout the app is in Applications and the library is in Documents.
 
+The Windows installer and uninstaller use the system temporary directory while running and clean up on normal exit. To skip that step, extract the portable ZIP straight into a folder you choose.
+
 <a id="r2"></a>
 
 ## Connect your own Cloudflare R2 library (optional)

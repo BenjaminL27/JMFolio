@@ -17,7 +17,7 @@ import shutil
 import sys
 import zipfile
 
-from app_paths import program_dir
+from app_paths import program_data_dir
 
 # The jm_source interface this JMFolio was built for.
 INTERFACE = 7
@@ -29,7 +29,7 @@ class ComponentError(Exception):
 
 
 def base(folder=None):
-    return Path(folder or program_dir()) / "components" / "jm"
+    return program_data_dir(folder) / "components" / "jm"
 
 
 def numbers(version):

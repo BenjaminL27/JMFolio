@@ -30,6 +30,21 @@ def program_zip(path, marker=b"new"):
 
 
 class VersionTests(unittest.TestCase):
+    def test_a_shared_applications_directory_is_never_used_for_updates_or_components(self):
+        import app_paths
+        import components
+        with patch.object(app_paths, "pointer_file", return_value=None):
+            self.assertIsNone(updater.pending())
+            self.assertEqual(components.installed(), [])
+            with self.assertRaises(PermissionError):
+                updater.update_dir()
+            with self.assertRaises(PermissionError):
+                components.base()
+            # A manually supplied test directory is still allowed.
+            self.assertEqual(updater.update_dir(Path("chosen")), Path("chosen") / updater.UPDATE_DIR)
+            updater.discard()
+            updater.mark_started()
+
     def test_versions_compare_by_number(self):
         self.assertEqual(updater.parse_version("1.10.2"), (1, 10, 2))
         self.assertEqual(updater.parse_version("1.2.0-dev.abc1234"), (1, 2, 0))
