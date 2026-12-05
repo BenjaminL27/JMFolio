@@ -95,12 +95,14 @@ Select a result to load its details and cover. **Read online** opens the reader.
 
 ## Account, favorites and daily check-in
 
-1. Click **Log in to JMComic…** at the top right. **Keep me logged in** saves the session in the current library. Clear it to sign in only for this run. Logging out removes the saved session.
+1. Click **Log in to JMComic…** at the top right. **Keep me logged in** lets you reopen this library with the same session. To fill in the form after a session expires, select **Remember account and password**. After a successful login, this device remembers the pair for the current library. Even after logging out, you can open the form and click **Log in** to try again.
 2. Open **My favorites** next to **Explore JMComic**. Pick a favorites folder or sort by when you added a book or when it was updated. Scroll to fetch more, or choose **Load all** and **Stop loading**. The search box filters the favorites already loaded.
 3. Select a favorite to read it online or download it. If loading a favorites page is interrupted, entries you already see can still be queued by JM number. Retry the page with **Load the rest**. If JM rejects a request, use the sign-in option when prompted. Add or remove favorites on the JM website.
 4. Click **JM account (your name)** to see your level, experience, coins and favorites count. **Refresh** reads them again. The monthly calendar has a **Check in** button for today. It shows the result or tells you if you have already checked in. The date follows Beijing time. **Open on the JM website** uses your browser, which has its own sign-in session.
 
 <img src="media/favorites-en.png" width="510" alt="Three sample books in My favorites"> <img src="media/account-en.png" width="263" alt="The sample account details, check-in calendar and Check in button">
+
+Earlier versions saved only the session. Enter your password once after upgrading to remember it. To forget it, open the login form, clear **Remember account and password** and close the window. The saved login is tied to this library folder in the system keyring. Enter it again if you move the folder or switch devices. You can still log in manually when the keyring is unavailable.
 
 <a id="organize"></a>
 
